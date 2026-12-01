@@ -89,7 +89,7 @@ func TestNativeSCAPAgent(t *testing.T) {
 				return false
 			}
 			var status scap.Status
-			return json.Unmarshal([]byte(h.ScapStatus), &status) == nil && status.State == "ready" && status.Version == "5.15" && status.RuntimeSHA256 == pin
+			return json.Unmarshal([]byte(h.ScapStatus), &status) == nil && status.State == "ready" && status.Version == "5.16" && status.RuntimeSHA256 == pin
 		}).GetHeartbeat()
 	}
 	hb := ready(connection.number)
@@ -107,7 +107,7 @@ func TestNativeSCAPAgent(t *testing.T) {
 		t.Fatal("native result requires a stable report identity")
 	}
 	report := envelope.GetScapResult()
-	if report.State != "complete" || report.Issue != "" || report.EngineVersion != "5.15" || report.ContentSha256 != content.SHA256 || report.RuntimeSha256 != pin || len(report.Rules) != 5 || len(report.Scores) == 0 {
+	if report.State != "complete" || report.Issue != "" || report.EngineVersion != "5.16" || report.ContentSha256 != content.SHA256 || report.RuntimeSha256 != pin || len(report.Rules) != 5 || len(report.Scores) == 0 {
 		t.Fatal(report)
 	}
 	expected := map[string]string{"external": "pass", "failure": "fail", "compound": "pass", "unselected": "notselected", "platform": "notapplicable"}
