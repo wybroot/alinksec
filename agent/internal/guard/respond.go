@@ -53,11 +53,20 @@ func (g *Guard) respondSince(trigger, ruleID, ruleName string, tampered []string
 }
 
 func (g *Guard) respondWithAttributionFiles(trigger, ruleID, ruleName string, tampered, files, attributionFiles []string, since time.Time) *proto.RptSecurityEvent {
+	return g.respondWithDetails(trigger, ruleID, ruleName, tampered, files, attributionFiles, since, nil)
+}
+
+func (g *Guard) respondWithDetails(trigger, ruleID, ruleName string, tampered, files, attributionFiles []string, since time.Time, extra map[string]any) *proto.RptSecurityEvent {
 	c := g.cur()
 	detail := map[string]any{
 		"trigger":   trigger,
 		"timestamp": time.Now().Format(time.RFC3339),
 		"response":  c.Response,
+	}
+	for k, v := range extra {
+		if _, exists := detail[k]; !exists {
+			detail[k] = v
+		}
 	}
 	if len(tampered) > 0 {
 		detail["decoys"] = tampered

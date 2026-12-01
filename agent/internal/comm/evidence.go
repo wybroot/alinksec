@@ -49,6 +49,9 @@ func (c *Client) diagnosticZIP(request string) ([]byte, error) {
 	if c.workdirBudget != nil {
 		runtimePayload["workdirUsage"] = c.workdirBudget.Snapshot()
 	}
+	if c.grd != nil {
+		runtimePayload["ransomBehavior"] = c.grd.RansomBehaviorStats()
+	}
 	runtimeJSON, err := json.Marshal(runtimePayload)
 	if err != nil {
 		return nil, err

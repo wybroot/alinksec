@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alinksec/alinksec-agent/internal/config"
+	"github.com/alinksec/alinksec-agent/internal/guard"
 	pb "github.com/alinksec/alinksec-agent/internal/proto"
 	"github.com/alinksec/alinksec-agent/internal/virusscan"
 )
@@ -142,4 +143,65 @@ func TestStartupQuarantineReconcileAndDiagnosticSummary(t *testing.T) {
 	if !found {
 		t.Fatal("runtime.json not found in diagnostic zip")
 	}
+}
+
+func TestDiagnosticZIPIncludesRansomBehaviorStats(t *testing.T) {
+	workDir := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	enabled := false
+	cfg := &config.Config{
+		ServerAddr: "127.0.0.1:0",
+		Decoy:      config.DecoyConfig{Enabled: &enabled},
+	}
+	cfg.Decoy.Normalize()
+	grd := guard.New(&cfg.Decoy, nil, workDir, logger, nil)
+	client, err := NewProtected(cfg, workDir, logger, nil)
+	if err != nil {
+		t.Fatalf("NewProtected failed: %v", err)
+	}
+	client.grd = grd
+	zipBytes, err := client.diagnosticZIP("req-bkl005")
+	if err != nil {
+		t.Fatalf("diagnosticZIP failed: %v", err)
+	}
+	if strings.Contains(string(zipBytes), workDir) {
+		t.Fatal("diagnostic bundle leaked host workDir")
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range zr.File {
+		if f.Name != "runtime.json" {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatal(err)
+		}
+		beh, ok := payload["ransomBehavior"].(map[string]any)
+		if !ok {
+			t.Fatalf("missing ransomBehavior summary in runtime.json: %s", string(raw))
+		}
+		for _, field := range []string{
+			"windows_evaluated", "snapshots_truncated", "triggers_rename_ext",
+			"triggers_inplace_entropy", "triggers_unpaired_replace", "triggers_slow_multi_window",
+			"entropy_files_sampled", "benign_format_skipped",
+		} {
+			if _, exists := beh[field]; !exists {
+				t.Fatalf("missing field %q in ransomBehavior: %+v", field, beh)
+			}
+		}
+		return
+	}
+	t.Fatal("runtime.json not found in diagnostic zip")
 }
