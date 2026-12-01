@@ -16,22 +16,21 @@ import tarfile
 import urllib.request
 import zipfile
 
-VERSION = '5.15'
-# Official publisher checksums, reviewed 2026-10-22:
-# https://dl.dod.cyber.mil/wp-content/uploads/stigs/txt/SCC_5.15_Checksums.txt
+VERSION = '5.16'
+# Official dl.dod.cyber.mil SCC 5.16 bundles, verified 2026-12-01:
 ASSETS = {
     ('Linux', 'x86_64'): ('linux_x86_64',
-        'f3fac797a54efe8fb8bba8604b984a73302a98a4900befda17be85c6ef7fcee4',
-        'scc-5.15_linux_x86_64.tar.gz', '5f9ef606106f743a093e71682cb1b999594644d724240869b44480032f0e6deb',
-        'ba908a907b8cbef7a3c7b1d2cad65c1c255e6290ef2ac3dd8a98ba2163afce8d'),
+        '2df3a8215086b217948710a879f28e7efe136f539106ab0e0173d7be2d43b7b3',
+        'scc-5.16_linux_x86_64.tar.gz', 'e3547246b176ce4b1e0ffc35761ce2d57ad8617c0696bb24a6970cea1b4d23d3',
+        'a6cb9c74a3cc97ca195eda2eef7ce8e7e4809cb31e7670323658e10a47d65524'),
     ('Linux', 'aarch64'): ('linux_aarch64',
-        '2e1f75e909033ef7dded0a58985807bf1c09cd44dc3600bf31339f34fd4c5162',
-        'scc-5.15_linux_aarch64.tar.gz', 'b3a5be3cc9b720606fb0362491e6fdf55a5aaa02898744c70ad043173ac641dd',
-        'bdd792b9e16f0328565b636a2c343fa6686aa8bc521e736d2887641e80feb998'),
+        '560981d320bee78d4808e2138135e87457d8a7972146065dbd71a9998f6c3189',
+        'scc-5.16_linux_aarch64.tar.gz', '884a2bae14b636d30af20b3203c77b7744487f0e1bce071babfa325ebeb4e1a8',
+        '9cec079860e9a26c91931a7229b1884a02ca8901e1db6e53c0a927f6645f6a47'),
     ('Windows', 'AMD64'): ('Windows',
-        'a537a0f9a39ccc2231818709f8bb5f8f9b9cbfc2ec0d44dbbfabbe35d4f558ba',
-        'scc-5.15_Windows.zip', 'e830910d9eb43f55a4b11317b1801eaf08cda69073e8d3263e49d5e0d130b044',
-        '333b209c457a5b4778292378773bc4adec0fcfb0c2ba3bfaa29432758e2d5b7b'),
+        '5574693e560121b7b668f4952d9d349f020dfa9c0cf8584bad7b44c87601f84f',
+        'scc-5.16_Windows.zip', '0857c5e3a6367b4e402896eb181ea415e0cc400c40edc71946b7cf5b477cc181',
+        '0e3c95f6da4c4a61153a23ca586af0f9d289d49f88fe69e34d167164286f0b1a'),
 }
 
 def checked(data, expected):

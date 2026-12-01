@@ -64,7 +64,7 @@ func TestRuntimeCloneChecksEveryModuleAndRejectsUnlistedFiles(t *testing.T) {
 		executable = "cscc.exe"
 	}
 	files := map[string][]byte{executable: []byte("trusted launcher"), "options.xml": []byte("<options/>"), "lib/module.pm": []byte("trusted module"), "lib64/libstdc++-6.dll": []byte("pinned native library")}
-	manifest := runtimeManifest{SchemaVersion: 1, Engine: "SCC", Version: "5.15", Platform: runtime.GOOS + "-" + runtime.GOARCH, Executable: executable}
+	manifest := runtimeManifest{SchemaVersion: 1, Engine: "SCC", Version: "5.16", Platform: runtime.GOOS + "-" + runtime.GOARCH, Executable: executable}
 	for name, data := range files {
 		path := filepath.Join(root, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {

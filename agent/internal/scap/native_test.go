@@ -66,14 +66,14 @@ func TestNativeScapWorker(t *testing.T) {
 			waiting = false
 		case <-ticker.C:
 			status := client.Status()
-			if status.State == "running" && (status.Version != "5.15" || status.RuntimeSHA256 != pin || status.ObservedAt == 0) {
+			if status.State == "running" && (status.Version != "5.16" || status.RuntimeSHA256 != pin || status.ObservedAt == 0) {
 				t.Fatalf("first native scan announced an unverified running identity: %+v", status)
 			}
 		case <-ctx.Done():
 			t.Fatal("first native scan timed out", ctx.Err())
 		}
 	}
-	if result.State == "complete" && (client.Status().Version != "5.15" || client.Status().RuntimeSHA256 != pin || client.Status().State != "ready") {
+	if result.State == "complete" && (client.Status().Version != "5.16" || client.Status().RuntimeSHA256 != pin || client.Status().State != "ready") {
 		t.Fatal("native scan did not establish the observed identity")
 	}
 	if err = client.Probe(ctx); err != nil {
@@ -98,7 +98,7 @@ func TestNativeScapWorker(t *testing.T) {
 		}
 		t.Fatalf("actual bounded native identity: %v", err)
 	}
-	if client.Status().Version != "5.15" || client.Status().RuntimeSHA256 != pin || client.Status().State != "ready" {
+	if client.Status().Version != "5.16" || client.Status().RuntimeSHA256 != pin || client.Status().State != "ready" {
 		t.Fatal("native identity not bound to pin")
 	}
 	record := map[string]any{"evidenceKind": "actual Agent bounded SCC worker with disposable host file; no remediation", "result": result, "status": client.Status()}

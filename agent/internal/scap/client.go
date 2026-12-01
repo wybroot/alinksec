@@ -76,7 +76,7 @@ func (c *Client) observe(err error) {
 		return
 	}
 	c.status.State = "ready"
-	c.status.Version = "5.15"
+	c.status.Version = "5.16"
 	c.status.RuntimeSHA256 = c.cfg.RuntimeSHA256
 }
 func (c *Client) Probe(ctx context.Context) error {
@@ -133,7 +133,7 @@ func (c *Client) Scan(ctx context.Context, commandID string, command *pb.CmdScap
 	c.mu.Lock()
 	// A queued command can arrive before the startup probe. Keep starting
 	// until a real worker establishes identity; running heartbeats require it.
-	if c.status.Version == "5.15" && c.status.RuntimeSHA256 == c.cfg.RuntimeSHA256 && c.status.ObservedAt > 0 {
+	if c.status.Version == "5.16" && c.status.RuntimeSHA256 == c.cfg.RuntimeSHA256 && c.status.ObservedAt > 0 {
 		c.status.State = "running"
 	} else {
 		c.status.State = "starting"
@@ -151,7 +151,7 @@ func (c *Client) Scan(ctx context.Context, commandID string, command *pb.CmdScap
 		return finish(err)
 	}
 	result.State = "complete"
-	result.EngineVersion = "5.15"
+	result.EngineVersion = "5.16"
 	result.RuntimeSha256 = c.cfg.RuntimeSHA256
 	result.Rules = output.Rules
 	result.Scores = output.Scores
