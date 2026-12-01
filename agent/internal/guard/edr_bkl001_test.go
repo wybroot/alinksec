@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -38,12 +40,38 @@ func spawnHelperProcess(t *testing.T, durationMs int) *exec.Cmd {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(exe, "-test.run=^TestBKL001HelperProcess$")
+	return spawnNamedHelperProcess(t, exe, durationMs)
+}
+
+func spawnNamedHelperProcess(t *testing.T, exePath string, durationMs int) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(exePath, "-test.run=^TestBKL001HelperProcess$")
 	cmd.Env = append(os.Environ(), "ALINKSEC_BKL001_HELPER_MS="+strconv.Itoa(durationMs))
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	return cmd
+}
+
+func prepareProbeBinary(t *testing.T) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "bkl001-shortlived-probe"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	probePath := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(probePath, raw, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return probePath
 }
 
 func bkl001TestRule() config.ProcessRule {
@@ -223,7 +251,18 @@ func TestBKL001_DropOverflowTriggersDegradedAndPollingFallback(t *testing.T) {
 }
 
 func TestBKL001_ControlledShortLivedProcessesLatencyAndFallback(t *testing.T) {
-	g, events, mu := newTestGuardWithEvents(t, []config.ProcessRule{bkl001TestRule()})
+	probePath := prepareProbeBinary(t)
+	probeRule := config.ProcessRule{
+		ID:       "PR-BKL001-PROBE",
+		Name:     "受控短命进程镜像测试规则",
+		Enabled:  true,
+		Severity: 3,
+		Match: config.ProcessMatch{
+			ExeRegex: `(?i)bkl001-shortlived-probe`,
+		},
+		Actions: []string{"alert"},
+	}
+	g, events, mu := newTestGuardWithEvents(t, []config.ProcessRule{probeRule})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -251,11 +290,11 @@ func TestBKL001_ControlledShortLivedProcessesLatencyAndFallback(t *testing.T) {
 
 	if st.State == "event_active" {
 		for _, ms := range []int{200, 500} {
-			cmd := spawnHelperProcess(t, ms)
+			cmd := spawnNamedHelperProcess(t, probePath, ms)
 			_ = cmd.Wait()
 		}
-		// Allow consumer goroutine a short window to drain events.
-		waitUntil := time.Now().Add(1 * time.Second)
+		// Allow Windows ETW FlushTimer (1s) and consumer goroutine to flush and drain events.
+		waitUntil := time.Now().Add(3 * time.Second)
 		for time.Now().Before(waitUntil) {
 			mu.Lock()
 			n := len(*events)
@@ -263,15 +302,17 @@ func TestBKL001_ControlledShortLivedProcessesLatencyAndFallback(t *testing.T) {
 			if n >= 2 {
 				break
 			}
-			time.Sleep(20 * time.Millisecond)
+			time.Sleep(25 * time.Millisecond)
 		}
 		mu.Lock()
 		n := len(*events)
 		mu.Unlock()
-		if n < 2 {
-			t.Fatalf("event_active monitor missed controlled short-lived processes: caught=%d stats=%+v", n, g.ProcessMonitorStats())
+		stats := g.ProcessMonitorStats()
+		t.Logf("event_active short-lived telemetry: caught=%d stats=%+v", n, stats)
+		if n < 2 || stats.EventCatches < 2 {
+			t.Fatalf("event_active monitor missed controlled short-lived processes: caught=%d stats=%+v", n, stats)
 		}
-		if stats := g.ProcessMonitorStats(); stats.MaxLatencyMs >= 1000 {
+		if stats.MaxLatencyMs >= 1000 {
 			t.Fatalf("event_active latency >= 1000ms: %+v", stats)
 		}
 		return
@@ -282,7 +323,7 @@ func TestBKL001_ControlledShortLivedProcessesLatencyAndFallback(t *testing.T) {
 	if st.State != "fallback_polling" || st.Reason == "" {
 		t.Fatalf("expected explicit fallback_polling with non-empty reason, got %+v", st)
 	}
-	cmd := spawnHelperProcess(t, 2500)
+	cmd := spawnNamedHelperProcess(t, probePath, 2500)
 	defer func() {
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
