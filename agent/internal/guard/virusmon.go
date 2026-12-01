@@ -36,10 +36,20 @@ func (g *Guard) SetVirusRoots(roots []string, enabled func() bool) {
 // Read directories in small chunks; budget includes directories and rejected
 // entries so a tree of empty directories cannot evade the work limit.
 func virusSnapshot(root string, remaining *int, deadline time.Time) treeSnapshot {
+	snap, _ := virusSnapshotBounded(root, remaining, deadline)
+	return snap
+}
+
+func virusSnapshotBounded(root string, remaining *int, deadline time.Time) (treeSnapshot, bool) {
 	snap := treeSnapshot{}
+	truncated := false
 	var walk func(string, int)
 	walk = func(path string, depth int) {
-		if depth > snapMaxDepth || *remaining <= 0 || time.Now().After(deadline) {
+		if depth > snapMaxDepth {
+			return
+		}
+		if *remaining <= 0 || time.Now().After(deadline) {
+			truncated = true
 			return
 		}
 		*remaining--
@@ -59,9 +69,17 @@ func virusSnapshot(root string, remaining *int, deadline time.Time) treeSnapshot
 			return
 		}
 		defer dir.Close()
-		for *remaining > 0 && time.Now().Before(deadline) {
+		for {
+			if *remaining <= 0 || !time.Now().Before(deadline) {
+				truncated = true
+				return
+			}
 			entries, err := dir.ReadDir(128)
 			for _, entry := range entries {
+				if *remaining <= 0 || !time.Now().Before(deadline) {
+					truncated = true
+					return
+				}
 				walk(filepath.Join(path, entry.Name()), depth+1)
 			}
 			if err != nil {
@@ -70,7 +88,7 @@ func virusSnapshot(root string, remaining *int, deadline time.Time) treeSnapshot
 		}
 	}
 	walk(root, 0)
-	return snap
+	return snap, truncated
 }
 
 // virusSweep 窗口 diff 文件批量检查：Modified + Created（改名为新路径的加密产物也覆盖）

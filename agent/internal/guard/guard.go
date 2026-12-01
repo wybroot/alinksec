@@ -67,7 +67,10 @@ type Guard struct {
 	watchIssue     string
 	watchLastSweep int64
 
-	ratePrev map[string]treeSnapshot // 各监测树上一快照
+	rateMu      sync.Mutex
+	ratePrev    map[string]treeSnapshot // 各监测树上一快照
+	rateHistory []rateWindowSlot        // 慢速跨窗历史
+	rateStats   RansomBehaviorStats     // 纯数值诊断统计
 }
 
 // New 构建引擎并完成初始投放
@@ -150,8 +153,12 @@ func (g *Guard) UpdatePolicy(cfg *config.DecoyConfig, processRules []config.Proc
 	// Rules apply to future execs. Re-baselining prevents retroactive actions
 	// against already-running business processes after a policy edit.
 	g.processSeen = map[int32]int64{}
-	g.ratePrev = map[string]treeSnapshot{}
 	g.mu.Unlock()
+
+	g.rateMu.Lock()
+	g.ratePrev = map[string]treeSnapshot{}
+	g.rateHistory = nil
+	g.rateMu.Unlock()
 
 	if cfg.Enabled == nil || *cfg.Enabled {
 		dirs := g.deployDirs()
@@ -300,70 +307,83 @@ func (g *Guard) healthLoop() {
 	}
 }
 
-// rateLoop 速率行为监测：触发 → 响应链（ransom_behavior）
+// RansomBehaviorStats returns pure-numeric behavior monitoring counters for diagnostics.
+func (g *Guard) RansomBehaviorStats() RansomBehaviorStats {
+	g.rateMu.Lock()
+	defer g.rateMu.Unlock()
+	return g.rateStats
+}
+
+// rateLoop 多路径加密行为监测：快照对比 + 熵值/格式头检测 + 跨滑窗累积 → 响应链（ransom_behavior）
 func (g *Guard) rateLoop() {
 	c := g.cur()
 	if c.Enabled != nil && !*c.Enabled {
 		return
 	}
-	g.mu.Lock()
-	since := g.rateSince
-	g.rateSince = time.Now()
-	g.mu.Unlock()
 	// 监测树 = 配置 WatchTrees 或投放目录（热更新后实时生效）
 	trees := c.WatchTrees
 	if len(trees) == 0 {
 		trees = g.deployDirs()
 	}
-	var (
-		merged    *rateResult
-		trigPaths []string
-	)
+
+	g.rateMu.Lock()
+	now := time.Now()
+	g.mu.Lock()
+	since := g.rateSince
+	g.rateSince = now
+	g.mu.Unlock()
+	if since.IsZero() {
+		since = now
+	}
+
+	var merged *rateResult
 	for _, t := range trees {
-		cur := snapshotTree(t)
-		g.mu.Lock()
+		cur, truncated := snapshotTreeBounded(t)
 		prev, ok := g.ratePrev[t]
 		g.ratePrev[t] = cur
-		g.mu.Unlock()
 		if ok {
-			r := diffSnapshot(prev, cur)
+			r := diffSnapshotWithOptions(prev, cur, truncated)
 			if merged == nil {
 				merged = r
 			} else {
-				merged.Modified = append(merged.Modified, r.Modified...)
-				merged.Created = append(merged.Created, r.Created...)
-				merged.Vanished = append(merged.Vanished, r.Vanished...)
-				merged.Renames += r.Renames
-				merged.ExtChanges += r.ExtChanges
-				merged.Churn += r.Churn
+				merged.merge(r)
 			}
 		}
 	}
 	if merged == nil {
+		g.rateMu.Unlock()
 		return
 	}
-	// 病毒实时防护：窗口内新增/修改文件 L1 检查（与速率触发独立，未触发也检查）
 
-	if !merged.triggered(c.RateThreshold, c.ExtChangeRatio) {
+	windowDur := time.Duration(c.RateWindowSec) * time.Second
+	decision := evaluateRateResult(merged, &g.rateHistory, c.RateThreshold, c.ExtChangeRatio, since, now, windowDur, &g.rateStats)
+	if !decision.Triggered {
+		g.rateMu.Unlock()
 		return
 	}
-	// 触发素材：写入文件 + 改名后新文件（归因用）
-	trigPaths = append(trigPaths, merged.Modified...)
-	trigPaths = append(trigPaths, merged.Created...)
-	trigPaths = append(trigPaths, merged.Vanished...)
-	// Kernel rename operations identify the original open file path. Keep
-	// destinations in the change evidence, and attribute the affected sources.
-	attributionPaths := append(append([]string(nil), merged.Modified...), merged.Vanished...)
-	g.log.Error("加密速率行为触发本地响应", "churn", merged.Churn,
-		"renames", merged.Renames, "ext_changes", merged.ExtChanges)
-	ev := g.respondWithAttributionFiles("ransom_rate", ruleRateID, ruleRateName, nil, trigPaths, attributionPaths, since)
+	// 触发后重置基线与滑窗历史，避免持续告警风暴
+	g.ratePrev = map[string]treeSnapshot{}
+	g.rateHistory = nil
+	g.rateMu.Unlock()
+
+	g.log.Error("加密行为触发本地响应",
+		"path", decision.Path,
+		"windows", decision.WindowCount,
+		"suspicious", decision.SuspiciousCount,
+		"ratio", decision.SuspiciousRatio)
+	ev := g.respondWithDetails(
+		"ransom_rate",
+		ruleRateID,
+		ruleRateName,
+		nil,
+		decision.TriggerFiles,
+		decision.AttributionFiles,
+		decision.Since,
+		map[string]any{"behavior": decision.Detail},
+	)
 	if g.report != nil {
 		g.report(ev)
 	}
-	// 触发后重置基线，避免持续告警风暴
-	g.mu.Lock()
-	g.ratePrev = map[string]treeSnapshot{}
-	g.mu.Unlock()
 }
 
 /* ---- 隔离 / 恢复 ---- */
