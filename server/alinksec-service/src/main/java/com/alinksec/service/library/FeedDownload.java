@@ -29,7 +29,7 @@ public class FeedDownload {
         return request(address, headers, json, "application/json");
     }
     private static final HttpClient BOUNDED_CLIENT=HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
-            .version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(5)).build();
+            .version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(15)).build();
     /** Absolute deadline includes DNS, headers and body; the subscriber cancels before buffering excess bytes. */
     public Result fetchBounded(String address,Map<String,String> headers,long limit,int timeoutMs)throws IOException {
         return requestBounded(address,headers,null,limit,timeoutMs);
