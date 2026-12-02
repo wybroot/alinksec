@@ -7,8 +7,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.Map;
 import java.util.List;
+import java.util.Set;
 import java.nio.ByteBuffer;
 import java.net.http.*;
+import javax.net.ssl.*;
 import java.time.Duration;
 import java.util.concurrent.*;
 import java.util.concurrent.Flow;
@@ -41,7 +43,9 @@ public class FeedDownload {
     private Result requestBounded(String address,Map<String,String> headers,String json,long limit,int timeoutMs)throws IOException {
         if(limit<1||timeoutMs<100||timeoutMs>30_000)throw new IllegalArgumentException("下载边界无效");
         long cap=Math.min(limit,props.getMaxDownloadBytes());if(cap<1)throw new IllegalArgumentException("下载上限无效");
-        var request=HttpRequest.newBuilder(validateAddress(address)).timeout(Duration.ofMillis(timeoutMs)).header("User-Agent","ALinkSec-BaselineUpstream/1");
+        URI uri=validateAddress(address);
+        long deadlineNanos=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        var request=HttpRequest.newBuilder(uri).timeout(Duration.ofMillis(timeoutMs)).header("User-Agent","ALinkSec-BaselineUpstream/1");
         headers.forEach(request::header);
         if(json==null)request.GET();
         else request.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(json,StandardCharsets.UTF_8));
@@ -56,8 +60,106 @@ public class FeedDownload {
             Files.write(tmp,response.body());
             return new Result(tmp,response.statusCode(),value(response.headers().firstValue("ETag").orElse(""),512),value(response.headers().firstValue("Last-Modified").orElse(""),128));
         }catch(InterruptedException e){Thread.currentThread().interrupt();Files.deleteIfExists(tmp);throw new IOException("下载中断");}
-        catch(Exception e){Files.deleteIfExists(tmp);throw new IOException("远端下载超过边界、响应无效或连接失败");}
+        catch(Exception e){
+            Files.deleteIfExists(tmp);
+            long remainingMs=TimeUnit.NANOSECONDS.toMillis(deadlineNanos-System.nanoTime());
+            if(isConnectFailure(e) && "https".equals(uri.getScheme()) && remainingMs>=1500) {
+                return requestHttpsMultiAddress(uri,headers,json,cap,deadlineNanos);
+            }
+            throw new IOException("远端下载超过边界、响应无效或连接失败");
+        }
         finally{if(pending!=null&&!pending.isDone())pending.cancel(true);}
+    }
+    private static boolean isConnectFailure(Throwable error) {
+        Throwable cur=error;
+        for(int depth=0;cur!=null&&depth<8;depth++,cur=cur.getCause()) {
+            if(cur instanceof HttpConnectTimeoutException || cur instanceof ConnectException)return true;
+        }
+        return false;
+    }
+    private Result requestHttpsMultiAddress(URI uri,Map<String,String> headers,String json,long cap,long deadlineNanos)throws IOException {
+        InetAddress[] resolved=InetAddress.getAllByName(uri.getHost());
+        List<InetAddress> ordered=new java.util.ArrayList<>(Math.min(8,resolved.length));
+        Set<String> seen=new java.util.HashSet<>();
+        for(int pass=0;pass<2;pass++) {
+            for(InetAddress addr:resolved) {
+                boolean ipv4=addr instanceof Inet4Address;
+                if((pass==0)==ipv4 && seen.add(addr.getHostAddress()) && ordered.size()<8) ordered.add(addr);
+            }
+        }
+        for(InetAddress target:ordered) {
+            long remainingMs=TimeUnit.NANOSECONDS.toMillis(deadlineNanos-System.nanoTime());
+            if(remainingMs<1000)break;
+            Path tmp=files.temporary(".download");
+            HttpsURLConnection connection=null;
+            try {
+                connection=(HttpsURLConnection)uri.toURL().openConnection();
+                connection.setInstanceFollowRedirects(false);
+                connection.setConnectTimeout((int)Math.min(5000L,remainingMs));
+                connection.setReadTimeout((int)remainingMs);
+                connection.setSSLSocketFactory(addressSocketFactory(target,uri.getPort()>0?uri.getPort():443));
+                connection.setRequestProperty("User-Agent","ALinkSec-BaselineUpstream/1");
+                headers.forEach(connection::setRequestProperty);
+                if(json!=null) {
+                    connection.setRequestMethod("POST");
+                    connection.setDoOutput(true);
+                    connection.setRequestProperty("Content-Type","application/json");
+                    byte[] payload=json.getBytes(StandardCharsets.UTF_8);
+                    connection.setFixedLengthStreamingMode(payload.length);
+                    try(var out=connection.getOutputStream()){out.write(payload);}
+                }
+                try {
+                    connection.connect();
+                } catch(ConnectException | SocketTimeoutException connectFailure) {
+                    Files.deleteIfExists(tmp);
+                    continue;
+                }
+                int status=connection.getResponseCode();
+                if(status!=200&&status!=304)throw new IOException("远端状态无效");
+                long expected=connection.getContentLengthLong();
+                if(expected>cap)throw new IOException("下载大小超限");
+                if(status==200) {
+                    try(InputStream in=connection.getInputStream();OutputStream out=Files.newOutputStream(tmp)) {
+                        byte[] buf=new byte[8192];int n;long size=0;
+                        while((n=in.read(buf))!=-1) {
+                            size+=n;
+                            if(size>cap||System.nanoTime()>deadlineNanos)throw new IOException("远端下载超过大小或时间上限");
+                            out.write(buf,0,n);
+                        }
+                        if(expected>=0&&size!=expected)throw new IOException("响应未完整下载");
+                    }
+                }
+                return new Result(tmp,status,value(connection.getHeaderField("ETag"),512),value(connection.getHeaderField("Last-Modified"),128));
+            } catch(IOException | RuntimeException failure) {
+                Files.deleteIfExists(tmp);
+                if(failure instanceof ConnectException || failure instanceof SocketTimeoutException)continue;
+                throw new IOException("远端下载超过边界、响应无效或连接失败");
+            } finally {
+                if(connection!=null)connection.disconnect();
+            }
+        }
+        throw new IOException("远端下载超过边界、响应无效或连接失败");
+    }
+    private static SSLSocketFactory addressSocketFactory(InetAddress target,int defaultPort) {
+        SSLSocketFactory delegate=(SSLSocketFactory)SSLSocketFactory.getDefault();
+        return new SSLSocketFactory() {
+            @Override public String[] getDefaultCipherSuites(){return delegate.getDefaultCipherSuites();}
+            @Override public String[] getSupportedCipherSuites(){return delegate.getSupportedCipherSuites();}
+            @Override public Socket createSocket() {
+                return new Socket() {
+                    @Override public void connect(SocketAddress endpoint)throws IOException{connect(endpoint,0);}
+                    @Override public void connect(SocketAddress endpoint,int timeout)throws IOException{
+                        int port=endpoint instanceof InetSocketAddress isa&&isa.getPort()>0?isa.getPort():defaultPort;
+                        super.connect(new InetSocketAddress(target,port),timeout);
+                    }
+                };
+            }
+            @Override public Socket createSocket(Socket s,String host,int port,boolean autoClose)throws IOException{return delegate.createSocket(s,host,port,autoClose);}
+            @Override public Socket createSocket(String host,int port)throws IOException{return delegate.createSocket(target,port);}
+            @Override public Socket createSocket(String host,int port,InetAddress localHost,int localPort)throws IOException{return delegate.createSocket(target,port,localHost,localPort);}
+            @Override public Socket createSocket(InetAddress host,int port)throws IOException{return delegate.createSocket(target,port);}
+            @Override public Socket createSocket(InetAddress address,int port,InetAddress localAddress,int localPort)throws IOException{return delegate.createSocket(target,port,localAddress,localPort);}
+        };
     }
     private static final class LimitedBody implements HttpResponse.BodySubscriber<byte[]> {
         private final long limit,expected;
