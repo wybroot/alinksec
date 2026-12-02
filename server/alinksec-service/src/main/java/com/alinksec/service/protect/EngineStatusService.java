@@ -19,17 +19,26 @@ public class EngineStatusService {
     public List<Map<String,Object>> engines() {
         long now=System.currentTimeMillis();
         var result=new ArrayList<Map<String,Object>>();
+        String expectedPolicyVersion=new ProtectionStatusService(jdbc).currentExpectedVersion();
         for(var definition:List.of(
-                List.of("process","恶意进程防护","进程行为规则匹配；尚无独立运行就绪证据"),
-                List.of("file_tamper","关键文件防篡改","关键文件策略；尚无独立运行就绪证据"),
-                List.of("login","登录防护策略","登录策略；运行观测见 Windows 登录采集"),
-                List.of("decoy","勒索诱饵防护","诱饵策略；文件事件覆盖不等于可信写入者证据"))) {
+                List.of("process","恶意进程防护","进程行为规则匹配；仅统计有效策略与原生事件覆盖"),
+                List.of("file_tamper","关键文件防篡改","关键文件完整性策略与受监控路径覆盖"),
+                List.of("login","登录防护策略","Linux 登录防护策略；Windows 运行观测见 Windows 登录采集"),
+                List.of("decoy","勒索诱饵防护","诱饵部署与写入归因依赖；策略保存不等于生效"))) {
             var counts=new TreeMap<String,Long>();
-            jdbc.query("SELECT status FROM t_agent WHERE deleted=FALSE AND status<>4",(org.springframework.jdbc.core.RowCallbackHandler)rs->{
-                String state=rs.getInt("status")==0||rs.getInt("status")==1?"unknown":"offline";
+            final boolean[] anyReported={false};
+            jdbc.query("""
+                    SELECT a.status, s.contract, s.coverage, s.observed_at
+                    FROM t_agent a LEFT JOIN t_protection_status s ON s.agent_id=a.agent_id
+                    WHERE a.deleted=FALSE AND a.status<>4
+                    """,(org.springframework.jdbc.core.RowCallbackHandler)rs->{
+                var row=new HashMap<String,Object>();
+                for(String field:List.of("status","contract","coverage","observed_at"))row.put(field,rs.getObject(field));
+                if(row.get("contract") instanceof Number n && n.intValue()==1)anyReported[0]=true;
+                String state=ProtectionStatusService.engineState(definition.get(0),row,expectedPolicyVersion,now);
                 counts.merge(state,1L,Long::sum);
             });
-            result.add(summary(definition.get(0),definition.get(1),definition.get(2),counts,"unreported"));
+            result.add(summary(definition.get(0),definition.get(1),definition.get(2),counts,anyReported[0]?"reported-runtime":"unreported"));
         }
         result.add(reported("file_watch","文件事件监控","近期文件监控覆盖，不证明自动恢复或写入者归因", "t_file_watch_status",false,FileWatchService::state,now));
         result.add(reported("windows_login","Windows 登录采集","Security 日志采集覆盖，不以策略回执代替就绪", "t_windows_login_status",true,WindowsLoginService::state,now));

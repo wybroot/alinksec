@@ -48,6 +48,7 @@ type Guard struct {
 	compiledProcRules []compiledProcessRule
 	processSeen       map[int32]int64 // pid -> create time; prevents PID reuse from being missed
 	watchDirs         []string
+	deployedDecoys    int
 	serverAddrVal     string         // gRPC 连接地址（comm 注入，隔离放行解析用）
 	virusCheck        VirusCheckFunc // 实时防护检查回调（comm 注入，virusmon.go）
 	virusTrees        []string
@@ -97,6 +98,7 @@ func New(cfg *config.DecoyConfig, processRules []config.ProcessRule, workDir str
 	g.procTrace = proctrace.New(workDir)
 	g.watcher = filewatch.New()
 	g.recoverIsolationMarker()
+	g.deployedDecoys = len(newDecoyManager(cfg, workDir).knownDecoys())
 	return g
 }
 
@@ -170,13 +172,19 @@ func (g *Guard) UpdatePolicy(cfg *config.DecoyConfig, processRules []config.Proc
 
 	if cfg.Enabled == nil || *cfg.Enabled {
 		dirs := g.deployDirs()
+		dm := newDecoyManager(cfg, g.workDir)
+		created := dm.ensureDeployed(dirs)
+		count := len(dm.knownDecoys())
 		g.mu.Lock()
 		g.watchDirs = dirs
+		g.deployedDecoys = count
 		g.mu.Unlock()
-		created := newDecoyManager(cfg, g.workDir).ensureDeployed(dirs)
 		g.log.Info("策略热更新生效", "dirs", len(dirs), "补投", created,
 			"response", cfg.Response, "window_sec", cfg.RateWindowSec)
 	} else {
+		g.mu.Lock()
+		g.deployedDecoys = 0
+		g.mu.Unlock()
 		g.log.Info("策略热更新生效：诱饵防护已关闭")
 	}
 	g.seedProcessBaseline()
@@ -277,10 +285,13 @@ func (g *Guard) initialDeploy() {
 		return
 	}
 	dirs := g.deployDirs()
+	dm := newDecoyManager(&c, g.workDir)
+	created := dm.ensureDeployed(dirs)
+	count := len(dm.knownDecoys())
 	g.mu.Lock()
 	g.watchDirs = dirs
+	g.deployedDecoys = count
 	g.mu.Unlock()
-	created := newDecoyManager(&c, g.workDir).ensureDeployed(dirs)
 	g.log.Info("诱饵投放完成", "dirs", len(dirs), "decoys", created)
 }
 
@@ -296,6 +307,9 @@ func (g *Guard) healthLoop() {
 	g.mu.Unlock()
 	dm := newDecoyManager(&c, g.workDir)
 	res := dm.healthCheck()
+	g.mu.Lock()
+	g.deployedDecoys = len(dm.knownDecoys())
+	g.mu.Unlock()
 
 	if len(res.Tampered) > 0 {
 		g.log.Error("诱饵篡改，触发本地响应", "count", len(res.Tampered), "paths", res.Tampered)
@@ -323,6 +337,9 @@ func (g *Guard) healthLoop() {
 		dirs := append([]string(nil), g.watchDirs...)
 		g.mu.Unlock()
 		dm.ensureDeployed(dirs)
+		g.mu.Lock()
+		g.deployedDecoys = len(dm.knownDecoys())
+		g.mu.Unlock()
 	}
 }
 

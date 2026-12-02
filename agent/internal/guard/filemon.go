@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sort"
 	"sync"
 	"time"
 
@@ -44,10 +45,20 @@ type watchedFile struct {
 }
 
 type fileMonitor struct {
-	mu    sync.Mutex
-	dir   string
-	log   *slog.Logger
-	files map[string]*watchedFile
+	mu           sync.Mutex
+	dir          string
+	log          *slog.Logger
+	files        map[string]*watchedFile
+	totalRules   int
+	enabledRules int
+}
+
+type fileMonitorSnapshot struct {
+	TotalRules    int
+	EnabledRules  int
+	WatchedFiles  int
+	RestoreAction bool
+	ActiveRuleIDs []string
 }
 
 func newFileMonitor(workDir string, log *slog.Logger) *fileMonitor {
@@ -62,9 +73,18 @@ func (m *fileMonitor) update(rules []config.FileRule) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	next := map[string]*watchedFile{}
+	totalRules := 0
+	enabledRules := 0
 	for _, rule := range rules {
+		if !platformMatches(rule.Match.Platforms) {
+			continue
+		}
+		totalRules++
+		if rule.Enabled {
+			enabledRules++
+		}
 		for _, path := range rule.Match.Paths {
-			if !filepath.IsAbs(path) || !platformMatches(rule.Match.Platforms) {
+			if !filepath.IsAbs(path) {
 				continue
 			}
 			path = filepath.Clean(path)
@@ -90,6 +110,38 @@ func (m *fileMonitor) update(rules []config.FileRule) {
 		}
 	}
 	m.files = next
+	m.totalRules = totalRules
+	m.enabledRules = enabledRules
+}
+
+func (m *fileMonitor) snapshot() fileMonitorSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seenIDs := map[string]struct{}{}
+	restore := false
+	for _, watch := range m.files {
+		if watch.rule.ID != "" {
+			seenIDs[watch.rule.ID] = struct{}{}
+		}
+		if hasAction(watch.rule.Actions, "restore") {
+			restore = true
+		}
+	}
+	ids := make([]string, 0, len(seenIDs))
+	for id := range seenIDs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	if len(ids) > 64 {
+		ids = ids[:64]
+	}
+	return fileMonitorSnapshot{
+		TotalRules:    m.totalRules,
+		EnabledRules:  m.enabledRules,
+		WatchedFiles:  len(m.files),
+		RestoreAction: restore,
+		ActiveRuleIDs: ids,
+	}
 }
 
 func (m *fileMonitor) check() []*pb.RptSecurityEvent {

@@ -62,6 +62,16 @@ class JwtAuthInterceptorTest {
         assertEquals(401,response.getStatus());
     }
 
+    @Test void protectionCoverageRequiresAuthenticationAndSupportsAllReadRoles() throws Exception {
+        for(String role:new String[]{"admin","operator","viewer"}) {
+            var read=request(role);read.setRequestURI("/api/protect/coverage");
+            assertTrue(interceptor().preHandle(read,new MockHttpServletResponse(),new Object()));
+        }
+        var response=new MockHttpServletResponse();
+        assertFalse(interceptor().preHandle(new MockHttpServletRequest("GET","/api/protect/coverage"),response,new Object()));
+        assertEquals(401,response.getStatus());
+    }
+
     @Test void windowsLoginRulesRequireWriterAndCoverageRequiresAuthentication() throws Exception {
         for(String role:new String[]{"admin","operator","viewer"}) {
             var read=request(role);read.setRequestURI("/api/protect/windows-login-status");assertTrue(interceptor().preHandle(read,new MockHttpServletResponse(),new Object()));
