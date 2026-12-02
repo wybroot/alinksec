@@ -20,6 +20,7 @@ import (
 	"github.com/alinksec/alinksec-agent/internal/filetrace"
 	"github.com/alinksec/alinksec-agent/internal/filewatch"
 	"github.com/alinksec/alinksec-agent/internal/isolation"
+	"github.com/alinksec/alinksec-agent/internal/proctrace"
 	"github.com/alinksec/alinksec-agent/internal/proto"
 )
 
@@ -41,19 +42,23 @@ type Guard struct {
 	log     *slog.Logger
 	report  ReportFunc
 
-	mu             sync.Mutex
-	isolated       bool // 当前隔离状态（marker 持久化）
-	processRules   []config.ProcessRule
-	processSeen    map[int32]int64 // pid -> create time; prevents PID reuse from being missed
-	watchDirs      []string
-	serverAddrVal  string         // gRPC 连接地址（comm 注入，隔离放行解析用）
-	virusCheck     VirusCheckFunc // 实时防护检查回调（comm 注入，virusmon.go）
-	virusTrees     []string
-	virusEnabled   func() bool
-	files          *fileMonitor
-	login          *loginMonitor
-	fileTrace      *filetrace.Monitor
-	healthSince    time.Time
+	mu                sync.Mutex
+	isolated          bool // 当前隔离状态（marker 持久化）
+	processRules      []config.ProcessRule
+	compiledProcRules []compiledProcessRule
+	processSeen       map[int32]int64 // pid -> create time; prevents PID reuse from being missed
+	watchDirs         []string
+	serverAddrVal     string         // gRPC 连接地址（comm 注入，隔离放行解析用）
+	virusCheck        VirusCheckFunc // 实时防护检查回调（comm 注入，virusmon.go）
+	virusTrees        []string
+	virusEnabled      func() bool
+	files             *fileMonitor
+	login             *loginMonitor
+	fileTrace         *filetrace.Monitor
+	procTrace         *proctrace.Monitor
+	procMu            sync.Mutex
+	procStats         ProcessMonitorStats
+	healthSince       time.Time
 	rateSince      time.Time
 	traceStatus    string
 	watcher        *filewatch.Monitor
@@ -76,18 +81,20 @@ type Guard struct {
 // New 构建引擎并完成初始投放
 func New(cfg *config.DecoyConfig, processRules []config.ProcessRule, workDir string, log *slog.Logger, report ReportFunc) *Guard {
 	g := &Guard{
-		cfg:          cfg,
-		workDir:      workDir,
-		log:          log,
-		report:       report,
-		processRules: append([]config.ProcessRule(nil), processRules...),
-		processSeen:  map[int32]int64{},
-		ratePrev:     map[string]treeSnapshot{},
+		cfg:               cfg,
+		workDir:           workDir,
+		log:               log,
+		report:            report,
+		processRules:      append([]config.ProcessRule(nil), processRules...),
+		compiledProcRules: compileProcessRules(processRules),
+		processSeen:       map[int32]int64{},
+		ratePrev:          map[string]treeSnapshot{},
 	}
 	g.files = newFileMonitor(workDir, log)
 	g.login = newLoginMonitor(workDir, log, g.applyLoginBlock)
 	g.login.reset = ClearLoginFirewall
 	g.fileTrace = filetrace.New(workDir)
+	g.procTrace = proctrace.New(workDir)
 	g.watcher = filewatch.New()
 	g.recoverIsolationMarker()
 	return g
@@ -150,6 +157,7 @@ func (g *Guard) UpdatePolicy(cfg *config.DecoyConfig, processRules []config.Proc
 	g.mu.Lock()
 	g.cfg = cfg
 	g.processRules = append([]config.ProcessRule(nil), processRules...)
+	g.compiledProcRules = compileProcessRules(processRules)
 	// Rules apply to future execs. Re-baselining prevents retroactive actions
 	// against already-running business processes after a policy edit.
 	g.processSeen = map[int32]int64{}
@@ -199,6 +207,13 @@ func (g *Guard) Run(ctx context.Context) {
 	defer healthTick.Stop()
 	defer rateTick.Stop()
 	g.seedProcessBaseline()
+	procCtx, stopProc := context.WithCancel(ctx)
+	procDone := make(chan struct{})
+	go func() { defer close(procDone); g.procTrace.Run(procCtx) }()
+	defer func() {
+		stopProc()
+		<-procDone
+	}()
 	processTick := time.NewTicker(processScanInterval)
 	defer processTick.Stop()
 	fileTick := time.NewTicker(5 * time.Second)
@@ -216,6 +231,10 @@ func (g *Guard) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case ev := <-g.procTrace.Events():
+			g.handleProcessEvent(ev)
+		case <-g.procTrace.Rescan():
+			g.processLoop()
 		case <-healthTick.C:
 			g.healthLoop()
 		case <-rateTick.C:

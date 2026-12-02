@@ -10,10 +10,33 @@ import (
 	"github.com/shirou/gopsutil/v3/process"
 
 	"github.com/alinksec/alinksec-agent/internal/config"
+	"github.com/alinksec/alinksec-agent/internal/proctrace"
 	pb "github.com/alinksec/alinksec-agent/internal/proto"
 )
 
 const processScanInterval = 2 * time.Second
+
+// ProcessMonitorStats reports bounded process event & polling telemetry for diagnostics.
+type ProcessMonitorStats struct {
+	Backend             string `json:"backend"`
+	State               string `json:"state"`
+	Reason              string `json:"reason"`
+	EventsReceived      uint64 `json:"events_received"`
+	EventsDropped       uint64 `json:"events_dropped"`
+	QueueDropped        uint64 `json:"queue_dropped"`
+	PollScans           uint64 `json:"poll_scans"`
+	PollCatches         uint64 `json:"poll_catches"`
+	EventCatches        uint64 `json:"event_catches"`
+	ExitedBeforeInspect uint64 `json:"exited_before_inspect"`
+	LastLatencyMs       int64  `json:"last_latency_ms"`
+	MaxLatencyMs        int64  `json:"max_latency_ms"`
+}
+
+type compiledProcessRule struct {
+	rule      config.ProcessRule
+	exeRE     *regexp.Regexp
+	cmdlineRE *regexp.Regexp
+}
 
 type processObservation struct {
 	pid     int32
@@ -21,6 +44,56 @@ type processObservation struct {
 	exe     string
 	cmdline string
 	user    string
+}
+
+func compileProcessRules(rules []config.ProcessRule) []compiledProcessRule {
+	out := make([]compiledProcessRule, 0, len(rules))
+	for _, rule := range rules {
+		if !rule.Enabled || rule.ID == "" || (rule.Match.ExeRegex == "" && rule.Match.CmdlineRegex == "") {
+			continue
+		}
+		var exeRE, cmdlineRE *regexp.Regexp
+		var err error
+		if rule.Match.ExeRegex != "" {
+			if exeRE, err = regexp.Compile(rule.Match.ExeRegex); err != nil {
+				continue
+			}
+		}
+		if rule.Match.CmdlineRegex != "" {
+			if cmdlineRE, err = regexp.Compile(rule.Match.CmdlineRegex); err != nil {
+				continue
+			}
+		}
+		out = append(out, compiledProcessRule{
+			rule:      rule,
+			exeRE:     exeRE,
+			cmdlineRE: cmdlineRE,
+		})
+	}
+	return out
+}
+
+func (g *Guard) ProcessMonitorStats() ProcessMonitorStats {
+	var traceStatus proctrace.Status
+	if g.procTrace != nil {
+		traceStatus = g.procTrace.Status()
+	} else {
+		traceStatus = proctrace.Status{
+			Backend: "polling_only",
+			State:   "fallback_polling",
+			Reason:  "unavailable",
+		}
+	}
+	g.procMu.Lock()
+	stats := g.procStats
+	g.procMu.Unlock()
+	stats.Backend = traceStatus.Backend
+	stats.State = traceStatus.State
+	stats.Reason = traceStatus.Reason
+	stats.EventsReceived = traceStatus.EventsReceived
+	stats.EventsDropped = traceStatus.EventsDropped
+	stats.QueueDropped = traceStatus.QueueDropped
+	return stats
 }
 
 func (g *Guard) seedProcessBaseline() {
@@ -32,6 +105,12 @@ func (g *Guard) processLoop() {
 }
 
 func (g *Guard) scanProcesses(evaluate bool) {
+	if evaluate {
+		g.procMu.Lock()
+		g.procStats.PollScans++
+		g.procMu.Unlock()
+	}
+	scanStartMs := time.Now().UnixMilli()
 	procs, err := process.Processes()
 	if err != nil {
 		g.log.Debug("EDR 进程枚举失败", "err", err)
@@ -51,37 +130,106 @@ func (g *Guard) scanProcesses(evaluate bool) {
 		if !evaluate || (seen && previous == created) {
 			continue
 		}
-		g.evaluateProcess(proc, created)
+		g.evaluateProcessWithSource(proc, created, "", "poll", 0)
 	}
 	g.mu.Lock()
-	g.processSeen = current
+	for pid, ts := range g.processSeen {
+		if _, ok := current[pid]; !ok && ts < scanStartMs {
+			delete(g.processSeen, pid)
+		}
+	}
 	g.mu.Unlock()
 }
 
+func (g *Guard) handleProcessEvent(ev proctrace.Event) {
+	if ev.PID <= 0 {
+		return
+	}
+	latencyMs := time.Since(ev.Timestamp).Milliseconds()
+	if latencyMs < 0 {
+		latencyMs = 0
+	}
+	g.procMu.Lock()
+	g.procStats.LastLatencyMs = latencyMs
+	if latencyMs > g.procStats.MaxLatencyMs {
+		g.procStats.MaxLatencyMs = latencyMs
+	}
+	g.procMu.Unlock()
+
+	proc, err := process.NewProcess(ev.PID)
+	if err == nil {
+		if created, cErr := proc.CreateTime(); cErr == nil {
+			g.mu.Lock()
+			previous, seen := g.processSeen[ev.PID]
+			if seen && previous == created {
+				g.mu.Unlock()
+				return
+			}
+			g.processSeen[ev.PID] = created
+			g.mu.Unlock()
+			g.evaluateProcessWithSource(proc, created, ev.Image, ev.Source, latencyMs)
+			return
+		}
+	}
+
+	// Process exited before userspace inspection; preserve exited count and match
+	// against kernel-provided image path if available.
+	g.procMu.Lock()
+	g.procStats.ExitedBeforeInspect++
+	g.procMu.Unlock()
+	if ev.Image == "" {
+		return
+	}
+	obs := processObservation{pid: ev.PID, exe: ev.Image}
+	g.evaluateExitedObservation(obs, ev.Source, latencyMs)
+}
+
 func (g *Guard) evaluateProcess(proc *process.Process, created int64) {
+	g.evaluateProcessWithSource(proc, created, "", "poll", 0)
+}
+
+func (g *Guard) evaluateProcessWithSource(proc *process.Process, created int64, fallbackExe, source string, latencyMs int64) {
 	obs := processObservation{pid: proc.Pid, created: created}
 	obs.exe, _ = proc.Exe()
+	if obs.exe == "" {
+		obs.exe = fallbackExe
+	}
 	if args, err := proc.CmdlineSlice(); err == nil {
 		obs.cmdline = strings.Join(args, " ")
 	}
 	obs.user, _ = proc.Username()
 
 	g.mu.Lock()
-	rules := append([]config.ProcessRule(nil), g.processRules...)
+	rules := append([]compiledProcessRule(nil), g.compiledProcRules...)
 	g.mu.Unlock()
-	for _, rule := range rules {
-		if !processRuleMatches(rule, obs) {
+
+	var monStatus proctrace.Status
+	if g.procTrace != nil {
+		monStatus = g.procTrace.Status()
+	}
+
+	for _, cr := range rules {
+		if !compiledRuleMatches(cr, obs) {
 			continue
 		}
+		rule := cr.rule
 		detail := map[string]any{
 			"process":     takeForensics(proc),
 			"process_key": fmt.Sprintf("%d:%d", obs.pid, obs.created),
 			"match":       map[string]any{"exe": obs.exe, "cmdline": redactCommandLine(strings.Fields(obs.cmdline))},
+			"detection": map[string]any{
+				"source":          source,
+				"latency_ms":      latencyMs,
+				"monitor_backend": monStatus.Backend,
+				"monitor_state":   monStatus.State,
+				"monitor_reason":  monStatus.Reason,
+			},
 		}
 		action := "alert_only"
 		if hasAction(rule.Actions, "kill") && KillProcess(proc.Pid) {
 			action = "killed"
 		}
+		g.recordCatch(source)
 		payload, _ := json.Marshal(detail)
 		event := &pb.RptSecurityEvent{
 			RuleId:      rule.ID,
@@ -92,11 +240,84 @@ func (g *Guard) evaluateProcess(proc *process.Process, created int64) {
 			ActionTaken: action,
 			EventTs:     time.Now().UnixMilli(),
 		}
-		g.log.Warn("EDR 进程规则命中", "rule", rule.ID, "pid", proc.Pid, "exe", obs.exe, "action", action)
+		g.log.Warn("EDR 进程规则命中", "rule", rule.ID, "pid", proc.Pid, "exe", obs.exe, "source", source, "latency_ms", latencyMs, "action", action)
 		if g.report != nil {
 			g.report(event)
 		}
 	}
+}
+
+func (g *Guard) evaluateExitedObservation(obs processObservation, source string, latencyMs int64) {
+	g.mu.Lock()
+	rules := append([]compiledProcessRule(nil), g.compiledProcRules...)
+	g.mu.Unlock()
+
+	var monStatus proctrace.Status
+	if g.procTrace != nil {
+		monStatus = g.procTrace.Status()
+	}
+
+	for _, cr := range rules {
+		if !compiledRuleMatches(cr, obs) {
+			continue
+		}
+		rule := cr.rule
+		detail := map[string]any{
+			"process_exited": true,
+			"process_key":    fmt.Sprintf("%d:exited", obs.pid),
+			"match":          map[string]any{"exe": obs.exe, "cmdline": ""},
+			"detection": map[string]any{
+				"source":          source,
+				"latency_ms":      latencyMs,
+				"monitor_backend": monStatus.Backend,
+				"monitor_state":   monStatus.State,
+				"monitor_reason":  monStatus.Reason,
+			},
+		}
+		g.recordCatch(source)
+		payload, _ := json.Marshal(detail)
+		event := &pb.RptSecurityEvent{
+			RuleId:      rule.ID,
+			RuleName:    rule.Name,
+			Type:        "process",
+			Severity:    processSeverity(rule.Severity),
+			Detail:      string(payload),
+			ActionTaken: "alert_only",
+			EventTs:     time.Now().UnixMilli(),
+		}
+		g.log.Warn("EDR 短命进程规则命中（检测前已退出）", "rule", rule.ID, "pid", obs.pid, "exe", obs.exe, "source", source, "latency_ms", latencyMs)
+		if g.report != nil {
+			g.report(event)
+		}
+	}
+}
+
+func (g *Guard) recordCatch(source string) {
+	g.procMu.Lock()
+	if source == "poll" {
+		g.procStats.PollCatches++
+	} else {
+		g.procStats.EventCatches++
+	}
+	g.procMu.Unlock()
+}
+
+func compiledRuleMatches(cr compiledProcessRule, obs processObservation) bool {
+	if !cr.rule.Enabled || cr.rule.ID == "" || (cr.exeRE == nil && cr.cmdlineRE == nil) {
+		return false
+	}
+	for _, excluded := range cr.rule.Match.UserExclude {
+		if strings.EqualFold(strings.TrimSpace(excluded), obs.user) {
+			return false
+		}
+	}
+	if cr.exeRE != nil && !cr.exeRE.MatchString(obs.exe) {
+		return false
+	}
+	if cr.cmdlineRE != nil && !cr.cmdlineRE.MatchString(obs.cmdline) {
+		return false
+	}
+	return true
 }
 
 func processRuleMatches(rule config.ProcessRule, obs processObservation) bool {

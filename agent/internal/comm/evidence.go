@@ -51,6 +51,7 @@ func (c *Client) diagnosticZIP(request string) ([]byte, error) {
 	}
 	if c.grd != nil {
 		runtimePayload["ransomBehavior"] = c.grd.RansomBehaviorStats()
+		runtimePayload["processMonitor"] = c.grd.ProcessMonitorStats()
 	}
 	runtimeJSON, err := json.Marshal(runtimePayload)
 	if err != nil {
