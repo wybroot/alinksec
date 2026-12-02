@@ -965,6 +965,12 @@ export const revokePatchReview = (id, reviewId, note) => post(`/api/fix/patches/
 export async function fetchScanCoverage(page = 1) { return get(`/api/vuln/scan-coverage?page=${page}&size=20`) }
 export async function fetchFileWatchStatus(page = 1) { return get(`/api/protect/file-watch-status?page=${page}&pageSize=20`) }
 
+export async function fetchProtectionCoverage(page = 1, pageSize = 20, keyword = '', state = 'all') {
+  const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize), state: state || 'all' })
+  if (keyword && keyword.trim()) params.set('keyword', keyword.trim())
+  return get(`/api/protect/coverage?${params.toString()}`)
+}
+
 export const fetchWindowsLoginStatus = (page = 1) => get(`/api/protect/windows-login-status?page=${page}&pageSize=20`)
 
 export async function fetchClamavStatus(page = 1, size = 20) { return get(`/api/virus/clamav-status?page=${page}&size=${size}`) }

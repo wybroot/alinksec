@@ -33,6 +33,7 @@ try {
    if(fail)return route.fulfill({status:503,json:{code:503,msg:'文件监控状态暂不可用'}})
    data=stages[stage]
   } else if(path==='/api/protect/windows-login-status')data={items:[],total:0}
+  else if(path==='/api/protect/coverage')data={expected_policy_version:'v1',items:[],total:0,page:1,page_size:20,summary:{}}
   else if(['/api/protect/rules','/api/protect/engines','/api/protect/blocks'].includes(path))data=[]
   else {unexpected.push(path);return route.fulfill({status:500,json:{code:500,msg:'Unexpected request'}})}
   return route.fulfill({json:{code:0,data}})

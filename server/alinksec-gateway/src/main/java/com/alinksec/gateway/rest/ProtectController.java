@@ -28,21 +28,34 @@ public class ProtectController {
     private final com.alinksec.service.protect.WindowsLoginService windowsLogin;
     private final com.alinksec.service.protect.FileWatchService fileWatch;
     private final com.alinksec.service.protect.EngineStatusService engineStatus;
+    private final com.alinksec.service.protect.ProtectionStatusService protectionStatus;
 
     public ProtectController(JdbcTemplate jdbc, ProtectRuleService protectRuleService, com.alinksec.service.protect.WindowsLoginService windowsLogin,
                              com.alinksec.service.protect.FileWatchService fileWatch,
-                             com.alinksec.service.protect.EngineStatusService engineStatus) {
+                             com.alinksec.service.protect.EngineStatusService engineStatus,
+                             com.alinksec.service.protect.ProtectionStatusService protectionStatus) {
         this.jdbc = jdbc;
         this.protectRuleService = protectRuleService;
         this.windowsLogin = windowsLogin;
         this.fileWatch = fileWatch;
         this.engineStatus = engineStatus;
+        this.protectionStatus = protectionStatus;
     }
 
     /** 引擎清单与各自近期运行观测；缺少独立证据的引擎保持未确认 */
     @GetMapping("/engines")
     public ApiResult<List<Map<String, Object>>> engines() {
         return ApiResult.ok(engineStatus.engines());
+    }
+
+    /** 逐主机、逐引擎、逐规则实际应用与有效防护覆盖 */
+    @GetMapping("/coverage")
+    public ApiResult<Map<String, Object>> coverage(
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int pageSize,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "all") String state) {
+        return ApiResult.ok(protectionStatus.coverage(page, pageSize, keyword, state));
     }
 
     /** 各主机防护开关状态 */

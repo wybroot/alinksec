@@ -15,9 +15,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -106,6 +108,12 @@ type Client struct {
 	grd                 *guard.Guard
 	windowsLogin        *windowslogin.Engine
 	quarantineReconcile virusscan.ReconcileReport
+
+	policyMu           sync.Mutex
+	policyApplyState   string
+	policyApplyVersion string
+	policyApplyError   string
+	policyApplyAt      int64
 }
 
 // New 创建通信客户端（加载本地状态与离线队列）
@@ -172,6 +180,7 @@ func NewProtected(cfg *config.Config, workDir string, log *slog.Logger, store *c
 		log:                 log,
 		collectTrigger:      make(chan []string, 2),
 		pendingReports:      make(chan *pb.Report, 4),
+		policyApplyState:    "default",
 	}
 	// 平台热下发策略优先于本地 agent.yml（重启后仍生效，直至下次同步覆盖）
 	if err := c.loadPersistedPolicy(cfg); err != nil {
@@ -214,6 +223,13 @@ func (c *Client) loadPersistedPolicy(cfg *config.Config) error {
 				}
 			}
 			c.state.PolicyVersion = version
+			if version != "" {
+				c.policyMu.Lock()
+				c.policyApplyState = "applied"
+				c.policyApplyVersion = version
+				c.policyApplyError = ""
+				c.policyMu.Unlock()
+			}
 			return nil
 		}
 		// One-time legacy migration, before the first protected process starts.
@@ -717,26 +733,28 @@ func (c *Client) buildHeartbeat() *pb.Report {
 			MemUsage:                s.MemUsage,
 			ProcessCount:            s.ProcessCount,
 			UptimeSec:               s.UptimeSec,
-			PolicyVersion:           c.state.PolicyVersion,
-			GuardStatus:             guardStatus,
-			VirusExecutionContract:  2,
-			ClamavContract:          1,
-			ClamavStatus:            c.clamav.StatusJSON(),
-			YaraContract:            yara.Contract(),
-			YaraStatus:              c.yara.StatusJSON(),
-			ScapContract:            scap.Contract(),
-			ScapStatus:              c.scap.StatusJSON(),
-			EvidenceContract:        evidenceContract(),
-			WeakPasswordContract:    scan.WeakPasswordContract(),
-			WindowsLoginContract:    windowslogin.ExecutionContract(),
-			WindowsLoginStatus:      c.windowsLoginStatus(),
-			FileWatchContract:       fileWatchContract,
-			FileWatchStatus:         fileWatchStatus,
-			WindowsUpdateContract:   windowsupdate.ExecutionContract(),
-			UpgradeContract:         c.upgradeContract,
-			IsolationContract:       c.isolationContract,
-			DbVersion:               virusscan.LocalVersion(c.workDir), // 落后即触发 CmdSignatureUpdate
-			SignatureUpdateContract: 1,
+			PolicyVersion:            c.currentPolicyVersion(),
+			GuardStatus:              guardStatus,
+			VirusExecutionContract:   2,
+			ClamavContract:           1,
+			ClamavStatus:             c.clamav.StatusJSON(),
+			YaraContract:             yara.Contract(),
+			YaraStatus:               c.yara.StatusJSON(),
+			ScapContract:             scap.Contract(),
+			ScapStatus:               c.scap.StatusJSON(),
+			EvidenceContract:         evidenceContract(),
+			WeakPasswordContract:     scan.WeakPasswordContract(),
+			WindowsLoginContract:     windowslogin.ExecutionContract(),
+			WindowsLoginStatus:       c.windowsLoginStatus(),
+			FileWatchContract:        fileWatchContract,
+			FileWatchStatus:          fileWatchStatus,
+			WindowsUpdateContract:    windowsupdate.ExecutionContract(),
+			UpgradeContract:          c.upgradeContract,
+			IsolationContract:        c.isolationContract,
+			DbVersion:                virusscan.LocalVersion(c.workDir), // 落后即触发 CmdSignatureUpdate
+			SignatureUpdateContract:  1,
+			ProtectionStatusContract: 1,
+			ProtectionStatus:         c.protectionStatusJSON(),
 		}},
 	}
 }
@@ -824,26 +842,29 @@ func (c *Client) executeCommand(cmd *pb.Command, sendCh chan<- *pb.Report, sctx 
 	received := &pb.RptAck{CmdId: cmd.GetCmdId(), Stage: pb.RptAck_RECEIVED, Code: 0}
 	switch p := cmd.GetPayload().(type) {
 	case *pb.Command_PolicySync:
+		targetVersion := p.PolicySync.GetPolicyVersion()
 		if policy := p.PolicySync.GetPolicyJson(); policy != "" {
-			if err := c.applyPolicyJson(policy, true, p.PolicySync.GetPolicyVersion()); err != nil {
-				c.log.Error("策略同步失败", "policy_version", p.PolicySync.GetPolicyVersion(), "err", err)
+			if err := c.applyPolicyJson(policy, true, targetVersion); err != nil {
+				c.log.Error("策略同步失败", "policy_version", targetVersion, "err", err)
+				c.recordPolicyFailure(targetVersion, err)
 				return []*pb.RptAck{received, {CmdId: cmd.GetCmdId(), Stage: pb.RptAck_FAILED, Code: 1,
 					Message: "apply policy: " + err.Error()}}
 			}
 		}
 		if p.PolicySync.GetPolicyJson() == "" && c.configStore != nil {
 			data, _, _ := c.configStore.Policy()
-			if err := c.configStore.SetPolicy(data, p.PolicySync.GetPolicyVersion()); err != nil {
+			if err := c.configStore.SetPolicy(data, targetVersion); err != nil {
+				c.recordPolicyFailure(targetVersion, err)
 				return []*pb.RptAck{received, {CmdId: cmd.GetCmdId(), Stage: pb.RptAck_FAILED, Code: 1, Message: "persist policy version failed"}}
 			}
 		}
-		c.state.PolicyVersion = p.PolicySync.GetPolicyVersion()
+		c.recordPolicyApplied(targetVersion)
 		if err := c.state.Save(c.workDir); err != nil {
 			c.log.Error("策略版本持久化失败", "err", err)
 		}
-		c.log.Info("策略已同步", "policy_version", c.state.PolicyVersion)
+		c.log.Info("策略已同步", "policy_version", c.currentPolicyVersion())
 		return []*pb.RptAck{received, {CmdId: cmd.GetCmdId(), Stage: pb.RptAck_DONE, Code: 0,
-			Message: "policy version " + c.state.PolicyVersion}}
+			Message: "policy version " + c.currentPolicyVersion()}}
 	case *pb.Command_CollectNow:
 		if !collector.ValidNames(p.CollectNow.GetCollectorNames()) {
 			return []*pb.RptAck{received, {CmdId: cmd.GetCmdId(), Stage: pb.RptAck_FAILED, Code: 1, Message: "unsupported collector names"}}
@@ -1592,4 +1613,114 @@ func newUUID() string {
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func (c *Client) currentPolicyVersion() string {
+	c.policyMu.Lock()
+	defer c.policyMu.Unlock()
+	if c.state == nil {
+		return ""
+	}
+	return c.state.PolicyVersion
+}
+
+func (c *Client) recordPolicyApplied(version string) {
+	c.policyMu.Lock()
+	defer c.policyMu.Unlock()
+	if c.state != nil {
+		c.state.PolicyVersion = version
+	}
+	c.policyApplyState = "applied"
+	c.policyApplyVersion = version
+	c.policyApplyError = ""
+	c.policyApplyAt = time.Now().UnixMilli()
+}
+
+func (c *Client) recordPolicyFailure(version string, err error) {
+	c.policyMu.Lock()
+	defer c.policyMu.Unlock()
+	c.policyApplyState = "failed"
+	c.policyApplyVersion = version
+	c.policyApplyError = sanitizePolicyApplyError(err)
+	c.policyApplyAt = time.Now().UnixMilli()
+}
+
+func sanitizePolicyApplyError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	var b strings.Builder
+	b.Grow(min(len(msg), 128))
+	for _, r := range msg {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
+			b.WriteByte(' ')
+		} else if r <= 0x7e {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('?')
+		}
+		if b.Len() >= 128 {
+			break
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if len(out) > 128 {
+		out = out[:128]
+	}
+	return out
+}
+
+func (c *Client) protectionStatus() guard.ProtectionStatusSnapshot {
+	var snap guard.ProtectionStatusSnapshot
+	if c.grd != nil {
+		snap = c.grd.ProtectionStatus()
+	} else {
+		snap = guard.ProtectionStatusSnapshot{
+			ObservedAt: time.Now().UnixMilli(),
+			Engines:    map[string]guard.EngineRuntimeReport{},
+		}
+	}
+	c.policyMu.Lock()
+	if c.state != nil {
+		snap.PolicyVersion = c.state.PolicyVersion
+	}
+	if c.policyApplyState != "" {
+		snap.ApplyState = c.policyApplyState
+	} else {
+		snap.ApplyState = "default"
+	}
+	snap.ApplyVersion = c.policyApplyVersion
+	snap.ApplyError = c.policyApplyError
+	snap.ApplyAt = c.policyApplyAt
+	c.policyMu.Unlock()
+	return snap
+}
+
+func (c *Client) protectionStatusJSON() string {
+	snap := c.protectionStatus()
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return "{}"
+	}
+	if len(raw) <= 8192 {
+		return string(raw)
+	}
+	for k, rep := range snap.Engines {
+		if len(rep.ActiveRuleIDs) > 8 {
+			rep.ActiveRuleIDs = rep.ActiveRuleIDs[:8]
+			snap.Engines[k] = rep
+		}
+	}
+	if trimmed, err := json.Marshal(snap); err == nil && len(trimmed) <= 8192 {
+		return string(trimmed)
+	}
+	for k, rep := range snap.Engines {
+		rep.ActiveRuleIDs = []string{}
+		snap.Engines[k] = rep
+	}
+	if trimmed, err := json.Marshal(snap); err == nil && len(trimmed) <= 8192 {
+		return string(trimmed)
+	}
+	return "{}"
 }

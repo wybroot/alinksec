@@ -1,0 +1,321 @@
+package com.alinksec.bootstrap;
+
+import com.alinksec.common.util.JsonUtils;
+import com.alinksec.proto.RptHeartbeat;
+import com.alinksec.service.protect.EngineStatusService;
+import com.alinksec.service.protect.ProtectionStatusService;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.nio.file.Path;
+import java.util.*;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Dual-database integration tests for BKL-010 per-host, per-engine, and per-rule protection coverage. */
+class ProtectionCoverageIntegrationTest {
+    @TempDir Path root;
+    HikariDataSource pool;
+    JdbcTemplate jdbc;
+    ProtectionStatusService service;
+    EngineStatusService engineStatusService;
+    List<String> agents = new ArrayList<>();
+    List<String> tempRules = new ArrayList<>();
+
+    @BeforeEach
+    void setup() {
+        boolean pg = "postgres".equals(System.getProperty("alinksec.integration.database"));
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl(pg ? System.getenv("ALINKSEC_INTEGRATION_PG_URL") : "jdbc:sqlite:" + root.resolve("protection-coverage.db"));
+        if (pg) {
+            cfg.setUsername(System.getenv("ALINKSEC_INTEGRATION_PG_USER"));
+            cfg.setPassword(System.getenv("ALINKSEC_INTEGRATION_PG_PASSWORD"));
+        } else {
+            cfg.addDataSourceProperty("foreign_keys", true);
+            cfg.addDataSourceProperty("busy_timeout", 10000);
+        }
+        cfg.setMaximumPoolSize(2);
+        cfg.setMinimumIdle(1);
+        pool = new HikariDataSource(cfg);
+        if (!pg) {
+            new SqliteDatabaseConfiguration.SqliteMigrationBeanPostProcessor().postProcessAfterInitialization(pool, "dataSource");
+        }
+        jdbc = new JdbcTemplate(pool);
+        service = new ProtectionStatusService(jdbc);
+        engineStatusService = new EngineStatusService(jdbc);
+    }
+
+    @AfterEach
+    void close() {
+        if (jdbc != null) {
+            for (String id : agents) {
+                jdbc.update("DELETE FROM t_command WHERE agent_id = ?", id);
+                jdbc.update("DELETE FROM t_agent WHERE agent_id = ?", id);
+            }
+            for (String ruleId : tempRules) {
+                jdbc.update("DELETE FROM t_protect_rule WHERE rule_id = ?", ruleId);
+            }
+        }
+        if (pool != null) {
+            pool.close();
+        }
+    }
+
+    private String addAgent(String suffix, int osType, int status, boolean protectEnabled) {
+        String id = "bkl010-" + suffix + "-" + UUID.randomUUID();
+        agents.add(id);
+        jdbc.update("INSERT INTO t_agent(agent_id,hostname,ip,os_type,status,protect_enabled) VALUES(?,?,?,?,?,?)",
+                id, "host-" + suffix, "192.0.2.50", osType, status, protectEnabled);
+        return id;
+    }
+
+    private static Map<String, Object> healthyPayload(String version, String applyState, String applyVersion, String applyError, long now) {
+        var proc = new LinkedHashMap<String, Object>();
+        proc.put("state", "ready");
+        proc.put("action", "kill");
+        proc.put("dependency", "netlink_proc");
+        proc.put("issue", "");
+        proc.put("enabled_rules", 1);
+        proc.put("total_rules", 1);
+        proc.put("coverage_count", 1);
+        proc.put("active_rule_ids", List.of("PR-0001"));
+
+        var file = new LinkedHashMap<String, Object>();
+        file.put("state", "ready");
+        file.put("action", "restore");
+        file.put("dependency", "file_monitor");
+        file.put("issue", "");
+        file.put("enabled_rules", 1);
+        file.put("total_rules", 1);
+        file.put("coverage_count", 5);
+        file.put("active_rule_ids", List.of("PR-BKL010-FILE"));
+
+        var login = new LinkedHashMap<String, Object>();
+        login.put("state", "ready");
+        login.put("action", "block_ip");
+        login.put("dependency", "linux_auth_log");
+        login.put("issue", "");
+        login.put("enabled_rules", 1);
+        login.put("total_rules", 1);
+        login.put("coverage_count", 1);
+        login.put("active_rule_ids", List.of("PR-BKL010-LOGIN"));
+
+        var decoy = new LinkedHashMap<String, Object>();
+        decoy.put("state", "ready");
+        decoy.put("action", "alert_only");
+        decoy.put("dependency", "decoy_files");
+        decoy.put("issue", "");
+        decoy.put("enabled_rules", 2);
+        decoy.put("total_rules", 2);
+        decoy.put("coverage_count", 4);
+        decoy.put("active_rule_ids", List.of("PR-0010", "PR-0011"));
+
+        var engines = new LinkedHashMap<String, Object>();
+        engines.put("process", proc);
+        engines.put("file_tamper", file);
+        engines.put("login", login);
+        engines.put("decoy", decoy);
+
+        var root = new LinkedHashMap<String, Object>();
+        root.put("observed_at", now);
+        root.put("policy_version", version);
+        root.put("apply_state", applyState);
+        root.put("apply_version", applyVersion);
+        root.put("apply_error", applyError);
+        root.put("apply_at", now);
+        root.put("engines", engines);
+        return root;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> findHost(String agentId, String stateFilter) {
+        var res = service.coverage(1, 100, agentId, stateFilter);
+        var items = (List<Map<String, Object>>) res.get("items");
+        return items.stream().filter(x -> agentId.equals(x.get("agent_id"))).findFirst().orElse(null);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> findEngine(Map<String, Object> host, String key) {
+        return ((List<Map<String, Object>>) host.get("engines")).stream()
+                .filter(e -> key.equals(e.get("key"))).findFirst().orElseThrow();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> findRule(Map<String, Object> host, String ruleId) {
+        return ((List<Map<String, Object>>) host.get("rules")).stream()
+                .filter(r -> ruleId.equals(r.get("rule_id"))).findFirst().orElseThrow();
+    }
+
+    @Test
+    void separatesSyncedReadyFromOfflineFailedOutdatedStaleUnsupportedAndDegraded() {
+        String expected = service.currentExpectedVersion();
+        long now = System.currentTimeMillis();
+
+        jdbc.update("""
+                INSERT INTO t_protect_rule(rule_id,name,type,match,actions,severity,enabled,built_in)
+                VALUES('PR-BKL010-FILE','Test File Rule','file_integrity','{"platforms":["linux"],"paths":["/etc/passwd"]}','["restore"]',3,TRUE,FALSE)
+                """);
+        tempRules.add("PR-BKL010-FILE");
+        jdbc.update("""
+                INSERT INTO t_protect_rule(rule_id,name,type,match,actions,severity,enabled,built_in)
+                VALUES('PR-BKL010-LOGIN','Test Login Rule','login','{"platforms":["linux"],"failure_threshold":5}','["block_ip"]',3,TRUE,FALSE)
+                """);
+        tempRules.add("PR-BKL010-LOGIN");
+
+        // 1. Synced healthy online Linux host (even with protect_enabled=false, runtime evidence governs!)
+        String healthy = addAgent("healthy", 1, 1, false);
+        service.heartbeat(healthy, RptHeartbeat.newBuilder()
+                .setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(healthyPayload(expected, "applied", expected, "", now)))
+                .build());
+        jdbc.update("INSERT INTO t_file_watch_status(agent_id,contract,coverage,observed_at) VALUES(?,1,?,?)",
+                healthy, JsonUtils.write(Map.of("state", "watching", "roots", 1, "watches", 4, "last_sync_at", now)), now);
+        jdbc.update("INSERT INTO t_clamav_status(agent_id,contract,coverage,observed_at) VALUES(?,1,?,?)",
+                healthy, JsonUtils.write(Map.of("state", "disabled", "observed_at", now / 1000)), now);
+        jdbc.update("INSERT INTO t_yara_status(agent_id,contract,coverage,observed_at) VALUES(?,1,?,?)",
+                healthy, JsonUtils.write(Map.of("state", "disabled", "observed_at", now / 1000)), now);
+        jdbc.update("INSERT INTO t_scap_status(agent_id,contract,coverage,observed_at) VALUES(?,1,?,?)",
+                healthy, JsonUtils.write(Map.of("state", "disabled", "observed_at", now / 1000)), now);
+
+        var hHealthy = findHost(healthy, "all");
+        assertNotNull(hHealthy);
+        assertEquals("effective", hHealthy.get("overall_state"));
+        assertEquals("applied", hHealthy.get("policy_apply_state"));
+        assertEquals(true, findEngine(hHealthy, "process").get("effective"));
+        assertEquals(true, findEngine(hHealthy, "file_tamper").get("effective"));
+        assertEquals(true, findEngine(hHealthy, "login").get("effective"));
+        assertEquals(true, findEngine(hHealthy, "decoy").get("effective"));
+        assertEquals(false, findEngine(hHealthy, "windows_login").get("applicable"));
+        assertEquals("effective", findRule(hHealthy, "PR-0001").get("state"));
+        assertEquals("kill", findRule(hHealthy, "PR-0001").get("effective_action"));
+        assertEquals("effective", findRule(hHealthy, "PR-BKL010-FILE").get("state"));
+        assertEquals("restore", findRule(hHealthy, "PR-BKL010-FILE").get("effective_action"));
+
+        // 2. Offline host with protect_enabled=true -> NEVER effective
+        String offline = addAgent("offline", 1, 2, true);
+        service.heartbeat(offline, RptHeartbeat.newBuilder()
+                .setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(healthyPayload(expected, "applied", expected, "", now)))
+                .build());
+        var hOffline = findHost(offline, "offline");
+        assertNotNull(hOffline);
+        assertEquals("offline", hOffline.get("overall_state"));
+        assertEquals(false, findEngine(hOffline, "process").get("effective"));
+        assertEquals("offline", findEngine(hOffline, "process").get("state"));
+        assertEquals("offline", findRule(hOffline, "PR-0001").get("state"));
+
+        // 3. Policy apply failed host -> NEVER effective
+        String failed = addAgent("failed", 1, 1, true);
+        service.heartbeat(failed, RptHeartbeat.newBuilder()
+                .setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(healthyPayload("v0", "failed", expected, "invalid login rule", now)))
+                .build());
+        var hFailed = findHost(failed, "failed");
+        assertNotNull(hFailed);
+        assertEquals("failed", hFailed.get("overall_state"));
+        assertEquals("failed", hFailed.get("policy_apply_state"));
+        assertEquals("invalid login rule", hFailed.get("policy_apply_error"));
+        assertEquals(false, findEngine(hFailed, "process").get("effective"));
+        assertEquals("failed", findRule(hFailed, "PR-0001").get("state"));
+
+        // 4. Policy version lag (outdated) -> NEVER effective
+        String outdated = addAgent("outdated", 1, 1, true);
+        service.heartbeat(outdated, RptHeartbeat.newBuilder()
+                .setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(healthyPayload("v0", "applied", "v0", "", now)))
+                .build());
+        var hOutdated = findHost(outdated, "outdated");
+        assertNotNull(hOutdated);
+        assertEquals("outdated", hOutdated.get("overall_state"));
+        assertEquals("outdated", findEngine(hOutdated, "decoy").get("state"));
+        assertEquals(false, findEngine(hOutdated, "decoy").get("effective"));
+        assertEquals("outdated", findRule(hOutdated, "PR-0010").get("state"));
+
+        // 5. Old Agent (contract=0) + policy_sync command failure -> unsupported/failed, NEVER effective
+        String oldAgent = addAgent("old", 1, 1, true);
+        service.heartbeat(oldAgent, RptHeartbeat.newBuilder().setProtectionStatusContract(0).build());
+        jdbc.update("INSERT INTO t_command(cmd_id,agent_id,type,payload,status,result) VALUES(?,?,?,?,5,?)",
+                "cmd-" + oldAgent, oldAgent, "policy_sync", "{}", JsonUtils.write(Map.of("message", "legacy apply error")));
+        var hOld = findHost(oldAgent, "all");
+        assertNotNull(hOld);
+        assertEquals("failed", hOld.get("policy_apply_state"));
+        assertEquals("unsupported", findEngine(hOld, "process").get("state"));
+        assertEquals(false, findEngine(hOld, "process").get("effective"));
+
+        // 6. Stale observation -> stale, NEVER effective
+        String stale = addAgent("stale", 1, 1, true);
+        service.heartbeat(stale, RptHeartbeat.newBuilder()
+                .setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(healthyPayload(expected, "applied", expected, "", 1000L)))
+                .build());
+        var hStale = findHost(stale, "stale");
+        assertNotNull(hStale);
+        assertEquals("stale", hStale.get("overall_state"));
+        assertEquals("stale", findEngine(hStale, "process").get("state"));
+        assertEquals(false, findEngine(hStale, "process").get("effective"));
+
+        // 7. Missing dependency / degraded engine (decoy writer unavailable + process fallback_polling)
+        String degraded = addAgent("degraded", 1, 1, true);
+        var degPayload = healthyPayload(expected, "applied", expected, "", now);
+        @SuppressWarnings("unchecked")
+        var degEngines = (Map<String, Object>) degPayload.get("engines");
+        @SuppressWarnings("unchecked")
+        var degProc = (Map<String, Object>) degEngines.get("process");
+        degProc.put("state", "degraded");
+        degProc.put("dependency", "polling_only");
+        degProc.put("issue", "fallback_polling");
+        @SuppressWarnings("unchecked")
+        var degDecoy = (Map<String, Object>) degEngines.get("decoy");
+        degDecoy.put("state", "degraded");
+        degDecoy.put("action", "isolate_only");
+        degDecoy.put("dependency", "linux_writer_unavailable");
+        degDecoy.put("issue", "writer_evidence_unavailable");
+        service.heartbeat(degraded, RptHeartbeat.newBuilder()
+                .setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(degPayload))
+                .build());
+        var hDegraded = findHost(degraded, "degraded");
+        assertNotNull(hDegraded);
+        assertEquals("degraded", hDegraded.get("overall_state"));
+        assertEquals(false, findEngine(hDegraded, "process").get("effective"));
+        assertEquals(false, findEngine(hDegraded, "decoy").get("effective"));
+        assertEquals("degraded", findRule(hDegraded, "PR-0010").get("state"));
+        assertEquals("isolate_only", findRule(hDegraded, "PR-0010").get("effective_action"));
+
+        // EngineStatusService reflects reported runtime readiness without trusting protect_enabled
+        var summaryEngines = engineStatusService.engines();
+        var procSummary = summaryEngines.stream().filter(e -> "process".equals(e.get("key"))).findFirst().orElseThrow();
+        assertEquals("reported-runtime", procSummary.get("evidence"));
+        assertTrue(((Number) procSummary.get("ready")).longValue() >= 1L);
+    }
+
+    @Test
+    void rejectsMalformedAndOversizedProtectionHeartbeats() {
+        String id = addAgent("malformed", 1, 1, true);
+        long now = System.currentTimeMillis();
+        assertThrows(IllegalArgumentException.class, () -> service.heartbeat(id,
+                RptHeartbeat.newBuilder().setProtectionStatusContract(1).setProtectionStatus("x".repeat(8193)).build()));
+
+        var badState = healthyPayload("v1", "applied", "v1", "", now);
+        @SuppressWarnings("unchecked")
+        var engines = (Map<String, Object>) badState.get("engines");
+        @SuppressWarnings("unchecked")
+        var proc = (Map<String, Object>) engines.get("process");
+        proc.put("state", "all-protected");
+        assertThrows(IllegalArgumentException.class, () -> service.heartbeat(id,
+                RptHeartbeat.newBuilder().setProtectionStatusContract(1).setProtectionStatus(JsonUtils.write(badState)).build()));
+
+        var badApply = healthyPayload("v1", "bogus", "v1", "", now);
+        assertThrows(IllegalArgumentException.class, () -> service.heartbeat(id,
+                RptHeartbeat.newBuilder().setProtectionStatusContract(1).setProtectionStatus(JsonUtils.write(badApply)).build()));
+
+        assertThrows(IllegalArgumentException.class, () -> service.coverage(0, 20, "", "all"));
+        assertThrows(IllegalArgumentException.class, () -> service.coverage(1, 101, "", "all"));
+        assertThrows(IllegalArgumentException.class, () -> service.coverage(1, 20, "", "invalid_filter"));
+    }
+}

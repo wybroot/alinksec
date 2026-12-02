@@ -39,6 +39,8 @@ public class HeartbeatService {
     private final com.alinksec.service.virus.ClamavService clamav;
     private final com.alinksec.service.virus.YaraService yara;
     private final JdbcTemplate jdbc;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.alinksec.service.protect.ProtectionStatusService protectionStatus;
     @org.springframework.beans.factory.annotation.Autowired
     private com.alinksec.service.alert.SecurityEventService securityEvents;
 
@@ -75,6 +77,9 @@ public class HeartbeatService {
 
         windowsLogin.heartbeat(agentId,hb);
         fileWatch.heartbeat(agentId,hb);
+        if (protectionStatus != null) {
+            protectionStatus.heartbeat(agentId, hb);
+        }
         clamav.heartbeat(agentId,hb);
         yara.heartbeat(agentId,hb);
         com.alinksec.service.baseline.ScapReadiness.heartbeat(jdbc,agentId,hb);

@@ -309,6 +309,8 @@ message RptHeartbeat {
   string scap_status = 24; // bounded readiness; not a compliance certificate
   uint32 evidence_contract = 25;
   uint32 report_receipt_contract = 26; // 1: generic durable report receipts required
+  uint32 protection_status_contract = 27; // 1: authenticated per-engine applied policy/action/dependency/coverage report
+  string protection_status = 28; // bounded JSON (<= 8192 bytes); policy save or protect_enabled never substitutes for runtime status
 }
 
 message RptIsolationState {

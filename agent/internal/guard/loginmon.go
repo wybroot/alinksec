@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -51,12 +52,21 @@ type loginMonitor struct {
 	path       string
 	log        *slog.Logger
 	rules      map[string]config.LoginRule
+	totalRules int
 	state      loginState
 	applied    map[string]bool
 	apply      func(loginBlock, bool) error
 	now        func() time.Time
 	reset      func() error
 	needsReset bool
+}
+
+type loginMonitorSnapshot struct {
+	TotalRules    int
+	EnabledRules  int
+	BlockAction   bool
+	NeedsReset    bool
+	ActiveRuleIDs []string
 }
 
 func newLoginMonitor(workDir string, log *slog.Logger, apply func(loginBlock, bool) error) *loginMonitor {
@@ -115,10 +125,14 @@ func (m *loginMonitor) update(rules []config.LoginRule) {
 		}
 	}
 	m.rules = map[string]config.LoginRule{}
+	m.totalRules = 0
 	for _, rule := range rules {
-		if rule.Enabled && rule.Match.WindowsContract == 0 && platformMatches(rule.Match.Platforms) {
-			rule.Match = rule.Match.Defaults()
-			m.rules[rule.ID] = rule
+		if rule.Match.WindowsContract == 0 && platformMatches(rule.Match.Platforms) {
+			m.totalRules++
+			if rule.Enabled {
+				rule.Match = rule.Match.Defaults()
+				m.rules[rule.ID] = rule
+			}
 		}
 	}
 	for key := range m.state.Buckets {
@@ -128,6 +142,30 @@ func (m *loginMonitor) update(rules []config.LoginRule) {
 		}
 	}
 	m.reconcile(m.now())
+}
+
+func (m *loginMonitor) snapshot() loginMonitorSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ids := make([]string, 0, len(m.rules))
+	block := false
+	for id, rule := range m.rules {
+		ids = append(ids, id)
+		if hasAction(rule.Actions, "block_ip") {
+			block = true
+		}
+	}
+	sort.Strings(ids)
+	if len(ids) > 64 {
+		ids = ids[:64]
+	}
+	return loginMonitorSnapshot{
+		TotalRules:    m.totalRules,
+		EnabledRules:  len(m.rules),
+		BlockAction:   block,
+		NeedsReset:    m.needsReset,
+		ActiveRuleIDs: ids,
+	}
 }
 
 func parseSSHAttempt(line *pb.LogLine) (loginAttempt, bool) {
