@@ -149,10 +149,15 @@ public class CommandService {
 
     /** 策略版本同步指令（心跳版本不一致时由 HeartbeatService / 规则编辑后触发）；policyJson 为空 = 仅版本同步（M1 兼容） */
     public void dispatchPolicySync(String agentId, String policyVersion, String policyJson) {
-        dispatchAfterCommit(agentId, Command.newBuilder()
+        dispatchPolicySync(agentId, policyVersion, policyJson, null);
+    }
+
+    /** 策略版本同步指令（保留触发操作人 issuedBy 用于审计追溯） */
+    public String dispatchPolicySync(String agentId, String policyVersion, String policyJson, Long issuedBy) {
+        return dispatchAfterCommit(agentId, Command.newBuilder()
                 .setPolicySync(CmdPolicySync.newBuilder()
                         .setPolicyVersion(policyVersion)
-                        .setPolicyJson(policyJson == null ? "" : policyJson)), null);
+                        .setPolicyJson(policyJson == null ? "" : policyJson)), issuedBy);
     }
 
     /** Agent ACK 状态机推进 */

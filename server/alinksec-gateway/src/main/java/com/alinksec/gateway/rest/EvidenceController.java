@@ -20,10 +20,25 @@ public class EvidenceController {
     @GetMapping public ApiResult<?> history(HttpServletRequest request){return ApiResult.ok(evidence.history(actor(request)));}
     @GetMapping("/targets") public ApiResult<?> targets(HttpServletRequest request){return ApiResult.ok(evidence.targets(actor(request)));}
     @GetMapping("/targets/{agent}/samples") public ApiResult<?> samples(@PathVariable String agent,HttpServletRequest request){return ApiResult.ok(evidence.samples(agent,actor(request)));}
-    @PostMapping public ApiResult<?> create(@RequestBody EvidenceService.Request body,HttpServletRequest request){return ApiResult.ok(evidence.create(body,actor(request)));}
-    @DeleteMapping("/{id}") public ApiResult<?> delete(@PathVariable String id,HttpServletRequest request){evidence.delete(id,actor(request));return ApiResult.ok(null);}
+    @PostMapping public ApiResult<?> create(@RequestBody EvidenceService.Request body,HttpServletRequest request){
+        var row = evidence.create(body,actor(request));
+        com.alinksec.gateway.AuditContext.setAction(request, "evidence_create", "evidence", String.valueOf(row.get("id")), true);
+        if (row.get("command_id") != null) {
+            com.alinksec.gateway.AuditContext.setCommandId(request, String.valueOf(row.get("command_id")));
+        }
+        com.alinksec.gateway.AuditContext.markRecorded(request);
+        return ApiResult.ok(row);
+    }
+    @DeleteMapping("/{id}") public ApiResult<?> delete(@PathVariable String id,HttpServletRequest request){
+        evidence.delete(id,actor(request));
+        com.alinksec.gateway.AuditContext.setAction(request, "evidence_delete", "evidence", id, true);
+        com.alinksec.gateway.AuditContext.markRecorded(request);
+        return ApiResult.ok(null);
+    }
     @GetMapping("/{id}/download") public ResponseEntity<byte[]> download(@PathVariable String id,HttpServletRequest request) {
         var file=evidence.download(id,actor(request));
+        com.alinksec.gateway.AuditContext.setAction(request, "evidence_download", "evidence", id, true);
+        com.alinksec.gateway.AuditContext.markRecorded(request);
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)
                 .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\""+file.filename()+"\"")
                 .header(HttpHeaders.CACHE_CONTROL,"no-store").header("X-Content-Type-Options","nosniff")

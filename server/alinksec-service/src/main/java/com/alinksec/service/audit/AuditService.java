@@ -1,56 +1,219 @@
 package com.alinksec.service.audit;
 
+import com.alinksec.common.web.PageBounds;
+import com.alinksec.service.config.DatabaseDialect;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 平台操作审计（docs/01 §6.1）：
- * 写入由 gateway 层 AuditFilter 拦截 REST 写操作（POST/PUT/DELETE）调用本服务落 t_audit_log
- * （含操作人/来源 IP/耗时/响应码）；登录/登出等无 uid 请求记录 username=null。
+ * 平台操作审计（docs/01 §6.1 & BKL-035）：
+ * 支持关键操作强制持久化、业务成败与命令关联追踪、写失败可观测指标与安全参数化查询。
  */
 @Service
 public class AuditService {
 
     private static final Logger log = LoggerFactory.getLogger(AuditService.class);
 
+    private static final Set<String> CRITICAL_ACTIONS = Set.of(
+            "user_create", "user_update", "user_created", "user_updated", "password_changed",
+            "protect_rule_update", "protect_action", "host_isolate", "host_unisolate",
+            "uninstall_token_arm", "enroll_token_create",
+            "upgrade_upload", "upgrade_dispatch",
+            "virus_action", "fix_task_create", "fix_task_approve", "fix_task_cancel",
+            "evidence_create", "evidence_download", "evidence_delete",
+            "log_export", "log_detail",
+            "report_export", "report_snapshot_export",
+            "scap_export", "scap_package_download", "advisory_raw_read",
+            "notify_channel_create", "notify_channel_update", "notify_channel_delete",
+            "source_policy_update", "cve_decision"
+    );
+
     private final JdbcTemplate jdbc;
+    private final AtomicLong totalRecorded = new AtomicLong();
+    private final AtomicLong criticalRecorded = new AtomicLong();
+    private final AtomicLong writeFailures = new AtomicLong();
+    private final AtomicLong criticalWriteFailures = new AtomicLong();
+    private volatile String lastFailureAt;
+    private volatile String lastFailureAction;
+    private volatile String lastFailureReason;
 
     public AuditService(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
 
-    /** 落一条审计记录（失败不影响业务） */
+    public static Set<String> criticalActions() {
+        return CRITICAL_ACTIONS;
+    }
+
+    public static boolean isCriticalAction(String action) {
+        return action != null && CRITICAL_ACTIONS.contains(action);
+    }
+
+    /** 兼容旧调用方的尽力落库入口（非关键写入失败不阻塞请求，但记录可观测失败计数） */
     public void record(Long uid, String username, String method, String path,
                        String sourceIp, int status, int costMs) {
+        record(AuditEntry.basic(uid, username, method, path, sourceIp, status, costMs));
+    }
+
+    /** 结构化审计落库：critical=true 时写失败抛出 AuditPersistenceException 拒绝业务放行 */
+    public void record(AuditEntry entry) {
+        if (entry == null) {
+            return;
+        }
         try {
-            jdbc.update("""
-                    INSERT INTO t_audit_log (uid, username, method, path, source_ip, status, cost_ms)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """, uid, username, method, path, sourceIp, status, costMs);
+            insertEntry(entry);
+            recordSuccess(entry.critical());
         } catch (Exception e) {
-            log.warn("审计记录失败（不影响业务）: {}", e.getMessage());
+            recordFailure(entry.action() != null ? entry.action() : entry.path(), entry.critical(), e);
+            if (entry.critical()) {
+                throw new AuditPersistenceException("关键操作审计写入失败，操作已拒绝", e);
+            }
+            log.warn("审计记录失败（不影响非关键业务）: action={} path={} err={}",
+                    entry.action(), entry.path(), e.getMessage());
         }
     }
 
-    /** 审计查询（AuditController 用） */
+    /** 强制关键审计落库：写失败始终抛出 AuditPersistenceException */
+    public void recordCritical(AuditEntry entry) {
+        if (entry == null) {
+            throw new AuditPersistenceException("关键操作审计内容不能为空");
+        }
+        record(entry.withCritical(true));
+    }
+
+    public void recordSuccess(boolean critical) {
+        totalRecorded.incrementAndGet();
+        if (critical) {
+            criticalRecorded.incrementAndGet();
+        }
+    }
+
+    public void recordFailure(String action, boolean critical, Throwable failure) {
+        writeFailures.incrementAndGet();
+        if (critical) {
+            criticalWriteFailures.incrementAndGet();
+        }
+        lastFailureAt = Instant.now().toString();
+        lastFailureAction = AuditEntry.sanitize(action, 64);
+        String msg = failure == null ? "write_failed" : failure.getClass().getSimpleName();
+        if (failure != null && failure.getMessage() != null && !failure.getMessage().isBlank()) {
+            msg = msg + ": " + failure.getMessage();
+        }
+        lastFailureReason = AuditEntry.sanitize(msg, 200);
+        if (critical) {
+            log.error("关键操作审计落库失败: action={} reason={}", lastFailureAction, lastFailureReason);
+        }
+    }
+
+    public Map<String, Object> health() {
+        long failures = writeFailures.get();
+        long critFailures = criticalWriteFailures.get();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("healthy", failures == 0 && critFailures == 0);
+        out.put("totalRecorded", totalRecorded.get());
+        out.put("criticalRecorded", criticalRecorded.get());
+        out.put("writeFailures", failures);
+        out.put("criticalWriteFailures", critFailures);
+        out.put("lastFailureAt", lastFailureAt);
+        out.put("lastFailureAction", lastFailureAction);
+        out.put("lastFailureReason", lastFailureReason);
+        out.put("criticalActions", CRITICAL_ACTIONS.stream().sorted().toList());
+        return out;
+    }
+
+    /** 兼容旧 4 参审计查询 */
     public Map<String, Object> query(Long uid, String path, int page, int size) {
+        return query(uid, path, null, null, null, null, null, page, size);
+    }
+
+    /** 参数化审计查询（绝不返回或查询 body_digest） */
+    public Map<String, Object> query(Long uid, String path, String action, Boolean businessOk,
+                                     Boolean critical, String commandId, String targetId,
+                                     int page, int size) {
+        int safePage = Math.max(1, page);
+        int safeSize = Math.min(Math.max(1, size), 100);
         StringBuilder where = new StringBuilder(" WHERE 1=1");
+        List<Object> args = new ArrayList<>();
         if (uid != null) {
-            where.append(" AND uid = ").append(uid);
+            where.append(" AND uid = ?");
+            args.add(uid);
         }
         if (path != null && !path.isBlank()) {
-            where.append(" AND path LIKE '%").append(path.replace("'", "''")).append("%'");
+            where.append(" AND LOWER(path) LIKE LOWER(?)");
+            args.add("%" + path.trim() + "%");
         }
-        Long total = jdbc.queryForObject("SELECT count(*) FROM t_audit_log" + where, Long.class);
-        int offset = com.alinksec.common.web.PageBounds.offset(page,size);
-        List<Map<String, Object>> list = jdbc.queryForList(
-                "SELECT id, uid, username, method, path, source_ip, status, cost_ms, created_at "
-                        + "FROM t_audit_log" + where + " ORDER BY id DESC LIMIT " + size + " OFFSET " + offset);
-        return Map.of("total", total == null ? 0 : total, "list", list);
+        if (action != null && !action.isBlank()) {
+            where.append(" AND action = ?");
+            args.add(action.trim());
+        }
+        if (businessOk != null) {
+            where.append(Boolean.TRUE.equals(businessOk) ? " AND business_ok = TRUE" : " AND business_ok = FALSE");
+        }
+        if (critical != null) {
+            where.append(Boolean.TRUE.equals(critical) ? " AND critical = TRUE" : " AND critical = FALSE");
+        }
+        if (commandId != null && !commandId.isBlank()) {
+            where.append(" AND command_id = ?");
+            args.add(commandId.trim());
+        }
+        if (targetId != null && !targetId.isBlank()) {
+            where.append(" AND target_id = ?");
+            args.add(targetId.trim());
+        }
+
+        String countSql = "SELECT count(*) FROM t_audit_log" + where;
+        int offset = PageBounds.offset(safePage, safeSize);
+        String listSql = "SELECT id, uid, username, method, path, source_ip, status, cost_ms, created_at, "
+                + "action, target_type, target_id, command_id, business_ok, error_code, critical, detail_summary "
+                + "FROM t_audit_log" + where + " ORDER BY id DESC LIMIT " + safeSize + " OFFSET " + offset;
+
+        Long total;
+        List<Map<String, Object>> list;
+        if (args.isEmpty()) {
+            total = jdbc.queryForObject(countSql, Long.class);
+            list = jdbc.queryForList(listSql);
+        } else {
+            Object[] params = args.toArray();
+            total = jdbc.queryForObject(countSql, Long.class, params);
+            list = jdbc.queryForList(listSql, params);
+        }
+        if (list != null) {
+            for (Map<String, Object> row : list) {
+                if (row.containsKey("critical") && row.get("critical") != null) {
+                    row.put("critical", DatabaseDialect.readBoolean(row.get("critical")));
+                }
+                if (row.containsKey("business_ok") && row.get("business_ok") != null) {
+                    row.put("business_ok", DatabaseDialect.readBoolean(row.get("business_ok")));
+                }
+            }
+        }
+        return Map.of(
+                "total", total == null ? 0 : total,
+                "list", list == null ? List.of() : list,
+                "health", health()
+        );
+    }
+
+    private void insertEntry(AuditEntry entry) {
+        jdbc.update("""
+                INSERT INTO t_audit_log (
+                    uid, username, method, path, source_ip, status, cost_ms,
+                    action, target_type, target_id, command_id, business_ok, error_code, critical, detail_summary
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                entry.uid(), entry.username(), entry.method(), entry.path(),
+                entry.sourceIp(), entry.status(), entry.costMs(),
+                entry.action(), entry.targetType(), entry.targetId(), entry.commandId(),
+                entry.businessOk(), entry.errorCode(), entry.critical(), entry.detailSummary());
     }
 }

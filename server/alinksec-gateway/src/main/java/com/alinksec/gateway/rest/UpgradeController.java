@@ -44,6 +44,8 @@ public class UpgradeController {
                                                  @RequestParam String platform,
                                                  @RequestParam(required = false) String notes,
                                                  HttpServletRequest request) throws Exception {
+        com.alinksec.gateway.AuditContext.setAction(request, "upgrade_upload", "upgrade_package", version, true);
+        com.alinksec.gateway.AuditContext.setDetailSummary(request, "platform=" + platform);
         Long uid = request.getAttribute("uid") instanceof Number n ? n.longValue() : null;
         return ApiResult.ok(upgradeService.upload(file.getInputStream(), version, platform, notes, uid));
     }
@@ -56,6 +58,9 @@ public class UpgradeController {
         long packageId = ((Number) body.get("packageId")).longValue();
         @SuppressWarnings("unchecked")
         List<String> agentIds = (List<String>) body.getOrDefault("agentIds", List.of());
+        com.alinksec.gateway.AuditContext.setAction(request, "upgrade_dispatch", "upgrade_package",
+                String.valueOf(packageId), true);
+        com.alinksec.gateway.AuditContext.setDetailSummary(request, "agents=" + agentIds.size());
         return ApiResult.ok(upgradeService.dispatch(packageId, agentIds, uid));
     }
 

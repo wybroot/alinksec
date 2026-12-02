@@ -96,17 +96,22 @@ public class PolicyStoreService {
      * @return 新版本号
      */
     public synchronized String rebuild() {
-        if(transactionManager==null)return rebuildLocked();
-        return new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(status->rebuildLocked());
+        return rebuild(null);
     }
-    private String rebuildLocked() {
+
+    /** 重建快照并递增版本，绑定下发操作人 {@code issuedBy}。 */
+    public synchronized String rebuild(Long issuedBy) {
+        if(transactionManager==null)return rebuildLocked(issuedBy);
+        return new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(status->rebuildLocked(issuedBy));
+    }
+    private String rebuildLocked(Long issuedBy) {
         jdbc.update("UPDATE t_policy_state SET version=version WHERE id=1");
         String content = buildFromRules();
         Long version = jdbc.queryForObject(
                 "UPDATE t_policy_state SET version = version + 1, content = ?, updated_at = CURRENT_TIMESTAMP " +
                         "WHERE id = 1 RETURNING version", Long.class, content);
         log.info("策略快照已重建: version={} content_bytes={}", version, content.length());
-        pushToOnlineAgents();
+        pushToOnlineAgents(issuedBy);
         return "v" + version;
     }
 
@@ -206,15 +211,15 @@ public class PolicyStoreService {
     }
 
     /** 即时推送在线 Agent（status=1 在线；PENDING 兜底：上线心跳版本落后自动触发） */
-    private void pushToOnlineAgents() {
+    private void pushToOnlineAgents(Long issuedBy) {
         var snapshot=jdbc.queryForMap("SELECT version,CAST(content AS TEXT) AS content FROM t_policy_state WHERE id=1");
         String version="v"+snapshot.get("version");
         String content=snapshot.get("content").toString();
         List<String> online = jdbc.queryForList(
                 "SELECT agent_id FROM t_agent WHERE status = 1", String.class);
         for (String agentId : online) {
-            commandService.dispatchPolicySync(agentId, version, content);
+            commandService.dispatchPolicySync(agentId, version, content, issuedBy);
         }
-        log.info("策略热下发: version={} 在线推送 {} 台", version, online.size());
+        log.info("策略热下发: version={} 在线推送 {} 台 issued_by={}", version, online.size(), issuedBy);
     }
 }

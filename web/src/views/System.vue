@@ -36,16 +36,34 @@
 
       <!-- ============ 操作审计 ============ -->
       <el-tab-pane v-if="isAdmin" label="操作审计" name="audit">
+        <el-alert v-if="auditWarning" type="error" :title="auditWarning" show-icon :closable="false" style="margin-bottom:12px" />
+        <div class="row" style="margin-bottom:12px;display:flex;gap:8px;align-items:center">
+          <el-input v-model="auditFilter.action" size="small" placeholder="动作编码（如 protect_action）" clearable style="width:200px" />
+          <el-select v-model="auditFilter.businessOk" size="small" placeholder="业务结果" clearable style="width:120px">
+            <el-option label="成功" :value="true" />
+            <el-option label="失败" :value="false" />
+          </el-select>
+          <el-checkbox v-model="auditFilter.criticalOnly" size="small">仅关键操作</el-checkbox>
+          <el-button type="primary" size="small" @click="searchAudit">筛选</el-button>
+        </div>
         <el-table :data="auditLogs" stripe size="small">
           <el-table-column prop="time" label="时间" width="150" />
-          <el-table-column prop="username" label="操作人" width="110" />
-          <el-table-column label="动作" width="80">
-            <template #default="{ row }"><el-tag size="small" :type="methodType(row.method)" effect="plain">{{ row.method }}</el-tag></template>
+          <el-table-column prop="username" label="操作人" width="100" />
+          <el-table-column label="动作" min-width="140">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.critical ? 'danger' : methodType(row.method)" effect="plain">{{ row.actionLabel }}</el-tag>
+            </template>
           </el-table-column>
-          <el-table-column prop="path" label="接口" min-width="220" class="mono" />
-          <el-table-column prop="ip" label="来源 IP" width="130" />
-          <el-table-column prop="status" label="响应码" width="80" />
-          <el-table-column prop="cost" label="耗时" width="90" />
+          <el-table-column prop="target" label="目标与摘要" min-width="180" show-overflow-tooltip />
+          <el-table-column prop="commandId" label="关联指令" width="140" show-overflow-tooltip />
+          <el-table-column prop="path" label="接口" min-width="180" class="mono" show-overflow-tooltip />
+          <el-table-column label="结果" width="130">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.outcome.type" effect="plain">{{ row.outcome.label }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="ip" label="来源 IP" width="120" />
+          <el-table-column prop="cost" label="耗时" width="80" />
         </el-table>
         <el-pagination v-model:current-page="page" :page-size="20" :total="total" layout="prev, pager, next" style="margin-top:12px" @current-change="loadAudit" />
       </el-tab-pane>
@@ -120,6 +138,7 @@ import EvidencePanel from '../components/EvidencePanel.vue'
 import ClusterPanel from '../components/ClusterPanel.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getUser, fetchUpgradePackages, uploadUpgradePackage, dispatchUpgrade, fetchAgentVersions, fetchAuditLogs, fetchNotifyChannels, createNotifyChannel, updateNotifyChannel, removeNotifyChannel } from '../api'
+import { formatAuditAction, formatAuditTarget, formatBusinessOutcome, formatAuditHealthWarning, isCriticalAudit } from '../utils/auditLog'
 
 const tab = ref('upgrade')
 const busy = ref(false)
@@ -177,16 +196,43 @@ async function doDispatch() {
 
 /* ---- 审计 ---- */
 const auditLogs = ref([])
+const auditWarning = ref(null)
+const auditFilter = ref({ action: '', businessOk: null, criticalOnly: false })
 const page = ref(1)
 const total = ref(0)
 
+function buildAuditFilterParams() {
+  const f = {}
+  if (auditFilter.value.action.trim()) f.action = auditFilter.value.action.trim()
+  if (auditFilter.value.businessOk === true || auditFilter.value.businessOk === false) {
+    f.businessOk = auditFilter.value.businessOk
+  }
+  if (auditFilter.value.criticalOnly) f.critical = true
+  return f
+}
+
 async function loadAudit() {
-  const data = await fetchAuditLogs(page.value, 20)
+  const data = await fetchAuditLogs(page.value, 20, buildAuditFilterParams())
   total.value = Number(data?.total || 0)
+  auditWarning.value = formatAuditHealthWarning(data?.health)
   auditLogs.value = (data?.list || []).map((l) => ({
-    time: fmtTime(l.created_at), username: l.username || '—', method: l.method,
-    path: l.path, ip: l.source_ip || '—', status: l.status, cost: `${l.cost_ms}ms`,
+    time: fmtTime(l.created_at),
+    username: l.username || '—',
+    method: l.method,
+    actionLabel: formatAuditAction(l),
+    critical: isCriticalAudit(l),
+    target: formatAuditTarget(l),
+    commandId: l.command_id || '—',
+    path: l.path,
+    outcome: formatBusinessOutcome(l),
+    ip: l.source_ip || '—',
+    cost: `${l.cost_ms ?? 0}ms`,
   }))
+}
+
+function searchAudit() {
+  page.value = 1
+  return loadAudit()
 }
 
 const fmtTime = (iso) => {

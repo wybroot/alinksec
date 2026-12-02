@@ -45,6 +45,7 @@ public class AlertsController {
     @PostMapping("/{id}/handle")
     public ApiResult<Void> handle(@PathVariable long id, @RequestBody Map<String, String> body,
                                   HttpServletRequest request) {
+        com.alinksec.gateway.AuditContext.setAction(request, "alert_handle", "alert", String.valueOf(id), false);
         long uid = ((Number) request.getAttribute("uid")).longValue();
         boolean ok = query.handle(id, uid, body.getOrDefault("remark", ""));
         return ok ? ApiResult.ok() : ApiResult.error(30001, "告警不存在或已处置");

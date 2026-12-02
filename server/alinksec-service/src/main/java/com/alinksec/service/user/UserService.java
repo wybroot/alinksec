@@ -1,5 +1,8 @@
 package com.alinksec.service.user;
 
+import com.alinksec.service.audit.AuditEntry;
+import com.alinksec.service.audit.AuditService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.dao.DataAccessException;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -25,6 +28,7 @@ public class UserService {
     private final JdbcTemplate jdbc;
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
     private final TransactionTemplate auditTransaction;
+    private volatile AuditService auditService;
 
     public UserService(JdbcTemplate jdbc, PlatformTransactionManager transactions) {
         this.jdbc = jdbc;
@@ -33,6 +37,11 @@ public class UserService {
         // A savepoint keeps best-effort audit failures out of account changes,
         // without borrowing another connection or blocking a SQLite writer.
         this.auditTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
+    }
+
+    @Autowired(required = false)
+    public void setAuditService(AuditService auditService) {
+        this.auditService = auditService;
     }
 
     /** 账号不存在与密码错误统一返回 empty，避免用户名枚举 */
@@ -125,13 +134,28 @@ public class UserService {
     private static void requirePassword(String password){if(password==null || password.codePointCount(0,password.length())<12 || password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>72)throw new IllegalArgumentException("密码至少12字符且不超过72个UTF-8字节");}
 
     public void audit(Long userId, String username, String action, String sourceIp) {
+        boolean ok = !"login_failed".equals(action);
+        int errorCode = ok ? 0 : 40101;
+        String path = action.startsWith("login") ? "/api/auth/login"
+                : action.equals("logout") ? "/api/auth/logout"
+                : action.equals("password_changed") ? "/api/auth/password"
+                : "/api/users";
+        String targetId = userId != null ? String.valueOf(userId) : AuditEntry.sanitize(username, 128);
         try {
             auditTransaction.executeWithoutResult(status -> jdbc.update("""
-                    INSERT INTO t_audit_log (uid, username, method, path, source_ip, status, cost_ms)
-                    VALUES (?, ?, ?, ?, ?, ?, 0)
-                    """, userId, username, action, action.startsWith("login")?"/api/auth/login":action.equals("logout")?"/api/auth/logout":action.equals("password_changed")?"/api/auth/password":"/api/users", sourceIp,
-                    "login_failed".equals(action) ? 401 : 200));
+                    INSERT INTO t_audit_log (
+                        uid, username, method, path, source_ip, status, cost_ms,
+                        action, target_type, target_id, business_ok, error_code, critical
+                    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'user', ?, ?, ?, TRUE)
+                    """, userId, username, action, path, sourceIp,
+                    ok ? 200 : 401, action, targetId, ok, errorCode));
+            if (auditService != null) {
+                auditService.recordSuccess(true);
+            }
         } catch (DataAccessException failure) {
+            if (auditService != null) {
+                auditService.recordFailure(action, true, failure);
+            }
             // The failed audit has rolled back. Transaction/savepoint failures
             // must propagate rather than report a successful account mutation.
             log.warn("账号审计写入失败: action={} uid={}", action, userId);

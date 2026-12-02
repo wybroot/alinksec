@@ -78,7 +78,8 @@ public class SqliteDatabaseConfiguration {
                 "db/common/V036__alert_severity_source.sql",
                 "db/common/V037__review_defects.sql",
                 "db/common/V038__asset_observation_history.sql",
-                "db/common/V039__protection_status_coverage.sql"
+                "db/common/V039__protection_status_coverage.sql",
+                "db/common/V040__audit_enrichment_and_reliability.sql"
         );
 
         private final AtomicBoolean initialized = new AtomicBoolean();

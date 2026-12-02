@@ -1,0 +1,95 @@
+export const ACTION_LABELS = {
+  user_created: '创建用户',
+  user_create: '创建用户',
+  user_updated: '编辑用户',
+  user_update: '编辑用户',
+  password_changed: '修改密码',
+  login: '用户登录',
+  login_failed: '登录失败',
+  logout: '用户登出',
+  protect_rule_update: '修改防护规则',
+  protect_action: '下发防护处置',
+  host_isolate: '主机隔离',
+  host_unisolate: '解除隔离',
+  uninstall_token_arm: '布防卸载口令',
+  enroll_token_create: '生成注册口令',
+  host_collect_now: '触发即时采集',
+  alert_handle: '标记告警处理',
+  upgrade_upload: '上传升级包',
+  upgrade_dispatch: '下发灰度升级',
+  virus_action: '病毒查杀处置',
+  fix_task_create: '创建修复任务',
+  fix_task_approve: '审批修复任务',
+  fix_task_cancel: '取消修复任务',
+  evidence_create: '发起集中取证',
+  evidence_download: '下载取证样本',
+  evidence_delete: '删除取证记录',
+  evidence_list: '查看取证列表',
+  evidence_samples_read: '查看隔离样本清单',
+  log_export: '导出原始日志',
+  log_detail: '查看日志原文',
+  log_search: '检索原始日志',
+  report_export: '导出合规报表',
+  report_snapshot_export: '导出报表快照',
+  scap_export: '导出 SCAP 证据',
+  scap_package_download: '下载 SCAP 包',
+  advisory_raw_read: '读取厂商公告原文',
+  notify_channel_create: '新增告警通道',
+  notify_channel_update: '修改告警通道',
+  notify_channel_delete: '删除告警通道',
+  source_policy_update: '变更情报源策略',
+  cve_decision: '变更漏洞声明'
+}
+
+export function formatAuditAction(row) {
+  const key = row?.action
+  if (key && ACTION_LABELS[key]) return ACTION_LABELS[key]
+  if (key) return key
+  return row?.method || '—'
+}
+
+export function isCriticalAudit(row) {
+  const v = row?.critical
+  return v === true || v === 1 || v === '1'
+}
+
+export function formatAuditTarget(row) {
+  const parts = []
+  if (row?.target_type && row?.target_id) {
+    parts.push(`${row.target_type}:${row.target_id}`)
+  } else if (row?.target_id) {
+    parts.push(String(row.target_id))
+  } else if (row?.target_type) {
+    parts.push(String(row.target_type))
+  }
+  if (row?.detail_summary) {
+    parts.push(String(row.detail_summary))
+  }
+  return parts.length ? parts.join(' · ') : (row?.path || '—')
+}
+
+export function formatBusinessOutcome(row) {
+  const hasExplicit = row?.business_ok !== undefined && row?.business_ok !== null
+  const ok = hasExplicit
+    ? (row.business_ok === true || row.business_ok === 1 || row.business_ok === '1')
+    : (Number(row?.status || 0) >= 200 && Number(row?.status || 0) < 400)
+  const errCode = row?.error_code
+  if (ok) {
+    return { label: `成功 (${row?.status ?? 200})`, type: 'success', ok: true }
+  }
+  if (errCode !== undefined && errCode !== null && Number(errCode) !== 0) {
+    return { label: `失败 · 错误码 ${errCode}`, type: 'danger', ok: false }
+  }
+  return { label: `失败 (${row?.status ?? 500})`, type: 'danger', ok: false }
+}
+
+export function formatAuditHealthWarning(health) {
+  if (!health) return null
+  const failures = Number(health.writeFailures || 0)
+  const critFailures = Number(health.criticalWriteFailures || 0)
+  if (failures <= 0 && critFailures <= 0) return null
+  const parts = [`审计写入异常：累计失败 ${failures} 次（关键操作 ${critFailures} 次）`]
+  if (health.lastFailureAction) parts.push(`最近动作 ${health.lastFailureAction}`)
+  if (health.lastFailureReason) parts.push(String(health.lastFailureReason))
+  return parts.join(' · ')
+}
