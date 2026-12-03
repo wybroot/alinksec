@@ -179,6 +179,21 @@ class JwtAuthInterceptorTest {
             var req=request("viewer");req.setRequestURI("/api/alerts");req.setParameter("page",values[0]);req.setParameter("size",values[1]);var response=new MockHttpServletResponse();assertFalse(interceptor().preHandle(req,response,new Object()));assertEquals(400,response.getStatus());
         }
     }
+
+    @Test
+    void auditHealthAndLogsRequireAdministrator() throws Exception {
+        for (String path : new String[]{"/api/audit/logs", "/api/audit/health"}) {
+            for (String role : new String[]{"admin", "operator", "viewer"}) {
+                var req = request(role);
+                req.setRequestURI(path);
+                var resp = new MockHttpServletResponse();
+                assertEquals("admin".equals(role), interceptor().preHandle(req, resp, new Object()));
+                if (!"admin".equals(role)) {
+                    assertEquals(403, resp.getStatus());
+                }
+            }
+        }
+    }
     private static JwtAuthInterceptor interceptor() {
         JwtSecretHolder secret = mock(JwtSecretHolder.class);
         when(secret.secret()).thenReturn("test-signing-secret");

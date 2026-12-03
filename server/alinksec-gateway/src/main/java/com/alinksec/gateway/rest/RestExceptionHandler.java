@@ -3,6 +3,7 @@ package com.alinksec.gateway.rest;
 import com.alinksec.common.error.ApiException;
 import com.alinksec.common.error.ErrorCode;
 import com.alinksec.common.web.ApiResult;
+import com.alinksec.service.audit.AuditPersistenceException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -30,6 +31,13 @@ public class RestExceptionHandler {
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public ApiResult<Void> handleBadRequest(Exception e) {
         return ApiResult.error(ErrorCode.INVALID_ARGUMENT.code(), e.getMessage());
+    }
+
+    @ExceptionHandler(AuditPersistenceException.class)
+    @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
+    public ApiResult<Void> handleAuditFailure(AuditPersistenceException e) {
+        log.error("关键操作审计写入失败: {}", e.getMessage());
+        return ApiResult.error(ErrorCode.INTERNAL_ERROR.code(), e.getMessage());
     }
 
     @ExceptionHandler(Exception.class)

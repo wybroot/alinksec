@@ -52,6 +52,11 @@ public class ProtectRuleService {
 
     /** 编辑规则（match/actions/enabled；内置规则不可删只可调），version 递增 */
     public synchronized void updateRule(String ruleId, Map<String, Object> body) {
+        updateRule(ruleId, body, null);
+    }
+
+    /** 编辑规则并把变更后的策略同步绑定到操作人 {@code issuedBy}。 */
+    public synchronized void updateRule(String ruleId, Map<String, Object> body, Long issuedBy) {
         var existing = jdbc.queryForList("SELECT type, CAST(match AS TEXT) AS match, CAST(actions AS TEXT) AS actions FROM t_protect_rule WHERE rule_id = ?", ruleId);
         if (existing.isEmpty()) throw new IllegalArgumentException("规则不存在: " + ruleId);
         var rule = existing.getFirst();
@@ -85,7 +90,7 @@ public class ProtectRuleService {
             throw new IllegalArgumentException("规则不存在: " + ruleId);
         }
         // 规则变更 → 重建策略快照（版本递增 + 在线 Agent 即时热下发，离线 Agent 上线心跳补同步）
-        policyStore.rebuild();
+        policyStore.rebuild(issuedBy);
     }
 
     /** 拦截记录：诱饵/加密行为与 EDR 进程事件（t_alert，含处置动作） */

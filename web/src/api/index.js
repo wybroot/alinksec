@@ -839,8 +839,19 @@ export async function fetchAgentVersions() {
 
 /* ---------------- 审计与报表（M4） ---------------- */
 
-export async function fetchAuditLogs(page = 1, size = 20) {
-  return get(`/api/audit/logs?page=${page}&size=${size}`)
+export async function fetchAuditLogs(page = 1, size = 20, filters = {}) {
+  const params = new URLSearchParams()
+  if (filters?.action) params.set('action', filters.action)
+  if (filters?.businessOk === true || filters?.businessOk === false) {
+    params.set('businessOk', String(filters.businessOk))
+  }
+  if (filters?.critical === true || filters?.critical === false) {
+    params.set('critical', String(filters.critical))
+  }
+  if (filters?.commandId) params.set('commandId', filters.commandId)
+  if (filters?.targetId) params.set('targetId', filters.targetId)
+  const extra = params.toString()
+  return get(`/api/audit/logs?page=${page}&size=${size}${extra ? '&' + extra : ''}`)
 }
 
 /* ---------------- 告警通知通道 ---------------- */

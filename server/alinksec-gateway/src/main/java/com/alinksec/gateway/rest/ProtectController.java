@@ -1,7 +1,12 @@
 package com.alinksec.gateway.rest;
 
 import com.alinksec.common.web.ApiResult;
+import com.alinksec.gateway.AuditContext;
+import com.alinksec.service.audit.AuditEntry;
+import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.protect.ProtectRuleService;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -29,6 +34,7 @@ public class ProtectController {
     private final com.alinksec.service.protect.FileWatchService fileWatch;
     private final com.alinksec.service.protect.EngineStatusService engineStatus;
     private final com.alinksec.service.protect.ProtectionStatusService protectionStatus;
+    private volatile AuditService auditService;
 
     public ProtectController(JdbcTemplate jdbc, ProtectRuleService protectRuleService, com.alinksec.service.protect.WindowsLoginService windowsLogin,
                              com.alinksec.service.protect.FileWatchService fileWatch,
@@ -40,6 +46,11 @@ public class ProtectController {
         this.fileWatch = fileWatch;
         this.engineStatus = engineStatus;
         this.protectionStatus = protectionStatus;
+    }
+
+    @Autowired(required = false)
+    public void setAuditService(AuditService auditService) {
+        this.auditService = auditService;
     }
 
     /** 引擎清单与各自近期运行观测；缺少独立证据的引擎保持未确认 */
@@ -86,8 +97,19 @@ public class ProtectController {
 
     /** 编辑规则（match/actions/enabled；内置规则可调不可删） */
     @PutMapping("/rules/{ruleId}")
-    public ApiResult<Void> updateRule(@PathVariable String ruleId, @RequestBody Map<String, Object> body) {
-        protectRuleService.updateRule(ruleId, body);
+    public ApiResult<Void> updateRule(@PathVariable String ruleId, @RequestBody Map<String, Object> body,
+                                      HttpServletRequest request) {
+        Long uid = AuditContext.actorUid(request);
+        AuditContext.setAction(request, "protect_rule_update", "rule", ruleId, true);
+        protectRuleService.updateRule(ruleId, body, uid);
+        if (auditService != null) {
+            auditService.recordCritical(new AuditEntry(
+                    uid, AuditContext.actorUsername(request), "PUT",
+                    request != null ? request.getRequestURI() : "/api/protect/rules/" + ruleId,
+                    AuditContext.clientIp(request), 200, 0,
+                    "protect_rule_update", "rule", ruleId, null, true, 0, true, null));
+            AuditContext.markRecorded(request);
+        }
         return ApiResult.ok(null);
     }
 
@@ -102,15 +124,29 @@ public class ProtectController {
      * Agent 端 executeProtectAction 执行并回 ACK（docs/05 §2.3 处置链）。
      */
     @PostMapping("/actions")
-    public ApiResult<Void> actions(@RequestBody Map<String, Object> body) {
+    public ApiResult<Map<String, Object>> actions(@RequestBody Map<String, Object> body,
+                                                  HttpServletRequest request) {
         String agentId = (String) body.get("agentId");
         String action = (String) body.get("action");
         if (agentId == null || agentId.isBlank() || action == null || action.isBlank()) {
             throw new IllegalArgumentException("agentId 与 action 必填");
         }
-        protectRuleService.dispatchAction(agentId, action,
+        Long uid = AuditContext.actorUid(request);
+        String summary = "action=" + action;
+        AuditContext.setAction(request, "protect_action", "agent", agentId, true);
+        AuditContext.setDetailSummary(request, summary);
+        String cmdId = protectRuleService.dispatchAction(agentId, action,
                 (String) body.getOrDefault("target", ""),
-                (String) body.getOrDefault("reason", ""), null);
-        return ApiResult.ok(null);
+                (String) body.getOrDefault("reason", ""), uid);
+        AuditContext.setCommandId(request, cmdId);
+        if (auditService != null) {
+            auditService.recordCritical(new AuditEntry(
+                    uid, AuditContext.actorUsername(request), "POST",
+                    request != null ? request.getRequestURI() : "/api/protect/actions",
+                    AuditContext.clientIp(request), 200, 0,
+                    "protect_action", "agent", agentId, cmdId, true, 0, true, summary));
+            AuditContext.markRecorded(request);
+        }
+        return ApiResult.ok(Map.of("dispatched", true, "cmdId", cmdId));
     }
 }

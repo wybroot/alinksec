@@ -1,0 +1,53 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  formatAuditAction,
+  formatAuditTarget,
+  formatBusinessOutcome,
+  formatAuditHealthWarning,
+  isCriticalAudit
+} from '../src/utils/auditLog.js'
+
+test('formatAuditAction maps known actions and falls back gracefully', () => {
+  assert.equal(formatAuditAction({ action: 'protect_action', method: 'POST' }), '下发防护处置')
+  assert.equal(formatAuditAction({ action: 'evidence_download', method: 'GET' }), '下载取证样本')
+  assert.equal(formatAuditAction({ action: 'custom_op', method: 'POST' }), 'custom_op')
+  assert.equal(formatAuditAction({ method: 'DELETE' }), 'DELETE')
+})
+
+test('formatAuditTarget combines target_type, target_id, and detail_summary without leaks', () => {
+  assert.equal(
+    formatAuditTarget({ target_type: 'agent', target_id: 'a-1', detail_summary: 'action=isolate' }),
+    'agent:a-1 · action=isolate'
+  )
+  assert.equal(formatAuditTarget({ path: '/api/protect/actions' }), '/api/protect/actions')
+})
+
+test('formatBusinessOutcome distinguishes HTTP 200 business rejection from success', () => {
+  assert.deepEqual(formatBusinessOutcome({ status: 200, business_ok: 1, error_code: 0 }), {
+    label: '成功 (200)',
+    type: 'success',
+    ok: true
+  })
+  assert.deepEqual(formatBusinessOutcome({ status: 200, business_ok: false, error_code: 30001 }), {
+    label: '失败 · 错误码 30001',
+    type: 'danger',
+    ok: false
+  })
+})
+
+test('formatAuditHealthWarning flags write failures and hides when healthy', () => {
+  assert.equal(formatAuditHealthWarning({ healthy: true, writeFailures: 0, criticalWriteFailures: 0 }), null)
+  assert.match(
+    formatAuditHealthWarning({
+      healthy: false,
+      writeFailures: 2,
+      criticalWriteFailures: 1,
+      lastFailureAction: 'evidence_download',
+      lastFailureReason: 'read-only database'
+    }),
+    /累计失败 2 次（关键操作 1 次）.*evidence_download.*read-only database/
+  )
+  assert.equal(isCriticalAudit({ critical: 1 }), true)
+  assert.equal(isCriticalAudit({ critical: false }), false)
+})

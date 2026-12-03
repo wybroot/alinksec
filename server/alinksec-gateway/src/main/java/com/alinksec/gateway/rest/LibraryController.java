@@ -1,10 +1,14 @@
 package com.alinksec.gateway.rest;
 
 import com.alinksec.common.web.ApiResult;
+import com.alinksec.gateway.AuditContext;
+import com.alinksec.service.audit.AuditEntry;
+import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.library.LibraryCatalog;
 import com.alinksec.service.library.LibraryProperties;
 import com.alinksec.service.library.LibrarySyncService;
 import com.alinksec.service.library.LibrarySchedule;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import jakarta.servlet.http.HttpServletRequest;
@@ -17,8 +21,13 @@ public class LibraryController {
     private final LibraryCatalog catalog;
     private final LibraryProperties props;
     private final LibrarySchedule schedules;
+    private volatile AuditService auditService;
     public LibraryController(LibrarySyncService sync, LibraryCatalog catalog, LibraryProperties props, LibrarySchedule schedules) {
         this.sync = sync; this.catalog = catalog; this.props = props; this.schedules = schedules;
+    }
+    @Autowired(required = false)
+    public void setAuditService(AuditService auditService) {
+        this.auditService = auditService;
     }
     @GetMapping public ApiResult<Map<String, Object>> status() { return ApiResult.ok(sync.status()); }
     @GetMapping("/cves")
@@ -101,9 +110,20 @@ public class LibraryController {
         return ApiResult.ok(sync.nativeAdvisories(id).detail(id,documentId));
     }
     @GetMapping("/sources/{id}/advisories/{documentId}/raw")
-    public org.springframework.http.ResponseEntity<byte[]> advisoryRaw(@PathVariable String id, @PathVariable String documentId) {
+    public org.springframework.http.ResponseEntity<byte[]> advisoryRaw(@PathVariable String id, @PathVariable String documentId,
+                                                                      HttpServletRequest request) {
         byte[] raw=sync.nativeAdvisories(id).raw(id,documentId);
         boolean gzip=raw.length>2 && raw[0]==(byte)0x1f && raw[1]==(byte)0x8b;
+        String targetId = id + ":" + documentId;
+        AuditContext.setAction(request, "advisory_raw_read", "advisory", targetId, true);
+        if (auditService != null) {
+            auditService.recordCritical(new AuditEntry(
+                    AuditContext.actorUid(request), AuditContext.actorUsername(request),
+                    "GET", request != null ? request.getRequestURI() : "/api/libraries/sources/" + id + "/advisories/" + documentId + "/raw",
+                    AuditContext.clientIp(request), 200, 0,
+                    "advisory_raw_read", "advisory", targetId, null, true, 0, true, null));
+            AuditContext.markRecorded(request);
+        }
         return org.springframework.http.ResponseEntity.ok()
                 .header("Content-Disposition","attachment; filename=advisory"+(gzip?".json.gz":".json"))
                 .header("X-Content-Type-Options","nosniff")

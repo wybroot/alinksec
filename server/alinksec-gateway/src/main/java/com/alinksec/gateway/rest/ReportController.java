@@ -1,9 +1,13 @@
 package com.alinksec.gateway.rest;
 
 import com.alinksec.common.web.ApiResult;
+import com.alinksec.gateway.AuditContext;
+import com.alinksec.service.audit.AuditEntry;
+import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.report.*;
 import com.alinksec.service.scan.VulnerabilityEvidence;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import java.util.Map;
@@ -12,7 +16,12 @@ import java.util.Map;
 @RequestMapping("/api/reports")
 public class ReportController {
     private final ComplianceReportService reports;
+    private volatile AuditService auditService;
     public ReportController(ComplianceReportService reports){this.reports=reports;}
+    @Autowired(required = false)
+    public void setAuditService(AuditService auditService) {
+        this.auditService = auditService;
+    }
     @ModelAttribute public void privateResponse(jakarta.servlet.http.HttpServletResponse response){response.setHeader("Cache-Control","no-store");response.setHeader("X-Content-Type-Options","nosniff");}
     @GetMapping("/preview")
     public ApiResult<?> preview(@RequestParam(required=false)String from,@RequestParam(required=false)String to,
@@ -21,10 +30,13 @@ public class ReportController {
     }
     @GetMapping("/compliance.{format}")
     public ResponseEntity<byte[]> live(@PathVariable String format,@RequestParam(required=false)String from,@RequestParam(required=false)String to,
-                                      @RequestParam(required=false)Long groupId,@RequestParam(required=false)Integer osType,@RequestParam(required=false)String expectedDataDigest) {
+                                      @RequestParam(required=false)Long groupId,@RequestParam(required=false)Integer osType,@RequestParam(required=false)String expectedDataDigest,
+                                      HttpServletRequest request) {
         var report=reports.preview(new ReportQuery(from,to,groupId,osType));
         if(expectedDataDigest!=null && !expectedDataDigest.equals(report.get("dataDigest")))throw new IllegalArgumentException("报表数据已变化，请刷新预览或查看已保存的快照");
-        return download(report,format,null);
+        var resp = download(report,format,null);
+        recordCriticalExport(request, "report_export", "report", format, "format=" + format);
+        return resp;
     }
     public record SnapshotRequest(String title,String from,String to,Long groupId,Integer osType){}
     @PostMapping("/snapshots") public ApiResult<?> save(@RequestBody SnapshotRequest body,HttpServletRequest request) {
@@ -33,8 +45,25 @@ public class ReportController {
     @GetMapping("/snapshots") public ApiResult<?> history(@RequestParam(defaultValue="1")int page,@RequestParam(defaultValue="20")int size){return ApiResult.ok(reports.history(page,size));}
     @GetMapping("/snapshots/{id}") public ApiResult<?> snapshot(@PathVariable String id){return ApiResult.ok(reports.snapshot(id));}
     @SuppressWarnings("unchecked")
-    @GetMapping("/snapshots/{id}/export.{format}") public ResponseEntity<byte[]> export(@PathVariable String id,@PathVariable String format) {
-        var snapshot=reports.snapshot(id);return download((Map<String,Object>)snapshot.get("report"),format,(String)snapshot.get("sha256"));
+    @GetMapping("/snapshots/{id}/export.{format}") public ResponseEntity<byte[]> export(@PathVariable String id,@PathVariable String format,HttpServletRequest request) {
+        var snapshot=reports.snapshot(id);
+        var resp = download((Map<String,Object>)snapshot.get("report"),format,(String)snapshot.get("sha256"));
+        recordCriticalExport(request, "report_snapshot_export", "report_snapshot", id, "format=" + format);
+        return resp;
+    }
+    private void recordCriticalExport(HttpServletRequest request, String action, String targetType,
+                                      String targetId, String detailSummary) {
+        AuditContext.setAction(request, action, targetType, targetId, true);
+        AuditContext.setDetailSummary(request, detailSummary);
+        if (auditService != null) {
+            auditService.recordCritical(new AuditEntry(
+                    AuditContext.actorUid(request), AuditContext.actorUsername(request),
+                    request != null ? request.getMethod() : "GET",
+                    request != null ? request.getRequestURI() : "/api/reports",
+                    AuditContext.clientIp(request), 200, 0,
+                    action, targetType, targetId, null, true, 0, true, detailSummary));
+            AuditContext.markRecorded(request);
+        }
     }
     @DeleteMapping("/snapshots/{id}") public ApiResult<?> delete(@PathVariable String id,HttpServletRequest request){reports.delete(id,actor(request));return ApiResult.ok(null);}
     @GetMapping("/schedules") public ApiResult<?> schedules(){return ApiResult.ok(reports.schedules());}

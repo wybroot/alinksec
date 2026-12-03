@@ -1,8 +1,12 @@
 package com.alinksec.service.log;
 
 import com.alinksec.common.util.JsonUtils;
+import com.alinksec.service.audit.AuditEntry;
+import com.alinksec.service.audit.AuditPersistenceException;
+import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.config.DatabaseDialect;
 import com.alinksec.service.evidence.EvidenceService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -20,8 +24,13 @@ public class LogSearchService {
     private final JdbcTemplate jdbc;
     private final DatabaseDialect database;
     private final TransactionTemplate tx;
+    private volatile AuditService auditService;
     public LogSearchService(JdbcTemplate jdbc,DatabaseDialect database,PlatformTransactionManager manager) {
         this.jdbc=jdbc;this.database=database;this.tx=new TransactionTemplate(manager);tx.setTimeout(10);
+    }
+    @Autowired(required = false)
+    public void setAuditService(AuditService auditService) {
+        this.auditService = auditService;
     }
     public record Query(long from,long to,String agent,String source,String keyword,String cursor){}
     public record Export(List<String> ids,String format){}
@@ -115,7 +124,23 @@ public class LogSearchService {
             }else for(var r:records)out.append(JsonUtils.write(r)).append('\n');
             byte[] bytes=out.toString().getBytes(StandardCharsets.UTF_8);
             if(bytes.length>MAX_EXPORT_BYTES)throw new IllegalArgumentException("当前导出超过 8 MiB，请减少条数");
-            jdbc.update("INSERT INTO t_audit_log(uid,method,path,status,cost_ms) VALUES (?,'POST','/api/logs/export',200,0)",actor);
+            String summary = AuditEntry.sanitize("count=" + records.size() + ",format=" + request.format(), 256);
+            try {
+                jdbc.update("""
+                        INSERT INTO t_audit_log(
+                            uid, method, path, status, cost_ms,
+                            action, target_type, target_id, business_ok, error_code, critical, detail_summary
+                        ) VALUES (?, 'POST', '/api/logs/export', 200, 0, 'log_export', 'log', ?, TRUE, 0, TRUE, ?)
+                        """, actor, AuditEntry.sanitize(request.format(), 128), summary);
+                if (auditService != null) {
+                    auditService.recordSuccess(true);
+                }
+            } catch (RuntimeException failure) {
+                if (auditService != null) {
+                    auditService.recordFailure("log_export", true, failure);
+                }
+                throw new AuditPersistenceException("关键操作审计写入失败，操作已拒绝", failure);
+            }
             return new File(bytes,EvidenceService.sha(bytes),"alinksec-logs."+(request.format().equals("csv")?"csv":"ndjson"));
         });
     }

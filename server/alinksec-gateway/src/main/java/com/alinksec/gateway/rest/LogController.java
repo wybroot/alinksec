@@ -25,6 +25,8 @@ public class LogController {
     @GetMapping("/{id}") public ApiResult<?> detail(@PathVariable String id,HttpServletRequest request) {return ApiResult.ok(logs.detail(id,actor(request)));}
     @PostMapping("/export") public ResponseEntity<byte[]> export(@RequestBody LogSearchService.Export body,HttpServletRequest request) {
         var file=logs.export(body,actor(request));
+        com.alinksec.gateway.AuditContext.setAction(request, "log_export", "log", body == null ? null : body.format(), true);
+        com.alinksec.gateway.AuditContext.markRecorded(request);
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)
                 .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\""+file.filename()+"\"")
                 .header(HttpHeaders.CACHE_CONTROL,"no-store").header("X-Content-Type-Options","nosniff")

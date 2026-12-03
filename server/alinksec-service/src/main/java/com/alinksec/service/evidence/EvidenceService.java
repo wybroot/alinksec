@@ -1,8 +1,12 @@
 package com.alinksec.service.evidence;
 
 import com.alinksec.proto.*;
+import com.alinksec.service.audit.AuditEntry;
+import com.alinksec.service.audit.AuditPersistenceException;
+import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.command.CommandService;
 import com.alinksec.service.config.DatabaseDialect;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -26,8 +30,13 @@ public class EvidenceService {
     private final DatabaseDialect database;
     private final CommandService commands;
     private final TransactionTemplate tx;
+    private volatile AuditService auditService;
     public EvidenceService(JdbcTemplate jdbc,DatabaseDialect database,CommandService commands,PlatformTransactionManager manager) {
         this.jdbc=jdbc;this.database=database;this.commands=commands;this.tx=new TransactionTemplate(manager);
+    }
+    @Autowired(required = false)
+    public void setAuditService(AuditService auditService) {
+        this.auditService = auditService;
     }
     public record Request(String agentId,String kind,Long findingId,String reason){}
     public record Download(byte[] bytes,String sha256,String filename){}
@@ -87,6 +96,8 @@ public class EvidenceService {
             String command=commands.dispatchAfterCommit(body.agentId(),Command.newBuilder().setEvidenceCollect(CmdEvidenceCollect.newBuilder()
                     .setRequestId(key).setExecutionContract(1).setKind(body.kind()).setQuarantineId(capture).setOriginalPath(path).setExpectedSha256(digest).setDeadline(deadline)),actor);
             jdbc.update("UPDATE t_evidence_request SET command_id=? WHERE id=?",command,key);
+            auditInTx(actor, "POST", "/api/evidence", "evidence_create", key, command,
+                    "kind=" + body.kind() + ",agent=" + body.agentId());
             return jdbc.queryForMap("SELECT "+COLUMNS+" FROM t_evidence_request WHERE id=?",key);
         });
     }
@@ -142,13 +153,45 @@ public class EvidenceService {
             byte[] bytes=Base64.getDecoder().decode(encoded);String hash=sha(bytes);
             if(bytes.length!=((Number)row.get("size_bytes")).longValue() || bytes.length>MAX_BYTES || !hash.equals(row.get("content_sha256")))throw new IllegalStateException("取证文件完整性校验失败");
             jdbc.update("UPDATE t_evidence_request SET download_count=download_count+1,last_download_by=?,last_download_at=? WHERE id=?",actor,System.currentTimeMillis(),key);
+            auditInTx(actor, "GET", "/api/evidence/" + key + "/download", "evidence_download", key, null,
+                    "kind=" + row.get("kind"));
             return new Download(bytes,hash,"alinksec-"+key+(row.get("kind").equals("diagnostic")?"-diagnostic.zip":"-quarantine.sample.bin"));
         });
     }
     public void delete(String key,Long actor) {
         id(key);tx.executeWithoutResult(s->{admin(jdbc,actor);gate(jdbc);
             if(jdbc.update("DELETE FROM t_evidence_request WHERE id=? AND state<>'pending'",key)!=1)throw new IllegalArgumentException("记录不存在或仍在采集中");
+            auditInTx(actor, "DELETE", "/api/evidence/" + key, "evidence_delete", key, null, null);
         });
+    }
+    private void auditInTx(Long actor, String method, String path, String action,
+                           String evidenceId, String commandId, String detailSummary) {
+        String username = jdbc.queryForList("SELECT username FROM t_user WHERE id=?", String.class, actor)
+                .stream().findFirst().orElse(null);
+        try {
+            jdbc.update("""
+                    INSERT INTO t_audit_log (
+                        uid, username, method, path, status, cost_ms,
+                        action, target_type, target_id, command_id, business_ok, error_code, critical, detail_summary
+                    ) VALUES (?, ?, ?, ?, 200, 0, ?, 'evidence', ?, ?, TRUE, 0, TRUE, ?)
+                    """,
+                    actor,
+                    AuditEntry.sanitize(username, 64),
+                    method,
+                    AuditEntry.sanitize(path, 200),
+                    action,
+                    AuditEntry.sanitize(evidenceId, 128),
+                    AuditEntry.sanitize(commandId, 64),
+                    AuditEntry.sanitize(detailSummary, 256));
+            if (auditService != null) {
+                auditService.recordSuccess(true);
+            }
+        } catch (RuntimeException failure) {
+            if (auditService != null) {
+                auditService.recordFailure(action, true, failure);
+            }
+            throw new AuditPersistenceException("关键操作审计写入失败，操作已拒绝", failure);
+        }
     }
     public Optional<CmdEvidenceReceipt> receipt(String agent,Report report) {
         if(!report.hasEvidence())return Optional.empty();
