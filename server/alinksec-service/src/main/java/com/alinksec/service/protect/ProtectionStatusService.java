@@ -96,6 +96,8 @@ public class ProtectionStatusService {
                     String id = requireToken(idNode, 64, false, "rule_id");
                     activeOut.add(id);
                 }
+                ObjectNode ruleActionsOut = parseRuleMap(eng.path("rule_actions"), ENGINE_ACTIONS, "Invalid rule_actions for " + key);
+                ObjectNode ruleStatesOut = parseRuleMap(eng.path("rule_states"), ENGINE_STATES, "Invalid rule_states for " + key);
                 ObjectNode engOut = MAPPER.createObjectNode();
                 engOut.put("state", state);
                 engOut.put("action", action);
@@ -105,6 +107,12 @@ public class ProtectionStatusService {
                 engOut.put("total_rules", totalRules);
                 engOut.put("coverage_count", coverageCount);
                 engOut.set("active_rule_ids", activeOut);
+                if (ruleActionsOut != null) {
+                    engOut.set("rule_actions", ruleActionsOut);
+                }
+                if (ruleStatesOut != null) {
+                    engOut.set("rule_states", ruleStatesOut);
+                }
                 enginesOut.set(key, engOut);
             }
 
@@ -122,6 +130,27 @@ public class ProtectionStatusService {
                 INSERT INTO t_protection_status(agent_id, contract, coverage, observed_at) VALUES(?,?,?,?)
                 ON CONFLICT(agent_id) DO UPDATE SET contract=excluded.contract, coverage=excluded.coverage, observed_at=excluded.observed_at
                 """, agentId, contract, data, System.currentTimeMillis());
+    }
+
+    private static ObjectNode parseRuleMap(JsonNode node, Set<String> allowedValues, String errorPrefix) {
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        if (!node.isObject() || node.size() > 64) {
+            throw new IllegalArgumentException(errorPrefix);
+        }
+        ObjectNode out = MAPPER.createObjectNode();
+        var fields = node.fields();
+        while (fields.hasNext()) {
+            var entry = fields.next();
+            String ruleId = requireToken(MAPPER.getNodeFactory().textNode(entry.getKey()), 64, false, "rule_id");
+            JsonNode valNode = entry.getValue();
+            if (!valNode.isTextual() || !allowedValues.contains(valNode.asText())) {
+                throw new IllegalArgumentException(errorPrefix + ": " + ruleId);
+            }
+            out.put(ruleId, valNode.asText());
+        }
+        return out;
     }
 
     private static long requireBoundedLong(JsonNode node, long max, String field) {
@@ -352,6 +381,8 @@ public class ProtectionStatusService {
         psRow.put("observed_at", psObservedAt);
 
         var activeRuleIdsByEngine = new HashMap<String, Set<String>>();
+        var ruleActionsByEngine = new HashMap<String, Map<String, String>>();
+        var ruleStatesByEngine = new HashMap<String, Map<String, String>>();
         var engines = new ArrayList<Map<String, Object>>(9);
 
         for (var def : List.of(
@@ -372,6 +403,8 @@ public class ProtectionStatusService {
                 }
             }
             activeRuleIdsByEngine.put(key, activeIds);
+            ruleActionsByEngine.put(key, readStringMap(engNode.path("rule_actions")));
+            ruleStatesByEngine.put(key, readStringMap(engNode.path("rule_states")));
 
             boolean applicable = switch (key) {
                 case "login" -> osType == 1;
@@ -423,7 +456,8 @@ public class ProtectionStatusService {
         var evaluatedRules = new ArrayList<Map<String, Object>>(rules.size());
         for (var rule : rules) {
             evaluatedRules.add(evaluateRule(rule, osType, status, policyApplyState, policyInSync,
-                    expectedVersion, reportedVersion, engineByKey, activeRuleIdsByEngine, wlCov));
+                    expectedVersion, reportedVersion, engineByKey, activeRuleIdsByEngine,
+                    ruleActionsByEngine, ruleStatesByEngine, wlCov));
         }
 
         String overallState = computeOverallHostState(status, policyApplyState, psContract, engines);
@@ -529,11 +563,28 @@ public class ProtectionStatusService {
         return map;
     }
 
+    private static Map<String, String> readStringMap(JsonNode node) {
+        if (!node.isObject() || node.isEmpty()) {
+            return Map.of();
+        }
+        var out = new HashMap<String, String>(node.size());
+        var fields = node.fields();
+        while (fields.hasNext()) {
+            var entry = fields.next();
+            if (entry.getValue().isTextual()) {
+                out.put(entry.getKey(), entry.getValue().asText());
+            }
+        }
+        return out;
+    }
+
     private static Map<String, Object> evaluateRule(
             Map<String, Object> rule, int osType, int hostStatus, String policyApplyState,
             boolean policyInSync, String expectedVersion, String reportedVersion,
             Map<String, Map<String, Object>> engineByKey,
             Map<String, Set<String>> activeRuleIdsByEngine,
+            Map<String, Map<String, String>> ruleActionsByEngine,
+            Map<String, Map<String, String>> ruleStatesByEngine,
             JsonNode wlCov) {
         String ruleId = String.valueOf(rule.get("rule_id"));
         String type = String.valueOf(rule.get("type"));
@@ -578,12 +629,20 @@ public class ProtectionStatusService {
             state = "outdated";
         } else if ("unsupported".equals(engState) || "stale".equals(engState) || "unknown".equals(engState)) {
             state = engState;
-        } else if (activeOnHost && "ready".equals(engState)) {
-            state = "effective";
-            effectiveAction = eng == null ? "none" : String.valueOf(eng.get("applied_action"));
-        } else if (activeOnHost && "degraded".equals(engState)) {
-            state = "degraded";
-            effectiveAction = eng == null ? "none" : String.valueOf(eng.get("applied_action"));
+        } else if (activeOnHost && ("ready".equals(engState) || "degraded".equals(engState)
+                || ("unavailable".equals(engState) && ruleStatesByEngine.getOrDefault(engineKey, Map.of()).containsKey(ruleId)))) {
+            String resolvedState = ruleStatesByEngine.getOrDefault(engineKey, Map.of()).getOrDefault(ruleId, engState);
+            String defaultAction = eng == null ? "none" : String.valueOf(eng.get("applied_action"));
+            String resolvedAction = ruleActionsByEngine.getOrDefault(engineKey, Map.of()).getOrDefault(ruleId, defaultAction);
+            if ("ready".equals(resolvedState)) {
+                state = "effective";
+                effectiveAction = resolvedAction;
+            } else if ("degraded".equals(resolvedState)) {
+                state = "degraded";
+                effectiveAction = resolvedAction;
+            } else {
+                state = "unavailable".equals(resolvedState) || "disabled".equals(resolvedState) ? resolvedState : "unavailable";
+            }
         } else {
             state = "unavailable".equals(engState) || "disabled".equals(engState) ? engState : "unavailable";
         }

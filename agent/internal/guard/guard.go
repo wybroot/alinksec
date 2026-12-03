@@ -77,6 +77,9 @@ type Guard struct {
 	ratePrev    map[string]treeSnapshot // 各监测树上一快照
 	rateHistory []rateWindowSlot        // 慢速跨窗历史
 	rateStats   RansomBehaviorStats     // 纯数值诊断统计
+
+	isolateFn func(reason string) error
+	attribFn  func(ruleID string, files []string, since time.Time, detail map[string]any) (*suspectProc, func() error)
 }
 
 // New 构建引擎并完成初始投放
@@ -98,7 +101,9 @@ func New(cfg *config.DecoyConfig, processRules []config.ProcessRule, workDir str
 	g.procTrace = proctrace.New(workDir)
 	g.watcher = filewatch.New()
 	g.recoverIsolationMarker()
-	g.deployedDecoys = len(newDecoyManager(cfg, workDir).knownDecoys())
+	if cfg == nil || cfg.DecoyEnabled() {
+		g.deployedDecoys = len(newDecoyManager(cfg, workDir).knownDecoys())
+	}
 	return g
 }
 
@@ -170,7 +175,7 @@ func (g *Guard) UpdatePolicy(cfg *config.DecoyConfig, processRules []config.Proc
 	g.rateHistory = nil
 	g.rateMu.Unlock()
 
-	if cfg.Enabled == nil || *cfg.Enabled {
+	if cfg.DecoyEnabled() {
 		dirs := g.deployDirs()
 		dm := newDecoyManager(cfg, g.workDir)
 		created := dm.ensureDeployed(dirs)
@@ -179,14 +184,17 @@ func (g *Guard) UpdatePolicy(cfg *config.DecoyConfig, processRules []config.Proc
 		g.watchDirs = dirs
 		g.deployedDecoys = count
 		g.mu.Unlock()
-		g.log.Info("策略热更新生效", "dirs", len(dirs), "补投", created,
-			"response", cfg.Response, "window_sec", cfg.RateWindowSec)
+		g.log.Info("策略热更新生效：诱饵防护已启用", "dirs", len(dirs), "补投", created,
+			"response", cfg.DecoyResponse())
 	} else {
 		g.mu.Lock()
+		g.watchDirs = nil
 		g.deployedDecoys = 0
 		g.mu.Unlock()
 		g.log.Info("策略热更新生效：诱饵防护已关闭")
 	}
+	g.log.Info("策略热更新生效：加密行为监测", "enabled", cfg.BehaviorEnabled(),
+		"response", cfg.BehaviorResponse(), "window_sec", cfg.RateWindowSec)
 	g.seedProcessBaseline()
 	g.configureAttribution()
 }
@@ -280,7 +288,11 @@ func (g *Guard) fileLoop() {
 // initialDeploy 启动投放（未启用则跳过；enabled 由热下发开启的场景由 UpdatePolicy 补投）
 func (g *Guard) initialDeploy() {
 	c := g.cur()
-	if c.Enabled != nil && !*c.Enabled {
+	if !c.DecoyEnabled() {
+		g.mu.Lock()
+		g.watchDirs = nil
+		g.deployedDecoys = 0
+		g.mu.Unlock()
 		g.log.Info("诱饵防护未启用（本地配置关闭，等待平台策略开启）")
 		return
 	}
@@ -298,7 +310,7 @@ func (g *Guard) initialDeploy() {
 // healthLoop 诱饵健康检查：篡改 → 响应链（decoy_tamper）；丢失 → 低危事件 + 补投
 func (g *Guard) healthLoop() {
 	c := g.cur()
-	if c.Enabled != nil && !*c.Enabled {
+	if !c.DecoyEnabled() {
 		return
 	}
 	g.mu.Lock()
@@ -353,7 +365,7 @@ func (g *Guard) RansomBehaviorStats() RansomBehaviorStats {
 // rateLoop 多路径加密行为监测：快照对比 + 熵值/格式头检测 + 跨滑窗累积 → 响应链（ransom_behavior）
 func (g *Guard) rateLoop() {
 	c := g.cur()
-	if c.Enabled != nil && !*c.Enabled {
+	if !c.BehaviorEnabled() {
 		return
 	}
 	// 监测树 = 配置 WatchTrees 或投放目录（热更新后实时生效）
@@ -434,6 +446,9 @@ type isolateMarker struct {
 // loop confirms it exactly like a remotely requested isolation. Offline local
 // responses are automatically withdrawn after the original ten-second window.
 func (g *Guard) IsolateHost(reason string) error {
+	if g.isolateFn != nil {
+		return g.isolateFn(reason)
+	}
 	id, err := isolation.NewNonce()
 	if err != nil {
 		return err

@@ -104,3 +104,97 @@ func TestPolicySyncRejectsInvalidSnapshotWithoutAdvancingVersion(t *testing.T) {
 		t.Fatalf("invalid policy should not persist, stat error = %v", err)
 	}
 }
+
+func TestPolicySyncPreservesIndependentRansomSwitchesAcrossColdStartHotUpdateAndRestart(t *testing.T) {
+	// 1. Cold start from YAML with PR-0010 disabled and PR-0011 enabled (alert_only).
+	rawYAML := []byte("decoy:\n  enabled: false\n  response: kill_and_isolate\n  rate_enabled: true\n  rate_response: alert_only\n  rate_threshold: 12\n")
+	coldCfg, err := config.Parse(rawYAML)
+	if err != nil {
+		t.Fatalf("config.Parse error = %v", err)
+	}
+	if coldCfg.Decoy.DecoyEnabled() || !coldCfg.Decoy.BehaviorEnabled() ||
+		coldCfg.Decoy.DecoyResponse() != "kill_and_isolate" || coldCfg.Decoy.BehaviorResponse() != "alert_only" {
+		t.Fatalf("cold start normalized unexpectedly: %+v", coldCfg.Decoy)
+	}
+
+	// 2. Hot update through all combinations and verify live Guard reflects each change.
+	workDir := t.TempDir()
+	client, err := New(coldCfg, workDir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	decoyDir := t.TempDir()
+	hotCases := []struct {
+		version      string
+		decoyOn      bool
+		decoyResp    string
+		rateOn       bool
+		rateResp     string
+		wantRuleIDs  []string
+	}{
+		{"v10", true, "kill_and_isolate", false, "alert_only", []string{"PR-0010"}},
+		{"v11", false, "kill_and_isolate", true, "alert_only", []string{"PR-0011"}},
+		{"v12", false, "alert_only", false, "alert_only", []string{}},
+		{"v13", true, "kill", true, "alert_only", []string{"PR-0010", "PR-0011"}},
+	}
+	for _, tc := range hotCases {
+		payload := `{"decoy":{"enabled":` + boolJSON(tc.decoyOn) + `,"response":"` + tc.decoyResp +
+			`","rate_enabled":` + boolJSON(tc.rateOn) + `,"rate_response":"` + tc.rateResp +
+			`","count_per_dir":1,"rate_window_sec":10,"rate_threshold":20,"dirs":[` + jsonString(decoyDir) + `]}}`
+		acks := client.executeCommand(&pb.Command{
+			CmdId: "hot-" + tc.version,
+			Payload: &pb.Command_PolicySync{PolicySync: &pb.CmdPolicySync{
+				PolicyVersion: tc.version,
+				PolicyJson:    payload,
+			}},
+		}, nil, context.Background())
+		if len(acks) != 2 || acks[1].GetStage() != pb.RptAck_DONE {
+			t.Fatalf("%s acks = %+v, want DONE", tc.version, acks)
+		}
+		if client.cfg.Decoy.DecoyEnabled() != tc.decoyOn || client.cfg.Decoy.BehaviorEnabled() != tc.rateOn ||
+			client.cfg.Decoy.DecoyResponse() != tc.decoyResp || client.cfg.Decoy.BehaviorResponse() != tc.rateResp {
+			t.Fatalf("%s config mismatch: %+v", tc.version, client.cfg.Decoy)
+		}
+		snap := client.grd.ProtectionStatus().Engines["decoy"]
+		if len(snap.ActiveRuleIDs) != len(tc.wantRuleIDs) {
+			t.Fatalf("%s active rules = %v, want %v", tc.version, snap.ActiveRuleIDs, tc.wantRuleIDs)
+		}
+		for i, id := range tc.wantRuleIDs {
+			if snap.ActiveRuleIDs[i] != id {
+				t.Fatalf("%s active rules = %v, want %v", tc.version, snap.ActiveRuleIDs, tc.wantRuleIDs)
+			}
+		}
+	}
+
+	// 3. Restart reloads persisted policy.json with independent fields intact.
+	reloaded, err := New(&config.Config{}, workDir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("reload New() error = %v", err)
+	}
+	if !reloaded.cfg.Decoy.DecoyEnabled() || !reloaded.cfg.Decoy.BehaviorEnabled() ||
+		reloaded.cfg.Decoy.DecoyResponse() != "kill" || reloaded.cfg.Decoy.BehaviorResponse() != "alert_only" {
+		t.Fatalf("reloaded decoy config mismatch: %+v", reloaded.cfg.Decoy)
+	}
+}
+
+func boolJSON(v bool) string {
+	if v {
+		return "true"
+	}
+	return "false"
+}
+
+func jsonString(s string) string {
+	out := `"`
+	for _, r := range s {
+		switch r {
+		case '\\':
+			out += `\\`
+		case '"':
+			out += `\"`
+		default:
+			out += string(r)
+		}
+	}
+	return out + `"`
+}

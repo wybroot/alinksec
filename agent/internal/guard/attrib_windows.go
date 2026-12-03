@@ -41,9 +41,15 @@ func (g *Guard) reportAttributionStatus() {
 func (g *Guard) configureAttribution() {
 	c := g.cur()
 	var roots []string
-	if c.Enabled == nil || *c.Enabled {
+	if c.DecoyEnabled() {
 		roots = append(roots, g.deployDirs()...)
-		roots = append(roots, c.WatchTrees...)
+	}
+	if c.BehaviorEnabled() {
+		if len(c.WatchTrees) > 0 {
+			roots = append(roots, c.WatchTrees...)
+		} else {
+			roots = append(roots, g.deployDirs()...)
+		}
 	}
 	g.fileTrace.Configure(roots, time.Duration(c.RateWindowSec)*time.Second)
 	g.mu.Lock()
@@ -53,6 +59,10 @@ func (g *Guard) configureAttribution() {
 }
 
 func (g *Guard) attributeResponse(files []string, since time.Time, detail map[string]any) (*suspectProc, func() error) {
+	return g.attributeResponseForRule(ruleDecoyID, files, since, detail)
+}
+
+func (g *Guard) attributeResponseForRule(ruleID string, files []string, since time.Time, detail map[string]any) (*suspectProc, func() error) {
 	r := g.fileTrace.Lookup(files, since)
 	detail["attribution"] = r
 	deny := func() error { return fmt.Errorf("no verified writer identity") }
@@ -75,7 +85,8 @@ func (g *Guard) attributeResponse(files []string, since time.Time, detail map[st
 	}
 	return sp, func() error {
 		c := g.cur()
-		if c.Enabled != nil && !*c.Enabled || c.Response != "kill" && c.Response != "kill_and_isolate" || g.excluded(sp.Exe) {
+		ruleEnabled, ruleResponse := c.RulePolicy(ruleID)
+		if !ruleEnabled || (ruleResponse != "kill" && ruleResponse != "kill_and_isolate") || g.excluded(sp.Exe) {
 			return fmt.Errorf("response policy changed")
 		}
 		latest := g.fileTrace.Lookup(files, since)
