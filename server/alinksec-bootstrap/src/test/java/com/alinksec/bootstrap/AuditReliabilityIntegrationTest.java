@@ -2,12 +2,18 @@ package com.alinksec.bootstrap;
 
 import com.alinksec.gateway.AuditFilter;
 import com.alinksec.gateway.rest.AlertsController;
+import com.alinksec.gateway.rest.AuthController;
 import com.alinksec.gateway.rest.EvidenceController;
 import com.alinksec.gateway.rest.HostsController;
+import com.alinksec.gateway.rest.JwtSecretHolder;
+import com.alinksec.gateway.rest.LoginAttemptLimiter;
+import com.alinksec.gateway.rest.NotifyChannelController;
 import com.alinksec.gateway.rest.ProtectController;
 import com.alinksec.gateway.rest.ReportController;
 import com.alinksec.gateway.rest.RestAuditResponseAdvice;
 import com.alinksec.gateway.rest.RestExceptionHandler;
+import com.alinksec.gateway.rest.UpgradeController;
+import com.alinksec.gateway.rest.UsersController;
 import com.alinksec.service.audit.AuditEntry;
 import com.alinksec.service.audit.AuditPersistenceException;
 import com.alinksec.service.audit.AuditService;
@@ -19,6 +25,7 @@ import com.alinksec.service.config.DatabaseDialect;
 import com.alinksec.service.download.AgentDownloadTokenService;
 import com.alinksec.service.enroll.EnrollTokenService;
 import com.alinksec.service.evidence.EvidenceService;
+import com.alinksec.service.notify.NotifyChannelService;
 import com.alinksec.service.protect.EngineStatusService;
 import com.alinksec.service.protect.FileWatchService;
 import com.alinksec.service.protect.PolicyStoreService;
@@ -28,20 +35,29 @@ import com.alinksec.service.protect.WindowsLoginService;
 import com.alinksec.service.query.AlertQueryService;
 import com.alinksec.service.query.HostQueryService;
 import com.alinksec.service.report.ComplianceReportService;
+import com.alinksec.service.upgrade.UpgradeService;
+import com.alinksec.service.user.UserService;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.*;
@@ -68,6 +84,8 @@ class AuditReliabilityIntegrationTest {
     final List<String> agents = new ArrayList<>();
     final List<Long> userIds = new ArrayList<>();
     final List<String> evidenceIds = new ArrayList<>();
+    final List<Long> upgradePackageIds = new ArrayList<>();
+    final List<CommandService> commandServices = new ArrayList<>();
 
     @BeforeEach
     void setup() {
@@ -94,11 +112,18 @@ class AuditReliabilityIntegrationTest {
         txManager = new DataSourceTransactionManager(pool);
         dialect = new DatabaseDialect(props);
         auditService = new AuditService(jdbc);
+        auditService.setTransactionManager(txManager);
     }
 
     @AfterEach
     void cleanup() {
+        for (CommandService svc : commandServices) {
+            svc.close();
+        }
         if (jdbc != null) {
+            for (Long pkgId : upgradePackageIds) {
+                jdbc.update("DELETE FROM t_agent_upgrade_package WHERE id = ?", pkgId);
+            }
             for (String evId : evidenceIds) {
                 jdbc.update("DELETE FROM t_evidence_request WHERE id = ?", evId);
             }
@@ -108,6 +133,7 @@ class AuditReliabilityIntegrationTest {
                 jdbc.update("DELETE FROM t_agent WHERE agent_id = ?", agentId);
             }
             for (Long uid : userIds) {
+                jdbc.update("DELETE FROM t_user_session WHERE user_id = ?", uid);
                 jdbc.update("DELETE FROM t_audit_log WHERE uid = ?", uid);
                 jdbc.update("DELETE FROM t_user WHERE id = ?", uid);
             }
@@ -158,13 +184,23 @@ class AuditReliabilityIntegrationTest {
     private CommandService newCommandService(CommandSender sender) {
         var props = new AlinkSecProperties();
         props.getDatabase().setType("postgres".equals(System.getProperty("alinksec.integration.database")) ? "postgres" : "sqlite");
-        return new CommandService(
+        CommandService svc = new CommandService(
                 new CommandRepository(jdbc, dialect),
                 sender,
                 mock(AgentDownloadTokenService.class),
                 props,
                 List.of(),
                 txManager);
+        commandServices.add(svc);
+        return svc;
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> T transactional(T target) {
+        var factory = new ProxyFactory(target);
+        factory.setProxyTargetClass(true);
+        factory.addAdvice(new TransactionInterceptor(txManager, new AnnotationTransactionAttributeSource()));
+        return (T) factory.getProxy();
     }
 
     @Test
@@ -237,6 +273,7 @@ class AuditReliabilityIntegrationTest {
         when(hostQuery.detail(agentId)).thenReturn(Map.of("agent_id", agentId));
         HostsController hostsController = new HostsController(
                 hostQuery, cmdService, ruleService, mock(EnrollTokenService.class));
+        hostsController.setAuditService(auditService);
 
         AlertsController alertsController = new AlertsController(new AlertQueryService(jdbc));
         EvidenceService evidenceService = new EvidenceService(jdbc, dialect, cmdService, txManager);
@@ -338,5 +375,244 @@ class AuditReliabilityIntegrationTest {
         assertEquals(0, jdbc.queryForObject(
                 "SELECT count(*) FROM t_audit_log WHERE uid = ? AND (detail_summary LIKE ? OR body_digest IS NOT NULL)",
                 Integer.class, uid, "%" + secretToken + "%"));
+        verify(sender, timeout(3000).atLeastOnce()).send(eq(agentId), any());
+    }
+
+    @Test
+    void criticalAuditFailureRollsBackDbMutationsAndPreventsLiveCommandDeliveryInNormalAndClusterModes() throws Exception {
+        for (boolean deferredDelivery : List.of(false, true)) {
+            assertCriticalRollbackForDeliveryMode(deferredDelivery);
+        }
+    }
+
+    private void assertCriticalRollbackForDeliveryMode(boolean deferredDelivery) throws Exception {
+        long uid = createAdminUser();
+
+        JdbcTemplate failingSql = spy(jdbc);
+        doAnswer(inv -> {
+            throw new IllegalStateException("simulated read-only audit sink");
+        }).when(failingSql).update(contains("INSERT INTO t_audit_log"), any(Object[].class));
+
+        AuditService failingAudit = new AuditService(failingSql);
+        failingAudit.setTransactionManager(txManager);
+
+        CommandSender sender = mock(CommandSender.class);
+        when(sender.deferredDelivery()).thenReturn(deferredDelivery);
+        when(sender.send(anyString(), any())).thenReturn(true);
+        CommandService cmdService = transactional(newCommandService(sender));
+        PolicyStoreService policyStore = new PolicyStoreService(jdbc, cmdService);
+        ReflectionTestUtils.setField(policyStore, "transactionManager", txManager);
+        policyStore.init();
+
+        String agentId = createOnlineAgent();
+        jdbc.update("UPDATE t_agent SET arch = 'amd64', upgrade_contract = 1 WHERE agent_id = ?", agentId);
+
+        ProtectRuleService ruleService = new ProtectRuleService(jdbc, cmdService, policyStore);
+        ProtectController protectController = new ProtectController(
+                jdbc, ruleService, mock(WindowsLoginService.class), mock(FileWatchService.class),
+                mock(EngineStatusService.class), mock(ProtectionStatusService.class));
+        protectController.setAuditService(failingAudit);
+
+        HostQueryService hostQuery = mock(HostQueryService.class);
+        when(hostQuery.detail(agentId)).thenReturn(Map.of("agent_id", agentId));
+        EnrollTokenService enrollTokens = new EnrollTokenService(jdbc, dialect);
+        HostsController hostsController = new HostsController(hostQuery, cmdService, ruleService, enrollTokens);
+        hostsController.setAuditService(failingAudit);
+
+        NotifyChannelService notifyChannels = new NotifyChannelService(jdbc);
+        NotifyChannelController notifyController = new NotifyChannelController(notifyChannels);
+        notifyController.setAuditService(failingAudit);
+
+        AlinkSecProperties upgradeProps = new AlinkSecProperties();
+        Path upgradeDir = root.resolve("upgrades-" + deferredDelivery);
+        upgradeProps.getUpgrade().setStorageDir(upgradeDir.toString());
+        AgentDownloadTokenService downloadTokens = mock(AgentDownloadTokenService.class);
+        when(downloadTokens.issue(anyString(), anyString(), anyString())).thenReturn("dl-token");
+        UpgradeService upgradeService = new UpgradeService(jdbc, cmdService, upgradeProps, downloadTokens);
+        UpgradeController upgradeController = new UpgradeController(upgradeService, downloadTokens);
+        upgradeController.setAuditService(failingAudit);
+
+        String pkgVersion = "9.9.9-" + (deferredDelivery ? "cluster" : "normal");
+        String existingPkgVersion = "9.9.8-" + (deferredDelivery ? "cluster" : "normal");
+        String existingPkgKey = existingPkgVersion + "-linux-amd64.bin";
+        Long existingPkgId = jdbc.queryForObject("""
+                INSERT INTO t_agent_upgrade_package (version, platform, package_key, sha256, size, uploaded_by)
+                VALUES (?, 'linux-amd64', ?, ?, 4, ?) RETURNING id
+                """, Long.class, existingPkgVersion, existingPkgKey, "b".repeat(64), uid);
+        assertNotNull(existingPkgId);
+        upgradePackageIds.add(existingPkgId);
+
+        MockMvc mvc = MockMvcBuilders
+                .standaloneSetup(protectController, hostsController, notifyController, upgradeController)
+                .setControllerAdvice(new RestExceptionHandler(), new RestAuditResponseAdvice())
+                .addFilters(new AuditFilter(failingAudit))
+                .build();
+
+        // 1. PUT /api/protect/rules/PR-0010 rolls back rule + policy_state + policy_sync command.
+        Map<String, Object> beforeRule = jdbc.queryForMap(
+                "SELECT enabled, version FROM t_protect_rule WHERE rule_id = 'PR-0010'");
+        boolean nextEnabled = !DatabaseDialect.readBoolean(beforeRule.get("enabled"));
+        long beforePolicyVersion = jdbc.queryForObject(
+                "SELECT version FROM t_policy_state WHERE id = 1", Long.class);
+        mvc.perform(put("/api/protect/rules/PR-0010")
+                        .requestAttr("uid", uid).requestAttr("username", "admin")
+                        .contentType("application/json")
+                        .content("{\"enabled\":" + nextEnabled + "}"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value(10000));
+        Map<String, Object> afterRule = jdbc.queryForMap(
+                "SELECT enabled, version FROM t_protect_rule WHERE rule_id = 'PR-0010'");
+        assertEquals(DatabaseDialect.readBoolean(beforeRule.get("enabled")),
+                DatabaseDialect.readBoolean(afterRule.get("enabled")));
+        assertEquals(((Number) beforeRule.get("version")).longValue(),
+                ((Number) afterRule.get("version")).longValue());
+        assertEquals(beforePolicyVersion,
+                jdbc.queryForObject("SELECT version FROM t_policy_state WHERE id = 1", Long.class));
+        assertEquals(0, countCommands(agentId));
+        assertEquals(1L, ((Number) failingAudit.health().get("criticalWriteFailures")).longValue());
+        verify(sender, never()).send(anyString(), any());
+
+        // 2. POST /api/protect/actions rolls back t_command and never calls sender.send.
+        mvc.perform(post("/api/protect/actions")
+                        .requestAttr("uid", uid).requestAttr("username", "admin")
+                        .contentType("application/json")
+                        .content("{\"agentId\":\"" + agentId + "\",\"action\":\"isolate\",\"reason\":\"rollback\"}"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value(10000));
+        assertEquals(0, countCommands(agentId));
+        assertEquals(2L, ((Number) failingAudit.health().get("criticalWriteFailures")).longValue());
+
+        // 3. POST /api/hosts/{id}/isolate, unisolate, uninstall-token roll back t_command.
+        mvc.perform(post("/api/hosts/" + agentId + "/isolate")
+                        .requestAttr("uid", uid).requestAttr("username", "admin"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value(10000));
+        mvc.perform(post("/api/hosts/" + agentId + "/unisolate")
+                        .requestAttr("uid", uid).requestAttr("username", "admin"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value(10000));
+        mvc.perform(post("/api/hosts/" + agentId + "/uninstall-token")
+                        .requestAttr("uid", uid).requestAttr("username", "admin"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value(10000));
+        assertEquals(0, countCommands(agentId));
+
+        // 4. POST /api/hosts/enroll-token rolls back t_enroll_token.
+        mvc.perform(post("/api/hosts/enroll-token")
+                        .param("maxUses", "5").param("validDays", "3")
+                        .requestAttr("uid", uid).requestAttr("username", "admin"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value(10000));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM t_enroll_token WHERE created_by = ?", Integer.class, uid));
+
+        // 5. POST /api/notify/channels rolls back t_notify_channel.
+        String channelName = "audit-fail-" + UUID.randomUUID().toString().substring(0, 8);
+        mvc.perform(post("/api/notify/channels")
+                        .requestAttr("uid", uid).requestAttr("username", "admin")
+                        .contentType("application/json")
+                        .content("{\"name\":\"" + channelName + "\",\"webhookUrl\":\"https://example.test/hook\",\"minSeverity\":3,\"enabled\":true}"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value(10000));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM t_notify_channel WHERE name = ?", Integer.class, channelName));
+
+        // 6. POST /api/upgrade/packages rolls back DB row AND removes uploaded binary; dispatch rolls back commands.
+        MockMultipartFile pkgFile = new MockMultipartFile(
+                "file", "agent.bin", "application/octet-stream", "upgrade-bytes".getBytes(StandardCharsets.UTF_8));
+        mvc.perform(multipart("/api/upgrade/packages")
+                        .file(pkgFile)
+                        .param("version", pkgVersion)
+                        .param("platform", "linux-amd64")
+                        .requestAttr("uid", uid).requestAttr("username", "admin"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value(10000));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM t_agent_upgrade_package WHERE version = ?", Integer.class, pkgVersion));
+        assertFalse(Files.exists(upgradeDir.resolve(pkgVersion + "-linux-amd64.bin")));
+
+        mvc.perform(post("/api/upgrade/dispatch")
+                        .requestAttr("uid", uid).requestAttr("username", "admin")
+                        .contentType("application/json")
+                        .content("{\"packageId\":" + existingPkgId + ",\"agentIds\":[\"" + agentId + "\"]}"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value(10000));
+        assertEquals(0, countCommands(agentId));
+
+        Thread.sleep(100);
+        verify(sender, never()).send(anyString(), any());
+        cmdService.close();
+    }
+
+    private int countCommands(String agentId) {
+        Integer count = jdbc.queryForObject(
+                "SELECT count(*) FROM t_command WHERE agent_id = ?", Integer.class, agentId);
+        return count == null ? 0 : count;
+    }
+
+    @Test
+    void userAccountMutationPreservesSavepointExceptionWhenAuditFails() throws Exception {
+        long adminId = createAdminUser();
+        String targetUsername = "bkl035-user-" + UUID.randomUUID().toString().substring(0, 8);
+        String oldPassword = "OldPassword!1234";
+        String newPassword = "NewPassword!5678";
+        jdbc.update("""
+                INSERT INTO t_user (username, password_hash, real_name, role_id, status)
+                VALUES (?, ?, 'Target User', 2, 1)
+                """, targetUsername, new BCryptPasswordEncoder().encode(oldPassword));
+        Long targetId = jdbc.queryForObject("SELECT id FROM t_user WHERE username = ?", Long.class, targetUsername);
+        assertNotNull(targetId);
+        userIds.add(targetId);
+        jdbc.update("""
+                INSERT INTO t_user_session (session_id, user_id, auth_version, role_name, expires_at)
+                VALUES (?, ?, 0, 'operator', ?)
+                """, "sess-" + targetUsername, targetId, System.currentTimeMillis() / 1000 + 3600);
+
+        JdbcTemplate failingSql = spy(jdbc);
+        doAnswer(inv -> jdbc.update("INSERT INTO t_audit_log(method, path, status) VALUES (NULL, ?, 200)", targetUsername))
+                .when(failingSql).update(contains("INSERT INTO t_audit_log"), any(Object[].class));
+
+        AuditService failingAudit = new AuditService(failingSql);
+        failingAudit.setTransactionManager(txManager);
+        UserService rawUsers = new UserService(failingSql, txManager);
+        rawUsers.setAuditService(failingAudit);
+        UserService users = transactional(rawUsers);
+
+        UsersController usersController = new UsersController(users);
+        AuthController authController = new AuthController(users, mock(JwtSecretHolder.class), new LoginAttemptLimiter());
+
+        MockMvc mvc = MockMvcBuilders
+                .standaloneSetup(usersController, authController)
+                .setControllerAdvice(new RestExceptionHandler(), new RestAuditResponseAdvice())
+                .addFilters(new AuditFilter(failingAudit))
+                .build();
+
+        // Password change still commits and revokes sessions despite audit table insert failure.
+        mvc.perform(post("/api/auth/password")
+                        .requestAttr("uid", targetId).requestAttr("username", targetUsername)
+                        .contentType("application/json")
+                        .content("{\"oldPassword\":\"" + oldPassword + "\",\"password\":\"" + newPassword + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0));
+
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM t_user_session WHERE user_id = ?", Integer.class, targetId));
+        assertTrue(new BCryptPasswordEncoder().matches(newPassword,
+                jdbc.queryForObject("SELECT password_hash FROM t_user WHERE id = ?", String.class, targetId)));
+
+        // Disabling account via UsersController still commits despite audit insert failure.
+        long authVersion = jdbc.queryForObject("SELECT auth_version FROM t_user WHERE id = ?", Long.class, targetId);
+        mvc.perform(put("/api/users/" + targetId)
+                        .requestAttr("uid", adminId).requestAttr("username", "admin")
+                        .contentType("application/json")
+                        .content("{\"role\":\"operator\",\"status\":\"0\",\"version\":\"" + authVersion + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0));
+
+        assertEquals(0, jdbc.queryForObject("SELECT status FROM t_user WHERE id = ?", Integer.class, targetId));
+        assertTrue(((Number) failingAudit.health().get("criticalWriteFailures")).longValue() >= 2L);
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM t_audit_log WHERE detail_summary LIKE ? OR detail_summary LIKE ?",
+                Integer.class, "%" + oldPassword + "%", "%" + newPassword + "%"));
     }
 }

@@ -9,6 +9,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -91,6 +93,19 @@ public class UpgradeService {
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     """, version, platform, packageKey, sha256, Files.size(dir.resolve(packageKey)),
                     notes, uploadedBy);
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        if (status != STATUS_COMMITTED) {
+                            try {
+                                Files.deleteIfExists(destination);
+                            } catch (IOException ignored) {
+                            }
+                        }
+                    }
+                });
+            }
             saved=true;
             log.info("升级包已上传: version={} platform={} sha256={}", version, platform, sha256);
             return Map.of("version", version, "platform", platform, "sha256", sha256);

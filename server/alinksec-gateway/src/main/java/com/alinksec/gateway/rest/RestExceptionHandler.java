@@ -3,7 +3,9 @@ package com.alinksec.gateway.rest;
 import com.alinksec.common.error.ApiException;
 import com.alinksec.common.error.ErrorCode;
 import com.alinksec.common.web.ApiResult;
+import com.alinksec.gateway.AuditContext;
 import com.alinksec.service.audit.AuditPersistenceException;
+import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -35,7 +37,8 @@ public class RestExceptionHandler {
 
     @ExceptionHandler(AuditPersistenceException.class)
     @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
-    public ApiResult<Void> handleAuditFailure(AuditPersistenceException e) {
+    public ApiResult<Void> handleAuditFailure(AuditPersistenceException e, HttpServletRequest request) {
+        AuditContext.markAuditFailed(request);
         log.error("关键操作审计写入失败: {}", e.getMessage());
         return ApiResult.error(ErrorCode.INTERNAL_ERROR.code(), e.getMessage());
     }

@@ -1,7 +1,11 @@
 package com.alinksec.gateway.rest;
 
 import com.alinksec.common.web.ApiResult;
+import com.alinksec.gateway.AuditContext;
+import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.notify.NotifyChannelService;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -19,9 +23,15 @@ import java.util.Map;
 public class NotifyChannelController {
 
     private final NotifyChannelService channels;
+    private volatile AuditService auditService;
 
     public NotifyChannelController(NotifyChannelService channels) {
         this.channels = channels;
+    }
+
+    @Autowired(required = false)
+    public void setAuditService(AuditService auditService) {
+        this.auditService = auditService;
     }
 
     @GetMapping
@@ -30,18 +40,30 @@ public class NotifyChannelController {
     }
 
     @PostMapping
-    public ApiResult<Map<String, Object>> create(@RequestBody Map<String, Object> body) {
-        return ApiResult.ok(channels.create(body));
+    public ApiResult<Map<String, Object>> create(@RequestBody Map<String, Object> body, HttpServletRequest request) {
+        Map<String, Object> created = AuditContext.runCritical(auditService, request,
+                "notify_channel_create", "notify_channel", null, null,
+                () -> channels.create(body),
+                res -> res != null && res.get("id") != null ? String.valueOf(res.get("id")) : null,
+                null, null);
+        return ApiResult.ok(created);
     }
 
     @PutMapping("/{id}")
-    public ApiResult<Map<String, Object>> update(@PathVariable long id, @RequestBody Map<String, Object> body) {
-        return ApiResult.ok(channels.update(id, body));
+    public ApiResult<Map<String, Object>> update(@PathVariable long id, @RequestBody Map<String, Object> body,
+                                                 HttpServletRequest request) {
+        Map<String, Object> updated = AuditContext.runCritical(auditService, request,
+                "notify_channel_update", "notify_channel", String.valueOf(id), null,
+                () -> channels.update(id, body),
+                null, null, null);
+        return ApiResult.ok(updated);
     }
 
     @DeleteMapping("/{id}")
-    public ApiResult<Void> delete(@PathVariable long id) {
-        channels.delete(id);
+    public ApiResult<Void> delete(@PathVariable long id, HttpServletRequest request) {
+        AuditContext.runCritical(auditService, request,
+                "notify_channel_delete", "notify_channel", String.valueOf(id), null,
+                () -> channels.delete(id));
         return ApiResult.ok();
     }
 }

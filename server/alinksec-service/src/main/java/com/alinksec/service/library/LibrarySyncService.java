@@ -410,9 +410,23 @@ public class LibrarySyncService {
         if (!busy.compareAndSet(false,true)) throw new IllegalArgumentException("同步正在执行，请完成后再退役来源");
         try {
             var result=catalog.retire(id,actor,note);
-            try { if (Boolean.TRUE.equals(result.get("changed"))) virus.pushToAllAgents(); }
-            catch (RuntimeException e) { log.warn("Retirement committed; signature delivery deferred to heartbeat/push retry: source={}",id); }
-            recheckAssets(); return result;
+            Runnable followUp = () -> {
+                try { if (Boolean.TRUE.equals(result.get("changed"))) virus.pushToAllAgents(); }
+                catch (RuntimeException e) { log.warn("Retirement committed; signature delivery deferred to heartbeat/push retry: source={}",id); }
+                recheckAssets();
+            };
+            if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+                org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                        new org.springframework.transaction.support.TransactionSynchronization() {
+                            @Override
+                            public void afterCommit() {
+                                followUp.run();
+                            }
+                        });
+            } else {
+                followUp.run();
+            }
+            return result;
         } finally { busy.set(false); }
     }
     private static String encode(String text) { return URLEncoder.encode(text, StandardCharsets.UTF_8); }

@@ -1,33 +1,31 @@
 # 当前交接状态
 
-更新日期：2026-12-03。产品文档基线：v0.0.4。
+更新日期：2026-12-04。产品文档基线：v0.0.4。
 
 ## 角色与源码基线
 
-- 2026-12-03 本轮由用户指派为实现 Agent，优先处理 REV-021；此前两轮审查记录由审查 Agent 完成。
-- 主线已同步并核对的基线：`8049773f99766f181fd51164bd91dd4dbacd3d5d`（main 文档同步提交）；审查源码基线：`44ccc3813ff4b539c8504ccbc86c1d90c08d327c`（PR #59 合并提交）。
-- 对应 [main CI 47001348047](https://github.com/wybroot/alinksec/actions/runs/47001348047) 仅覆盖合并基线 `44ccc381`，未覆盖 `fix/rev-021-nonpositive-pid-boundary` 的新修改。
-- 当前交接实现分支：`fix/rev-021-nonpositive-pid-boundary`（实现提交 `18783b73559f7fcd4b579201c73e6dd54968200d`，尚未开 PR、未合并 `main`）；跨电脑按该分支恢复即可核对本轮改动，`main` 仍为共享恢复主入口。
+- 当前由用户指派为实现 Agent，按组串行修复 `REV-015～023`。
+- `main` 最新合并基线：`3e9cbfd8f157295446946451b5514de58974be55`（PR #60 合入 `REV-021`，合并前精确分支 CI [47122607097](https://github.com/wybroot/alinksec/actions/runs/47122607097) 27/27 通过）。
+- 暂缓合并分支：`fix/rev-015-ransom-rule-independence`（`96cb2c2`，`REV-015` 已改并过本机全套单测；[CI 47136868229](https://github.com/wybroot/alinksec/actions/runs/47136868229) 25/27 通过，仅 `linux-native` 受外部 `snapshot.ubuntu.com` 500/502/503 阻塞）。
+- 当前交接实现分支：`fix/rev-016-019-audit-atomicity`（基于 `main` `3e9cbfd8`，实现提交 `c30581a0adf9e83d578d427a1b28268310af2079`，涵盖 `REV-016` + `REV-019`，本交接提交后推送并跑远端 CI）。
 
 ## 当前结论
 
-- 当前 REV-015～023：8 项 OPEN（5 P1、3 P2）、1 项 VERIFY（REV-021），详见 [未解决事项](OPEN-ISSUES.md)。
-- 累计 23 项 REV：14 项按原条件 CLOSED、1 项 VERIFY、8 项 OPEN；优先级累计 13 项 P1、10 项 P2。
-- REV-021（`fix/rev-021-nonpositive-pid-boundary`）：已完成服务端/Agent 非正数 PID 与模糊数字输入校验、移除 `KillProcess` 查询失败后 `syscallKill` 回退并增加自身进程保护；Windows Go 单测、Linux 交叉 `go vet`/`go test -c` 及 Java 定向测试通过，未在真实 Linux 运行测试或关闭该缺陷。
-- 55 项 BKL 保持各自状态，共 78 个跟踪编号；BKL-001／005／010／016／017／025／028／029／035 保持 IN_PROGRESS。
-- 第 25／26／27 项现场验收仍按用户要求延期，第 28 项对全新部署为 N/A；未新增发布或部署结论。
+- `REV-015～023`：6 项 OPEN（4 P1、2 P2；含 `REV-015` 在独立分支待合并）、3 项 VERIFY（`REV-021` 已合入 `main`；`REV-016`/`REV-019` 在 `fix/rev-016-019-audit-atomicity`），详见 [未解决事项](OPEN-ISSUES.md)。
+- 累计 23 项 REV：14 项按原条件 CLOSED、3 项 VERIFY、6 项 OPEN；优先级累计 13 项 P1、10 项 P2。
+- `REV-016`：`AuditService.runCritical`/`runCriticalChecked` 将关键写业务与强制审计并入单事务；`CommandService.dispatch` 在活跃事务下转入 `dispatchAfterCommit`；`UpgradeService` 回滚清文件、`LibrarySyncService.retireSource` 提交后推；收敛 Protect/Hosts/Upgrade/Virus/Fix/Notify/Library/Log/Users/Auth 审计与 `UserService` 保存点语义。
+- `REV-019`：移除 `AuditFilter` `finally` 中 `return`，改为捕获并原样抛出 `downstreamError`，保留单条/零重复审计、`AuditPersistenceException` suppressed 与 `DispatcherType.ERROR` 跳过。
+- 55 项 BKL 保持各自状态（`BKL-035` 保持 `IN_PROGRESS`），共 78 个跟踪编号；第 25／26／27 项现场验收仍延期，第 28 项对全新部署为 N/A。
 
-## 已审范围与本轮验证边界
+## 本机验证范围
 
-- 本轮仅修改 REV-021 相关的 `ProtectController`、`ProtectRuleService`、`comm.go`、`respond.go`、`syscall_linux.go`、`syscall_windows.go` 及对应单测。
-- 本机串行验证：`internal/guard`（5/5）、`internal/comm`（4/4 及子测试）、`GOOS=linux` `go vet`/`go test -c`、`ProtectRuleServiceTest`+`ProtectionPolicyValidatorTest`（6/6）、`ProtectControllerTest`+`AuditFilterTest`+`JwtAuthInterceptorTest`（20/20）、`AuditReliabilityIntegrationTest`（2/2）均通过。
-- 未运行全量 Go/Maven 测试、真实 Linux 原生测试、容器栈及端到端联调；REV-022（正数 PID 实例复用）等 8 项仍 OPEN。
+- `alinksec-service`（31/31）、`alinksec-gateway`（`AuditFilterTest` 7/7 共 15/15）、`alinksec-bootstrap`（`AuditReliabilityIntegrationTest`+`ReviewDefectsIntegrationTest`+`LogSearchIntegrationTest`+`UpgradeWatchdogIntegrationTest` 37/37 及 `LibraryGovernanceIntegrationTest`+`BaselinePackageIntegrationTest` 89/89）全部串行通过，`git diff --check` 无错误。
+- 本机无 PostgreSQL 与 Linux 容器原生环境，PostgreSQL 事务与全量 27 项检查由远端 CI 验证。
 
 ## 下一步
 
-1. 换电脑／切换审查 Agent 后先检查工作区与 `main`，并拉取 `fix/rev-021-nonpositive-pid-boundary` 复核 `18783b7` 与远端 CI（含 Linux 原生 Go 测试），逐项核对 [REV-021 验收条件](issues/REV-021.md) 后再决定关闭及合入 `main`。
-2. 实现侧后续按优先级继续处理 REV-015／016 及 REV-020／022／023；每项完成后按 [交接模板](HANDOFF.md) 回填实际验证。
-3. 本机后续增量合入 `main` 后再把 `main` 交接入口同步为最新基线。
+1. 推送 `fix/rev-016-019-audit-atomicity` 跑完整 CI（含 PostgreSQL），27/27 后经 PR 合入 `main`。
+2. `snapshot.ubuntu.com` 恢复后重跑 `47136868229` 并合入 `REV-015`；随后开新组推进 `REV-020`+`REV-023`、`REV-022`、`REV-017`+`REV-018`。
 
 ## 同步检查
 
@@ -35,7 +33,5 @@
 git status --short --branch
 git branch --show-current
 git rev-parse HEAD
-git ls-remote origin refs/heads/fix/rev-021-nonpositive-pid-boundary
+git ls-remote origin refs/heads/fix/rev-016-019-audit-atomicity
 ```
-
-仅在分支本地 HEAD 与远端 SHA 一致时确认推送完成；未合并 `main` 前不能按 `main` 状态关闭 REV-021。本机 GitHub 连接曾用 `git -c http.proxy=http://127.0.0.1:7897 fetch origin`，其他电脑按实际代理配置。

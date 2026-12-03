@@ -1,13 +1,16 @@
 package com.alinksec.gateway.rest;
 
 import com.alinksec.common.web.ApiResult;
+import com.alinksec.gateway.AuditContext;
 import com.alinksec.proto.CmdAgentControl;
 import com.alinksec.proto.CmdCollectNow;
 import com.alinksec.proto.Command;
+import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.command.CommandService;
 import com.alinksec.service.enroll.EnrollTokenService;
 import com.alinksec.service.protect.ProtectRuleService;
 import com.alinksec.service.query.HostQueryService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -33,6 +36,7 @@ public class HostsController {
     private final CommandService commandService;
     private final ProtectRuleService protectRuleService;
     private final EnrollTokenService enrollTokenService;
+    private volatile AuditService auditService;
 
     public HostsController(HostQueryService query, CommandService commandService,
                            ProtectRuleService protectRuleService, EnrollTokenService enrollTokenService) {
@@ -40,6 +44,11 @@ public class HostsController {
         this.commandService = commandService;
         this.protectRuleService = protectRuleService;
         this.enrollTokenService = enrollTokenService;
+    }
+
+    @Autowired(required = false)
+    public void setAuditService(AuditService auditService) {
+        this.auditService = auditService;
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -119,25 +128,31 @@ public class HostsController {
     @PostMapping("/{agentId}/uninstall-token")
     public ApiResult<Map<String, Object>> armUninstall(@PathVariable String agentId,
                                                        jakarta.servlet.http.HttpServletRequest request) {
-        com.alinksec.gateway.AuditContext.setAction(request, "uninstall_token_arm", "agent", agentId, true);
-        com.alinksec.gateway.AuditContext.setDetailSummary(request, "validForSec=900");
-        Long uid = request.getAttribute("uid") instanceof Number n ? n.longValue() : null;
+        AuditContext.setAction(request, "uninstall_token_arm", "agent", agentId, true);
+        AuditContext.setDetailSummary(request, "validForSec=900");
+        Long uid = AuditContext.actorUid(request);
         if (query.detail(agentId) == null) {
             return ApiResult.error(20007, "Agent 不存在");
         }
-        byte[] buf = new byte[8];
-        RNG.nextBytes(buf);
-        String token = HexFormat.of().formatHex(buf);
-        CmdAgentControl cmd = CmdAgentControl.newBuilder()
-                .setAction(CmdAgentControl.Action.ARM_UNINSTALL)
-                .setUninstallToken(token)
-                .build();
-        String cmdId = commandService.dispatch(agentId, Command.newBuilder().setAgentControl(cmd), uid);
-        com.alinksec.gateway.AuditContext.setCommandId(request, cmdId);
+        record ArmedToken(String token, String cmdId) {}
+        ArmedToken armed = AuditContext.runCritical(auditService, request,
+                "uninstall_token_arm", "agent", agentId, "validForSec=900",
+                () -> {
+                    byte[] buf = new byte[8];
+                    RNG.nextBytes(buf);
+                    String token = HexFormat.of().formatHex(buf);
+                    CmdAgentControl cmd = CmdAgentControl.newBuilder()
+                            .setAction(CmdAgentControl.Action.ARM_UNINSTALL)
+                            .setUninstallToken(token)
+                            .build();
+                    String cmdId = commandService.dispatch(agentId, Command.newBuilder().setAgentControl(cmd), uid);
+                    return new ArmedToken(token, cmdId);
+                },
+                null, ArmedToken::cmdId, null);
         return ApiResult.ok(Map.of(
-                "token", token,
+                "token", armed.token(),
                 "validForSec", 900,
-                "usage", "alinksec-agent uninstall --token=" + token));
+                "usage", "alinksec-agent uninstall --token=" + armed.token()));
     }
 
     /**
@@ -148,10 +163,12 @@ public class HostsController {
     public ApiResult<Map<String, Object>> createEnrollToken(@RequestParam(defaultValue = "10") int maxUses,
                                                             @RequestParam(defaultValue = "7") int validDays,
                                                             jakarta.servlet.http.HttpServletRequest request) {
-        com.alinksec.gateway.AuditContext.setAction(request, "enroll_token_create", "enroll_token", null, true);
-        com.alinksec.gateway.AuditContext.setDetailSummary(request, "maxUses=" + maxUses + ",validDays=" + validDays);
-        Long uid = request.getAttribute("uid") instanceof Number n ? n.longValue() : null;
-        String token = enrollTokenService.create(uid, maxUses, validDays);
+        Long uid = AuditContext.actorUid(request);
+        String summary = "maxUses=" + maxUses + ",validDays=" + validDays;
+        String token = AuditContext.runCritical(auditService, request,
+                "enroll_token_create", "enroll_token", null, summary,
+                () -> enrollTokenService.create(uid, maxUses, validDays),
+                null, null, null);
         return ApiResult.ok(Map.of(
                 "token", token,
                 "maxUses", maxUses,
@@ -178,10 +195,11 @@ public class HostsController {
     @PostMapping("/{agentId}/isolate")
     public ApiResult<Map<String, Object>> isolate(@PathVariable String agentId,
                                                   jakarta.servlet.http.HttpServletRequest request) {
-        com.alinksec.gateway.AuditContext.setAction(request, "host_isolate", "agent", agentId, true);
-        Long uid = request.getAttribute("uid") instanceof Number n ? n.longValue() : null;
-        String cmdId = protectRuleService.dispatchAction(agentId, "isolate", "", "控制台手动隔离", uid);
-        com.alinksec.gateway.AuditContext.setCommandId(request, cmdId);
+        Long uid = AuditContext.actorUid(request);
+        String cmdId = AuditContext.runCritical(auditService, request,
+                "host_isolate", "agent", agentId, null,
+                () -> protectRuleService.dispatchAction(agentId, "isolate", "", "控制台手动隔离", uid),
+                null, id -> id, null);
         return ApiResult.ok(Map.of("dispatched", true, "cmdId", cmdId, "isolationStatus", "isolating"));
     }
 
@@ -189,10 +207,11 @@ public class HostsController {
     @PostMapping("/{agentId}/unisolate")
     public ApiResult<Map<String, Object>> unisolate(@PathVariable String agentId,
                                                     jakarta.servlet.http.HttpServletRequest request) {
-        com.alinksec.gateway.AuditContext.setAction(request, "host_unisolate", "agent", agentId, true);
-        Long uid = request.getAttribute("uid") instanceof Number n ? n.longValue() : null;
-        String cmdId = protectRuleService.dispatchAction(agentId, "restore", "", "控制台手动解除隔离", uid);
-        com.alinksec.gateway.AuditContext.setCommandId(request, cmdId);
+        Long uid = AuditContext.actorUid(request);
+        String cmdId = AuditContext.runCritical(auditService, request,
+                "host_unisolate", "agent", agentId, null,
+                () -> protectRuleService.dispatchAction(agentId, "restore", "", "控制台手动解除隔离", uid),
+                null, id -> id, null);
         return ApiResult.ok(Map.of("dispatched", true, "cmdId", cmdId, "isolationStatus", "restoring"));
     }
 }

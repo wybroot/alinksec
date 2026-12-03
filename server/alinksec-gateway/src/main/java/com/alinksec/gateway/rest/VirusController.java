@@ -1,12 +1,15 @@
 package com.alinksec.gateway.rest;
 
 import com.alinksec.common.web.ApiResult;
+import com.alinksec.gateway.AuditContext;
+import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.query.VirusQueryService;
 import com.alinksec.service.virus.VirusActionService;
 import com.alinksec.service.virus.VirusDbService;
 import com.alinksec.service.virus.VirusTaskService;
 import com.alinksec.service.download.AgentDownloadTokenService;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -57,6 +60,7 @@ public class VirusController {
     private final VirusActionService actionService;
     private final VirusDbService dbService;
     private final AgentDownloadTokenService downloadTokens;
+    private volatile AuditService auditService;
 
     public VirusController(VirusQueryService query, VirusTaskService taskService,
                            VirusActionService actionService, VirusDbService dbService,
@@ -66,6 +70,11 @@ public class VirusController {
         this.actionService = actionService;
         this.dbService = dbService;
         this.downloadTokens = downloadTokens;
+    }
+
+    @Autowired(required = false)
+    public void setAuditService(AuditService auditService) {
+        this.auditService = auditService;
     }
 
     /** 创建病毒扫描任务：mode 1快速 2全盘 3自定义（paths） */
@@ -86,7 +95,25 @@ public class VirusController {
         if(!values.isArray() || values.isEmpty() || values.size()>32) throw new IllegalArgumentException("findingIds 需要1至32个整数");
         var ids=new java.util.ArrayList<Long>();
         for(var value:values) { if(!value.isIntegralNumber() || !value.canConvertToLong()) throw new IllegalArgumentException("检出编号必须为整数"); ids.add(value.longValue()); }
-        return ApiResult.ok(actionService.act(ids,text(body,"action",false),actor(request)));
+        String action = text(body,"action",false);
+        Long uid = actor(request);
+        String summary = "action=" + action + ",count=" + ids.size();
+        Map<String, Object> result = AuditContext.runCritical(auditService, request,
+                "virus_action", "virus", action, summary,
+                () -> actionService.act(ids, action, uid),
+                null, VirusController::firstCommandId, null);
+        return ApiResult.ok(result);
+    }
+
+    private static String firstCommandId(Map<String, Object> result) {
+        if (result == null) {
+            return null;
+        }
+        Object cmds = result.get("commands");
+        if (cmds instanceof List<?> list && !list.isEmpty() && list.getFirst() != null) {
+            return String.valueOf(list.getFirst());
+        }
+        return null;
     }
 
     /** 导入特征库包（zip：manifest.json + hashes.txt），成功后自动推送全部 Agent */

@@ -3,6 +3,7 @@ package com.alinksec.gateway.rest;
 import com.alinksec.common.web.ApiResult;
 import com.alinksec.gateway.AuditContext;
 import com.alinksec.service.audit.AuditEntry;
+import com.alinksec.service.audit.AuditPersistenceException;
 import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.baseline.ScapPackage;
 import com.alinksec.service.baseline.ScapPackageService;
@@ -71,13 +72,18 @@ public class ScapController {
         AuditContext.setAction(request, action, targetType, targetId, true);
         AuditContext.setDetailSummary(request, detailSummary);
         if (auditService != null) {
-            auditService.recordCritical(new AuditEntry(
-                    actor(request), AuditContext.actorUsername(request),
-                    request != null ? request.getMethod() : "GET",
-                    request != null ? request.getRequestURI() : "/api/baseline/scap",
-                    AuditContext.clientIp(request), 200, 0,
-                    action, targetType, targetId, null, true, 0, true, detailSummary));
-            AuditContext.markRecorded(request);
+            try {
+                auditService.recordCritical(new AuditEntry(
+                        actor(request), AuditContext.actorUsername(request),
+                        request != null ? request.getMethod() : "GET",
+                        request != null ? request.getRequestURI() : "/api/baseline/scap",
+                        AuditContext.clientIp(request), 200, 0,
+                        action, targetType, targetId, null, true, 0, true, detailSummary));
+                AuditContext.markRecorded(request);
+            } catch (AuditPersistenceException failure) {
+                AuditContext.markAuditFailed(request);
+                throw failure;
+            }
         }
     }
     private static Long actor(HttpServletRequest request) {return request.getAttribute("uid") instanceof Number n?n.longValue():null;}

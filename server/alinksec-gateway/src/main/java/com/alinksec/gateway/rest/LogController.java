@@ -1,8 +1,11 @@
 package com.alinksec.gateway.rest;
 
 import com.alinksec.common.web.ApiResult;
+import com.alinksec.gateway.AuditContext;
+import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.log.LogSearchService;
 import jakarta.servlet.http.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 
@@ -10,7 +13,12 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/logs")
 public class LogController {
     private final LogSearchService logs;
+    private volatile AuditService auditService;
     public LogController(LogSearchService logs){this.logs=logs;}
+    @Autowired(required = false)
+    public void setAuditService(AuditService auditService) {
+        this.auditService = auditService;
+    }
     @ModelAttribute public void privateResponse(HttpServletResponse response) {
         response.setHeader("Cache-Control","no-store");response.setHeader("X-Content-Type-Options","nosniff");
     }
@@ -22,7 +30,14 @@ public class LogController {
             @RequestParam(required=false) String keyword,@RequestParam(required=false) String cursor,HttpServletRequest request) {
         return ApiResult.ok(logs.search(new LogSearchService.Query(from,to,agent,source,keyword,cursor),actor(request)));
     }
-    @GetMapping("/{id}") public ApiResult<?> detail(@PathVariable String id,HttpServletRequest request) {return ApiResult.ok(logs.detail(id,actor(request)));}
+    @GetMapping("/{id}") public ApiResult<?> detail(@PathVariable String id,HttpServletRequest request) {
+        Long actorId = actor(request);
+        var row = AuditContext.runCritical(auditService, request,
+                "log_detail", "log", id, null,
+                () -> logs.detail(id, actorId),
+                null, null, null);
+        return ApiResult.ok(row);
+    }
     @PostMapping("/export") public ResponseEntity<byte[]> export(@RequestBody LogSearchService.Export body,HttpServletRequest request) {
         var file=logs.export(body,actor(request));
         com.alinksec.gateway.AuditContext.setAction(request, "log_export", "log", body == null ? null : body.format(), true);
