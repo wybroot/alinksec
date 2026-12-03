@@ -112,14 +112,84 @@ public class ProtectRuleService {
             case "restore" -> CmdProtectAction.Action.RESTORE_ISOLATION;
             default -> throw new IllegalArgumentException("不支持的动作: " + action);
         };
+        String normalizedTarget = act == CmdProtectAction.Action.KILL_PROCESS
+                ? validateKillTarget(target)
+                : (target == null ? "" : target);
         String cmdId = commandService.dispatch(agentId, Command.newBuilder()
                 .setProtectAction(CmdProtectAction.newBuilder()
                         .setAction(act)
-                        .setIsolationContract(act==CmdProtectAction.Action.ISOLATE_HOST?1:0)
-                        .setTarget(target == null ? "" : target)
+                        .setIsolationContract(act == CmdProtectAction.Action.ISOLATE_HOST ? 1 : 0)
+                        .setTarget(normalizedTarget)
                         .setReason(reason == null ? "" : reason)),
                 issuedBy);
-        log.info("安全处置已下发: agent={} action={} target={}", agentId, action, target);
+        log.info("安全处置已下发: agent={} action={} target={}", agentId, action, normalizedTarget);
         return cmdId;
+    }
+
+    /**
+     * 校验手动查杀目标：仅允许规范正 32 位十进制 PID 或明确绝对路径，拒绝 0、负数、溢出及数字样式模糊输入。
+     */
+    public static String validateKillTarget(String target) {
+        if (target == null) {
+            throw new IllegalArgumentException("kill 目标不能为空");
+        }
+        for (int i = 0; i < target.length(); i++) {
+            char ch = target.charAt(i);
+            if (ch < 0x20 || ch == 0x7f) {
+                throw new IllegalArgumentException("kill 目标包含非法控制字符");
+            }
+        }
+        String trimmed = target.trim();
+        if (trimmed.isEmpty()) {
+            throw new IllegalArgumentException("kill 目标不能为空");
+        }
+        if (isAbsoluteExecutablePath(trimmed)) {
+            return trimmed;
+        }
+        if (!trimmed.matches("[1-9][0-9]*")) {
+            throw new IllegalArgumentException("kill 目标必须为正整数 PID 或绝对可执行路径: " + trimmed);
+        }
+        try {
+            long parsed = Long.parseLong(trimmed);
+            if (parsed <= 0 || parsed > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException("kill 目标 PID 超出有效正整数范围: " + trimmed);
+            }
+            return Long.toString(parsed);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("kill 目标 PID 超出有效正整数范围: " + trimmed, e);
+        }
+    }
+
+    private static boolean isAbsoluteExecutablePath(String path) {
+        if (path.startsWith("/")) {
+            for (int i = 1; i < path.length(); i++) {
+                if (path.charAt(i) != '/') {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (path.startsWith("\\\\")) {
+            for (int i = 2; i < path.length(); i++) {
+                if (path.charAt(i) != '\\') {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (path.length() >= 3) {
+            char drive = path.charAt(0);
+            boolean asciiLetter = (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z');
+            char sep = path.charAt(2);
+            if (asciiLetter && path.charAt(1) == ':' && (sep == '\\' || sep == '/')) {
+                for (int i = 3; i < path.length(); i++) {
+                    char ch = path.charAt(i);
+                    if (ch != '\\' && ch != '/') {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 }

@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,6 +48,7 @@ import (
 var (
 	exitProcess       = os.Exit
 	restartExitDelay  = 2 * time.Second
+	currentAgentPID   = func() int32 { return int32(os.Getpid()) }
 	killProcessByPID  = guard.KillProcess
 	killProcessByPath = guard.KillByPath
 	runVulnFix        = fixer.Run
@@ -1010,13 +1010,20 @@ func (c *Client) executeProtectAction(pa *pb.CmdProtectAction, received *pb.RptA
 		target := pa.GetTarget()
 		var done bool
 		var msg string
-		if pid, err := strconv.ParseInt(target, 10, 32); err == nil {
-			done = killProcessByPID(int32(pid))
-			msg = fmt.Sprintf("kill pid %s: %v", target, done)
+		pid, exePath, err := guard.ParseKillTarget(target)
+		if err != nil {
+			msg = err.Error()
+		} else if pid > 0 {
+			if pid == currentAgentPID() {
+				msg = fmt.Sprintf("refusing to terminate current agent process pid %d", pid)
+			} else {
+				done = killProcessByPID(pid)
+				msg = fmt.Sprintf("kill pid %d: %v", pid, done)
+			}
 		} else {
-			n := killProcessByPath(target)
+			n := killProcessByPath(exePath)
 			done = n > 0
-			msg = fmt.Sprintf("kill by path %s: %d killed", target, n)
+			msg = fmt.Sprintf("kill by path %s: %d killed", exePath, n)
 		}
 		stage, code := pb.RptAck_DONE, int32(0)
 		if !done {
