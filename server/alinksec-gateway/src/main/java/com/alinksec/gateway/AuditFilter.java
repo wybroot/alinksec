@@ -3,6 +3,7 @@ package com.alinksec.gateway;
 import com.alinksec.service.audit.AuditEntry;
 import com.alinksec.service.audit.AuditPersistenceException;
 import com.alinksec.service.audit.AuditService;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -44,6 +45,11 @@ public class AuditFilter extends OncePerRequestFilter {
     }
 
     @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        return DispatcherType.ERROR.equals(request.getDispatcherType());
+    }
+
+    @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
         String method = request.getMethod() == null ? "" : request.getMethod().toUpperCase();
@@ -53,46 +59,63 @@ public class AuditFilter extends OncePerRequestFilter {
             return;
         }
         long start = System.currentTimeMillis();
+        Throwable downstreamError = null;
         try {
             chain.doFilter(request, response);
+        } catch (Throwable error) {
+            downstreamError = error;
+            throw error;
         } finally {
             AuditContext ctx = AuditContext.find(request);
-            int status = response.getStatus();
-            if (ctx != null && ctx.isRecordedByService() && status < 400) {
-                return;
-            }
-            Long uid = request.getAttribute("uid") instanceof Number n ? n.longValue() : null;
-            String username = request.getAttribute("username") instanceof String s ? s : null;
-            Inferred inferred = infer(method, uri);
-            String action = ctx != null && ctx.getAction() != null ? ctx.getAction() : inferred.action();
-            String targetType = ctx != null && ctx.getTargetType() != null ? ctx.getTargetType() : inferred.targetType();
-            String targetId = ctx != null && ctx.getTargetId() != null ? ctx.getTargetId() : inferred.targetId();
-            String commandId = ctx != null ? ctx.getCommandId() : null;
-            String detailSummary = ctx != null ? ctx.getDetailSummary() : null;
-            boolean critical = (ctx != null && ctx.getCritical() != null)
-                    ? ctx.getCritical()
-                    : (inferred.critical() || AuditService.isCriticalAction(action));
-            Boolean businessOk = ctx != null && ctx.getBusinessOk() != null
-                    ? ctx.getBusinessOk()
-                    : (status >= 200 && status < 400);
-            Integer errorCode = ctx != null && ctx.getErrorCode() != null
-                    ? ctx.getErrorCode()
-                    : (status >= 400 ? status : 0);
+            int rawStatus = response.getStatus();
+            boolean recorded = ctx != null && ctx.isRecordedByService();
+            boolean auditFailed = ctx != null && ctx.isAuditFailedByService();
+            boolean skipAudit = auditFailed || (recorded && (downstreamError != null || rawStatus < 400));
+            if (!skipAudit) {
+                int effectiveStatus = downstreamError != null && rawStatus < 400
+                        ? HttpServletResponse.SC_INTERNAL_SERVER_ERROR
+                        : rawStatus;
+                Long uid = request.getAttribute("uid") instanceof Number n ? n.longValue() : null;
+                String username = request.getAttribute("username") instanceof String s ? s : null;
+                Inferred inferred = infer(method, uri);
+                String action = ctx != null && ctx.getAction() != null ? ctx.getAction() : inferred.action();
+                String targetType = ctx != null && ctx.getTargetType() != null ? ctx.getTargetType() : inferred.targetType();
+                String targetId = ctx != null && ctx.getTargetId() != null ? ctx.getTargetId() : inferred.targetId();
+                String commandId = ctx != null ? ctx.getCommandId() : null;
+                String detailSummary = ctx != null ? ctx.getDetailSummary() : null;
+                boolean critical = (ctx != null && ctx.getCritical() != null)
+                        ? ctx.getCritical()
+                        : (inferred.critical() || AuditService.isCriticalAction(action));
+                Boolean businessOk = downstreamError != null
+                        ? Boolean.FALSE
+                        : (ctx != null && ctx.getBusinessOk() != null
+                        ? ctx.getBusinessOk()
+                        : (effectiveStatus >= 200 && effectiveStatus < 400));
+                Integer errorCode = downstreamError != null
+                        ? (ctx != null && ctx.getErrorCode() != null && ctx.getErrorCode() != 0
+                        ? ctx.getErrorCode()
+                        : effectiveStatus)
+                        : (ctx != null && ctx.getErrorCode() != null
+                        ? ctx.getErrorCode()
+                        : (effectiveStatus >= 400 ? effectiveStatus : 0));
 
-            AuditEntry entry = new AuditEntry(
-                    uid, username, method, uri, clientIp(request), status,
-                    (int) Math.max(0L, System.currentTimeMillis() - start),
-                    action, targetType, targetId, commandId, businessOk, errorCode, critical, detailSummary
-            );
-            try {
-                auditService.record(entry);
-            } catch (AuditPersistenceException failure) {
-                if (!response.isCommitted()) {
-                    response.resetBuffer();
-                    response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
-                    response.setContentType("application/json;charset=UTF-8");
-                    response.getWriter().write("{\"code\":50000,\"msg\":\"关键操作审计写入失败，操作已拒绝\",\"data\":null}");
-                    response.flushBuffer();
+                AuditEntry entry = new AuditEntry(
+                        uid, username, method, uri, clientIp(request), effectiveStatus,
+                        (int) Math.max(0L, System.currentTimeMillis() - start),
+                        action, targetType, targetId, commandId, businessOk, errorCode, critical, detailSummary
+                );
+                try {
+                    auditService.record(entry);
+                } catch (AuditPersistenceException failure) {
+                    if (downstreamError != null) {
+                        downstreamError.addSuppressed(failure);
+                    } else if (!response.isCommitted()) {
+                        response.resetBuffer();
+                        response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+                        response.setContentType("application/json;charset=UTF-8");
+                        response.getWriter().write("{\"code\":50000,\"msg\":\"关键操作审计写入失败，操作已拒绝\",\"data\":null}");
+                        response.flushBuffer();
+                    }
                 }
             }
         }
@@ -204,7 +227,7 @@ public class AuditFilter extends OncePerRequestFilter {
         if ("POST".equals(method) && "/api/upgrade/packages".equals(uri)) {
             return new Inferred("upgrade_upload", "upgrade_package", null, true);
         }
-        if ("POST".equals(method) && "/api/virus/actions".equals(uri)) {
+        if ("POST".equals(method) && ("/api/virus/findings/actions".equals(uri) || "/api/virus/actions".equals(uri))) {
             return new Inferred("virus_action", "virus", null, true);
         }
         if ("POST".equals(method) && uri.startsWith("/api/fix/tasks") && !uri.contains("/approve") && !uri.contains("/cancel")) {
@@ -222,6 +245,9 @@ public class AuditFilter extends OncePerRequestFilter {
         }
         if ("DELETE".equals(method) && (m = NOTIFY_CHANNEL_ID.matcher(uri)).matches()) {
             return new Inferred("notify_channel_delete", "notify_channel", m.group(1), true);
+        }
+        if ("POST".equals(method) && "/api/libraries/selection/decision".equals(uri)) {
+            return new Inferred("source_policy_update", "library_selection", null, true);
         }
         if ((m = SOURCE_POLICY.matcher(uri)).matches()) {
             return new Inferred("source_policy_update", "library_source", m.group(1), true);

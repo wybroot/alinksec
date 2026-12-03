@@ -3,6 +3,7 @@ package com.alinksec.gateway.rest;
 import com.alinksec.common.web.ApiResult;
 import com.alinksec.gateway.AuditContext;
 import com.alinksec.service.audit.AuditEntry;
+import com.alinksec.service.audit.AuditPersistenceException;
 import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.library.LibraryCatalog;
 import com.alinksec.service.library.LibraryProperties;
@@ -42,8 +43,13 @@ public class LibraryController {
     public ApiResult<?> sourcePolicy(@PathVariable String id) {return ApiResult.ok(catalog.sourcePolicy(id));}
     @PutMapping("/sources/{id}/policy")
     public ApiResult<?> sourcePolicy(@PathVariable String id,@RequestBody SourcePolicyRequest body,HttpServletRequest request) throws Exception {
-        var result=catalog.setSourcePolicy(id,body.tier(),body.priority(),body.quarantined(),body.revision(),actor(request),body.note());
-        sync.selectionChanged();return ApiResult.ok(result);
+        Long actorId = actor(request);
+        var result = AuditContext.runCriticalChecked(auditService, request,
+                "source_policy_update", "library_source", id, null,
+                () -> catalog.setSourcePolicy(id,body.tier(),body.priority(),body.quarantined(),body.revision(),actorId,body.note()),
+                null, null, null);
+        sync.selectionChanged();
+        return ApiResult.ok(result);
     }
     @GetMapping("/selections")
     public ApiResult<?> selections(@RequestParam(defaultValue="cve")String kind,@RequestParam(required=false)String keyword,
@@ -63,22 +69,37 @@ public class LibraryController {
     public record SelectionRequest(String kind,String key,String action,String source,String contextDigest,Long revision,String note) {}
     @PostMapping("/selection/decision")
     public ApiResult<?> selectionDecision(@RequestBody SelectionRequest body,HttpServletRequest request) throws Exception {
-        var result=catalog.decideSelection(body.kind(),body.key(),body.action(),body.source(),body.contextDigest(),body.revision(),actor(request),body.note());
-        sync.selectionChanged();return ApiResult.ok(result);
+        Long actorId = actor(request);
+        var result = AuditContext.runCriticalChecked(auditService, request,
+                "source_policy_update", "library_selection", body.kind() + ":" + body.key(),
+                "action=" + body.action(),
+                () -> catalog.decideSelection(body.kind(),body.key(),body.action(),body.source(),body.contextDigest(),body.revision(),actorId,body.note()),
+                null, null, null);
+        sync.selectionChanged();
+        return ApiResult.ok(result);
     }
     public record GovernanceRequest(Boolean withdraw, String documentDigest, String note) {}
     @PostMapping("/sources/{id}/cves/{cveId}/decision")
     public ApiResult<?> decision(@PathVariable String id, @PathVariable String cveId,
                                 @RequestBody GovernanceRequest body, HttpServletRequest request) {
         if (body.withdraw()==null) throw new IllegalArgumentException("须明确撤销或恢复声明");
-        var result=catalog.decideCve(id,cveId,body.withdraw(),body.documentDigest(),actor(request),body.note());
+        Long actorId = actor(request);
+        var result = AuditContext.runCritical(auditService, request,
+                "cve_decision", "cve", id + ":" + cveId, "withdraw=" + body.withdraw(),
+                () -> catalog.decideCve(id,cveId,body.withdraw(),body.documentDigest(),actorId,body.note()),
+                null, null, null);
         sync.recheckAssets();
         return ApiResult.ok(result);
     }
     public record RetirementRequest(String note) {}
     @PostMapping("/sources/{id}/retire")
     public ApiResult<?> retire(@PathVariable String id, @RequestBody RetirementRequest body, HttpServletRequest request) throws Exception {
-        return ApiResult.ok(sync.retireSource(id,actor(request),body.note()));
+        Long actorId = actor(request);
+        var result = AuditContext.runCriticalChecked(auditService, request,
+                "source_policy_update", "library_source", id, "action=retire",
+                () -> sync.retireSource(id,actorId,body.note()),
+                null, null, null);
+        return ApiResult.ok(result);
     }
     @GetMapping("/sources/{id}/governance")
     public ApiResult<?> governance(@PathVariable String id, @RequestParam(defaultValue="1") int page,
@@ -117,12 +138,17 @@ public class LibraryController {
         String targetId = id + ":" + documentId;
         AuditContext.setAction(request, "advisory_raw_read", "advisory", targetId, true);
         if (auditService != null) {
-            auditService.recordCritical(new AuditEntry(
-                    AuditContext.actorUid(request), AuditContext.actorUsername(request),
-                    "GET", request != null ? request.getRequestURI() : "/api/libraries/sources/" + id + "/advisories/" + documentId + "/raw",
-                    AuditContext.clientIp(request), 200, 0,
-                    "advisory_raw_read", "advisory", targetId, null, true, 0, true, null));
-            AuditContext.markRecorded(request);
+            try {
+                auditService.recordCritical(new AuditEntry(
+                        AuditContext.actorUid(request), AuditContext.actorUsername(request),
+                        "GET", request != null ? request.getRequestURI() : "/api/libraries/sources/" + id + "/advisories/" + documentId + "/raw",
+                        AuditContext.clientIp(request), 200, 0,
+                        "advisory_raw_read", "advisory", targetId, null, true, 0, true, null));
+                AuditContext.markRecorded(request);
+            } catch (AuditPersistenceException failure) {
+                AuditContext.markAuditFailed(request);
+                throw failure;
+            }
         }
         return org.springframework.http.ResponseEntity.ok()
                 .header("Content-Disposition","attachment; filename=advisory"+(gzip?".json.gz":".json"))

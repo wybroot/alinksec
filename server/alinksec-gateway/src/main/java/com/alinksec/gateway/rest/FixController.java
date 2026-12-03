@@ -1,11 +1,14 @@
 package com.alinksec.gateway.rest;
 
 import com.alinksec.common.web.ApiResult;
+import com.alinksec.gateway.AuditContext;
+import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.fix.FixTaskService;
 import com.alinksec.service.fix.PatchRepoService;
 import com.alinksec.service.query.FixQueryService;
 import com.alinksec.service.download.AgentDownloadTokenService;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -34,6 +37,7 @@ public class FixController {
     private final FixQueryService query;
     private final PatchRepoService patchRepo;
     private final AgentDownloadTokenService downloadTokens;
+    private volatile AuditService auditService;
 
     public FixController(FixTaskService taskService, FixQueryService query, PatchRepoService patchRepo,
                          AgentDownloadTokenService downloadTokens) {
@@ -43,6 +47,11 @@ public class FixController {
         this.downloadTokens = downloadTokens;
     }
 
+    @Autowired(required = false)
+    public void setAuditService(AuditService auditService) {
+        this.auditService = auditService;
+    }
+
     /**
      * 创建修复任务：items = [{agentId, itemId}]（基线核查失败项，fixable=true 的才允许）。
      * Agent 执行：备份 → 执行 → 复核 → 失败回滚。
@@ -50,11 +59,14 @@ public class FixController {
     @PostMapping("/tasks")
     public ApiResult<Map<String, Object>> createTask(@RequestBody Map<String, Object> body,
                                                      HttpServletRequest request) {
-        Long uid = request.getAttribute("uid") instanceof Number n ? n.longValue() : null;
+        Long uid = AuditContext.actorUid(request);
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> items = (List<Map<String, Object>>) body.getOrDefault("items", List.of());
         String name = (String) body.get("name");
-        long taskId = taskService.createTask(name, items, uid);
+        long taskId = AuditContext.runCritical(auditService, request,
+                "fix_task_create", "fix_task", null, "type=config,items=" + items.size(),
+                () -> taskService.createTask(name, items, uid),
+                String::valueOf, null, null);
         return ApiResult.ok(Map.of("taskId", taskId));
     }
 
@@ -72,18 +84,26 @@ public class FixController {
     @PostMapping("/tasks/package")
     public ApiResult<Map<String, Object>> createPackageTask(@RequestBody Map<String, Object> body,
                                                              HttpServletRequest request) {
-        Long uid = request.getAttribute("uid") instanceof Number n ? n.longValue() : null;
+        Long uid = AuditContext.actorUid(request);
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> items = (List<Map<String, Object>>) body.getOrDefault("items", List.of());
-        return ApiResult.ok(taskService.createPackageTask(
-                (String) body.get("name"), items, (String) body.get("approver"),
-                (String) body.get("windowStart"), (String) body.get("windowEnd"), uid));
+        Map<String, Object> result = AuditContext.runCritical(auditService, request,
+                "fix_task_create", "fix_task", null, "type=package,items=" + items.size(),
+                () -> taskService.createPackageTask(
+                        (String) body.get("name"), items, (String) body.get("approver"),
+                        (String) body.get("windowStart"), (String) body.get("windowEnd"), uid),
+                res -> String.valueOf(res.get("taskId")), null, null);
+        return ApiResult.ok(result);
     }
 
     @PostMapping("/tasks/{id}/approve")
     public ApiResult<Map<String, Object>> approve(@PathVariable long id, @RequestBody(required=false) Map<String, Object> body,HttpServletRequest request) {
-        Long uid=request.getAttribute("uid") instanceof Number n ? n.longValue() : null;
-        return ApiResult.ok(taskService.approve(id,uid));
+        Long uid = AuditContext.actorUid(request);
+        Map<String, Object> result = AuditContext.runCritical(auditService, request,
+                "fix_task_approve", "fix_task", String.valueOf(id), null,
+                () -> taskService.approve(id, uid),
+                null, null, res -> "state=" + res.get("state"));
+        return ApiResult.ok(result);
     }
 
     @GetMapping("/approvers")
@@ -91,8 +111,12 @@ public class FixController {
 
     @PostMapping("/tasks/{id}/cancel")
     public ApiResult<Map<String,Object>> cancel(@PathVariable long id,@RequestBody Map<String,Object> body,HttpServletRequest request) {
-        Long uid=request.getAttribute("uid") instanceof Number n ? n.longValue() : null;
-        return ApiResult.ok(taskService.cancel(id,uid,(String)body.get("reason")));
+        Long uid = AuditContext.actorUid(request);
+        Map<String, Object> result = AuditContext.runCritical(auditService, request,
+                "fix_task_cancel", "fix_task", String.valueOf(id), null,
+                () -> taskService.cancel(id, uid, (String) body.get("reason")),
+                null, null, res -> "state=" + res.get("state"));
+        return ApiResult.ok(result);
     }
 
     @GetMapping("/patches")

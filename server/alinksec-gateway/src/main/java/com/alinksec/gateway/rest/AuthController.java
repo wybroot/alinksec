@@ -2,6 +2,7 @@ package com.alinksec.gateway.rest;
 
 import com.alinksec.common.util.JwtUtil;
 import com.alinksec.common.web.ApiResult;
+import com.alinksec.gateway.AuditContext;
 import com.alinksec.service.user.UserService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -71,7 +72,11 @@ public class AuthController {
 
     @PostMapping("/password")
     public ApiResult<Void> password(@RequestBody Map<String,String> body,HttpServletRequest request){
-        userService.changePassword(((Number)request.getAttribute("uid")).longValue(),body.get("oldPassword"),body.get("password"));return ApiResult.ok();
+        long uid = ((Number)request.getAttribute("uid")).longValue();
+        userService.changePassword(uid,body.get("oldPassword"),body.get("password"));
+        AuditContext.setAction(request, "password_changed", "user", String.valueOf(uid), true);
+        AuditContext.markRecorded(request);
+        return ApiResult.ok();
     }
 
     private static String clientIp(HttpServletRequest request) {

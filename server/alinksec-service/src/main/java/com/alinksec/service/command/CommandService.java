@@ -71,7 +71,9 @@ public class CommandService {
      */
     @Transactional
     public String dispatch(String agentId, Command.Builder command, Long issuedBy) {
-        if(sender.deferredDelivery()) return dispatchAfterCommit(agentId,command,issuedBy);
+        if (sender.deferredDelivery() || TransactionSynchronizationManager.isSynchronizationActive()) {
+            return dispatchAfterCommit(agentId, command, issuedBy);
+        }
         Command cmd = persist(agentId, command, issuedBy);
         send(agentId, cmd);
         return cmd.getCmdId();

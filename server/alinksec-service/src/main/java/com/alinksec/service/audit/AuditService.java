@@ -4,8 +4,11 @@ import com.alinksec.common.web.PageBounds;
 import com.alinksec.service.config.DatabaseDialect;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -14,6 +17,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * 平台操作审计（docs/01 §6.1 & BKL-035）：
@@ -39,6 +44,7 @@ public class AuditService {
     );
 
     private final JdbcTemplate jdbc;
+    private volatile PlatformTransactionManager transactionManager;
     private final AtomicLong totalRecorded = new AtomicLong();
     private final AtomicLong criticalRecorded = new AtomicLong();
     private final AtomicLong writeFailures = new AtomicLong();
@@ -49,6 +55,16 @@ public class AuditService {
 
     public AuditService(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
+    }
+
+    @Autowired(required = false)
+    public void setTransactionManager(PlatformTransactionManager transactionManager) {
+        this.transactionManager = transactionManager;
+    }
+
+    @FunctionalInterface
+    public interface CriticalWork<T> {
+        T execute() throws Exception;
     }
 
     public static Set<String> criticalActions() {
@@ -89,6 +105,64 @@ public class AuditService {
             throw new AuditPersistenceException("关键操作审计内容不能为空");
         }
         record(entry.withCritical(true));
+    }
+
+    /** 在同一数据库事务中执行关键业务与其强制审计，审计落库失败则回滚业务与事务后动作。 */
+    public <T> T runCritical(Supplier<T> work, Function<T, AuditEntry> entryBuilder) {
+        PlatformTransactionManager manager = this.transactionManager;
+        if (manager == null) {
+            T result = work.get();
+            recordCritical(entryBuilder.apply(result));
+            return result;
+        }
+        return new TransactionTemplate(manager).execute(status -> {
+            T result = work.get();
+            recordCritical(entryBuilder.apply(result));
+            return result;
+        });
+    }
+
+    /** 在同一数据库事务中执行无返回值关键业务与其强制审计。 */
+    public void runCritical(Runnable work, Supplier<AuditEntry> entryBuilder) {
+        runCritical(() -> {
+            work.run();
+            return null;
+        }, ignored -> entryBuilder.get());
+    }
+
+    /** 在同一数据库事务中执行可抛受检异常的关键业务与其强制审计。 */
+    public <T> T runCriticalChecked(CriticalWork<T> work, Function<T, AuditEntry> entryBuilder) throws Exception {
+        PlatformTransactionManager manager = this.transactionManager;
+        if (manager == null) {
+            T result = work.execute();
+            recordCritical(entryBuilder.apply(result));
+            return result;
+        }
+        try {
+            return new TransactionTemplate(manager).execute(status -> {
+                T result;
+                try {
+                    result = work.execute();
+                } catch (RuntimeException e) {
+                    throw e;
+                } catch (Exception e) {
+                    throw new CheckedWorkException(e);
+                }
+                recordCritical(entryBuilder.apply(result));
+                return result;
+            });
+        } catch (CheckedWorkException wrapper) {
+            throw wrapper.checked;
+        }
+    }
+
+    private static final class CheckedWorkException extends RuntimeException {
+        private final Exception checked;
+
+        private CheckedWorkException(Exception checked) {
+            super(checked);
+            this.checked = checked;
+        }
     }
 
     public void recordSuccess(boolean critical) {

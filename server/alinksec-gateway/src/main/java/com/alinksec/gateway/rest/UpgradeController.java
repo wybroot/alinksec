@@ -1,9 +1,12 @@
 package com.alinksec.gateway.rest;
 
 import com.alinksec.common.web.ApiResult;
+import com.alinksec.gateway.AuditContext;
+import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.upgrade.UpgradeService;
 import com.alinksec.service.download.AgentDownloadTokenService;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -31,10 +34,16 @@ public class UpgradeController {
 
     private final UpgradeService upgradeService;
     private final AgentDownloadTokenService downloadTokens;
+    private volatile AuditService auditService;
 
     public UpgradeController(UpgradeService upgradeService, AgentDownloadTokenService downloadTokens) {
         this.upgradeService = upgradeService;
         this.downloadTokens = downloadTokens;
+    }
+
+    @Autowired(required = false)
+    public void setAuditService(AuditService auditService) {
+        this.auditService = auditService;
     }
 
     /** 上传升级包（multipart：file + version + platform + notes） */
@@ -44,24 +53,27 @@ public class UpgradeController {
                                                  @RequestParam String platform,
                                                  @RequestParam(required = false) String notes,
                                                  HttpServletRequest request) throws Exception {
-        com.alinksec.gateway.AuditContext.setAction(request, "upgrade_upload", "upgrade_package", version, true);
-        com.alinksec.gateway.AuditContext.setDetailSummary(request, "platform=" + platform);
-        Long uid = request.getAttribute("uid") instanceof Number n ? n.longValue() : null;
-        return ApiResult.ok(upgradeService.upload(file.getInputStream(), version, platform, notes, uid));
+        Long uid = AuditContext.actorUid(request);
+        Map<String, Object> result = AuditContext.runCriticalChecked(auditService, request,
+                "upgrade_upload", "upgrade_package", version, "platform=" + platform,
+                () -> upgradeService.upload(file.getInputStream(), version, platform, notes, uid),
+                null, null, null);
+        return ApiResult.ok(result);
     }
 
     /** 灰度下发：body = {packageId, agentIds:[]} */
     @PostMapping("/dispatch")
     public ApiResult<Map<String, Object>> dispatch(@RequestBody Map<String, Object> body,
                                                    HttpServletRequest request) {
-        Long uid = request.getAttribute("uid") instanceof Number n ? n.longValue() : null;
+        Long uid = AuditContext.actorUid(request);
         long packageId = ((Number) body.get("packageId")).longValue();
         @SuppressWarnings("unchecked")
         List<String> agentIds = (List<String>) body.getOrDefault("agentIds", List.of());
-        com.alinksec.gateway.AuditContext.setAction(request, "upgrade_dispatch", "upgrade_package",
-                String.valueOf(packageId), true);
-        com.alinksec.gateway.AuditContext.setDetailSummary(request, "agents=" + agentIds.size());
-        return ApiResult.ok(upgradeService.dispatch(packageId, agentIds, uid));
+        Map<String, Object> result = AuditContext.runCritical(auditService, request,
+                "upgrade_dispatch", "upgrade_package", String.valueOf(packageId), "agents=" + agentIds.size(),
+                () -> upgradeService.dispatch(packageId, agentIds, uid),
+                null, null, null);
+        return ApiResult.ok(result);
     }
 
     @GetMapping("/packages")
