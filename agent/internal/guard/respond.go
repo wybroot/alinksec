@@ -3,9 +3,12 @@ package guard
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -235,23 +238,198 @@ func sensitiveArgument(name string) bool {
 	return false
 }
 
+type killableProcess interface {
+	PID() int32
+	Exe() (string, error)
+	Children() ([]killableProcess, error)
+	Kill() error
+}
+
+type gopsutilProcess struct {
+	p *process.Process
+}
+
+func (g gopsutilProcess) PID() int32 {
+	return g.p.Pid
+}
+
+func (g gopsutilProcess) Exe() (string, error) {
+	return g.p.Exe()
+}
+
+func (g gopsutilProcess) Children() ([]killableProcess, error) {
+	children, err := g.p.Children()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]killableProcess, 0, len(children))
+	for _, child := range children {
+		if child != nil {
+			out = append(out, gopsutilProcess{p: child})
+		}
+	}
+	return out, nil
+}
+
+func (g gopsutilProcess) Kill() error {
+	if err := validateKillPID(g.p.Pid); err != nil {
+		return err
+	}
+	return g.p.Kill()
+}
+
+var (
+	currentPIDFn   = func() int32 { return int32(os.Getpid()) }
+	lookupProcess  = defaultLookupProcess
+	listProcesses  = defaultListProcesses
+	rawSyscallKill = osSyscallKill
+)
+
+func defaultLookupProcess(pid int32) (killableProcess, error) {
+	p, err := process.NewProcess(pid)
+	if err != nil {
+		return nil, err
+	}
+	return gopsutilProcess{p: p}, nil
+}
+
+func defaultListProcesses() ([]killableProcess, error) {
+	procs, err := process.Processes()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]killableProcess, 0, len(procs))
+	for _, p := range procs {
+		if p != nil {
+			out = append(out, gopsutilProcess{p: p})
+		}
+	}
+	return out, nil
+}
+
+func validateKillPID(pid int32) error {
+	if pid <= 0 {
+		return fmt.Errorf("invalid pid %d: must be positive", pid)
+	}
+	if pid == currentPIDFn() {
+		return fmt.Errorf("refusing to terminate current agent process pid %d", pid)
+	}
+	return nil
+}
+
+func syscallKill(pid int32) error {
+	if err := validateKillPID(pid); err != nil {
+		return err
+	}
+	return rawSyscallKill(pid)
+}
+
+func hasControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// IsAbsoluteKillPathForOS reports whether path is an explicit non-root executable path for goos.
+func IsAbsoluteKillPathForOS(path, goos string) bool {
+	if path == "" || hasControlChar(path) {
+		return false
+	}
+	if goos == "windows" {
+		if strings.HasPrefix(path, `\\`) {
+			for i := 2; i < len(path); i++ {
+				if path[i] != '\\' {
+					return true
+				}
+			}
+			return false
+		}
+		if len(path) >= 3 && ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
+			path[1] == ':' && (path[2] == '\\' || path[2] == '/') {
+			for i := 3; i < len(path); i++ {
+				if path[i] != '\\' && path[i] != '/' {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if strings.HasPrefix(path, "/") {
+		for i := 1; i < len(path); i++ {
+			if path[i] != '/' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ParseKillTarget validates a KILL_PROCESS target for the current OS without falling back
+// from numeric-looking invalid inputs to path termination.
+func ParseKillTarget(target string) (int32, string, error) {
+	return ParseKillTargetForOS(target, runtime.GOOS)
+}
+
+// ParseKillTargetForOS validates a KILL_PROCESS target for the specified OS.
+func ParseKillTargetForOS(target, goos string) (int32, string, error) {
+	if hasControlChar(target) {
+		return 0, "", fmt.Errorf("invalid kill target: contains control characters")
+	}
+	trimmed := strings.TrimSpace(target)
+	if trimmed == "" {
+		return 0, "", fmt.Errorf("invalid kill target: empty")
+	}
+	if IsAbsoluteKillPathForOS(trimmed, goos) {
+		return 0, trimmed, nil
+	}
+	if trimmed[0] < '1' || trimmed[0] > '9' {
+		return 0, "", fmt.Errorf("invalid kill target %q: must be positive int32 PID or absolute executable path", trimmed)
+	}
+	for i := 1; i < len(trimmed); i++ {
+		if trimmed[i] < '0' || trimmed[i] > '9' {
+			return 0, "", fmt.Errorf("invalid kill target %q: must be positive int32 PID or absolute executable path", trimmed)
+		}
+	}
+	v, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil || v <= 0 || v > math.MaxInt32 {
+		return 0, "", fmt.Errorf("invalid kill target %q: PID out of positive int32 range", trimmed)
+	}
+	return int32(v), "", nil
+}
+
 // KillProcess terminates the complete descendant tree before the target so a
 // child cannot keep running or immediately recreate its parent.
 func KillProcess(pid int32) bool {
-	p, err := process.NewProcess(pid)
-	if err != nil {
-		return syscallKill(pid) == nil
+	if err := validateKillPID(pid); err != nil {
+		return false
+	}
+	p, err := lookupProcess(pid)
+	if err != nil || p == nil {
+		return false
 	}
 	return killProcessTree(p, map[int32]struct{}{})
 }
 
-func killProcessTree(p *process.Process, seen map[int32]struct{}) bool {
-	if _, ok := seen[p.Pid]; ok {
+func killProcessTree(p killableProcess, seen map[int32]struct{}) bool {
+	if p == nil {
 		return false
 	}
-	seen[p.Pid] = struct{}{}
+	pid := p.PID()
+	if err := validateKillPID(pid); err != nil {
+		return false
+	}
+	if _, ok := seen[pid]; ok {
+		return false
+	}
+	seen[pid] = struct{}{}
 	if children, err := p.Children(); err == nil {
 		for _, child := range children {
+			if child == nil || validateKillPID(child.PID()) != nil {
+				continue
+			}
 			_ = killProcessTree(child, seen)
 		}
 	}
@@ -260,13 +438,23 @@ func killProcessTree(p *process.Process, seen map[int32]struct{}) bool {
 
 // KillByPath 按 exe 路径查杀全部进程，返回击杀数
 func KillByPath(exe string) int {
-	procs, err := process.Processes()
+	if hasControlChar(exe) {
+		return 0
+	}
+	trimmed := strings.TrimSpace(exe)
+	if !IsAbsoluteKillPathForOS(trimmed, runtime.GOOS) {
+		return 0
+	}
+	procs, err := listProcesses()
 	if err != nil {
 		return 0
 	}
 	n := 0
 	for _, p := range procs {
-		if e, err := p.Exe(); err == nil && strings.EqualFold(e, exe) {
+		if p == nil || validateKillPID(p.PID()) != nil {
+			continue
+		}
+		if e, err := p.Exe(); err == nil && strings.EqualFold(e, trimmed) {
 			if p.Kill() == nil {
 				n++
 			}

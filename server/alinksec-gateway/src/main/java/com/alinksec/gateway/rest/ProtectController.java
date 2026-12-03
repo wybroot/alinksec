@@ -126,18 +126,21 @@ public class ProtectController {
     @PostMapping("/actions")
     public ApiResult<Map<String, Object>> actions(@RequestBody Map<String, Object> body,
                                                   HttpServletRequest request) {
-        String agentId = (String) body.get("agentId");
-        String action = (String) body.get("action");
+        String agentId = asStringField(body.get("agentId"), "agentId");
+        String action = asStringField(body.get("action"), "action");
         if (agentId == null || agentId.isBlank() || action == null || action.isBlank()) {
             throw new IllegalArgumentException("agentId 与 action 必填");
+        }
+        String target = asTargetField(body.get("target"));
+        String reason = asStringField(body.get("reason"), "reason");
+        if (reason == null) {
+            reason = "";
         }
         Long uid = AuditContext.actorUid(request);
         String summary = "action=" + action;
         AuditContext.setAction(request, "protect_action", "agent", agentId, true);
         AuditContext.setDetailSummary(request, summary);
-        String cmdId = protectRuleService.dispatchAction(agentId, action,
-                (String) body.getOrDefault("target", ""),
-                (String) body.getOrDefault("reason", ""), uid);
+        String cmdId = protectRuleService.dispatchAction(agentId, action, target, reason, uid);
         AuditContext.setCommandId(request, cmdId);
         if (auditService != null) {
             auditService.recordCritical(new AuditEntry(
@@ -148,5 +151,28 @@ public class ProtectController {
             AuditContext.markRecorded(request);
         }
         return ApiResult.ok(Map.of("dispatched", true, "cmdId", cmdId));
+    }
+
+    private static String asStringField(Object raw, String name) {
+        if (raw == null) {
+            return null;
+        }
+        if (raw instanceof String s) {
+            return s;
+        }
+        throw new IllegalArgumentException(name + " 必须为字符串");
+    }
+
+    private static String asTargetField(Object raw) {
+        if (raw == null) {
+            return "";
+        }
+        if (raw instanceof String s) {
+            return s;
+        }
+        if (raw instanceof Number n) {
+            return n.toString();
+        }
+        throw new IllegalArgumentException("target 必须为字符串或数字");
     }
 }
