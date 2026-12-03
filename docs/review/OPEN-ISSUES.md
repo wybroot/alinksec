@@ -1,20 +1,20 @@
 # 未解决事项索引
 
-更新：2026-12-03；源码基线与证据限制见 [STATE.md](STATE.md)。详细事实、修复提交和验收证据只维护在对应单项卡，本文仅作索引。
+更新：2026-12-04；源码基线与证据限制见 [STATE.md](STATE.md)。详细事实、修复提交和验收证据只维护在对应单项卡，本文仅作索引。
 
 | ID | 优先级 | 状态 | 问题与实际影响 |
 | --- | --- | --- | --- |
-| [REV-015](issues/REV-015.md) | P1 | OPEN | 勒索行为规则的开关与动作未独立执行，关闭后仍可能检测或按其他规则动作处置 |
-| [REV-016](issues/REV-016.md) | P1 | OPEN | 关键操作先产生效果，后因审计失败返回拒绝，响应与真实状态不一致 |
+| [REV-015](issues/REV-015.md) | P1 | OPEN | 勒索行为规则的开关与动作未独立执行，关闭后仍可能检测或按其他规则动作处置（分支 `fix/rev-015-ransom-rule-independence` 已改，待外部 Ubuntu 镜像恢复重跑 CI 合入） |
+| [REV-016](issues/REV-016.md) | P1 | VERIFY | 关键操作先产生效果，后因审计失败返回拒绝（已在 `fix/rev-016-019-audit-atomicity` 收敛同事务提交边界与 `afterCommit` 下发，待远端 CI） |
 | [REV-017](issues/REV-017.md) | P2 | OPEN | 引擎最强动作被展示为每条规则的有效动作，误导防护判断 |
 | [REV-018](issues/REV-018.md) | P2 | OPEN | Linux 登录日志源不可用时，登录防护仍可报告 ready |
-| [REV-019](issues/REV-019.md) | P2 | OPEN | 审计过滤器 finally 中的 return 可吞掉下游异常 |
+| [REV-019](issues/REV-019.md) | P2 | VERIFY | 审计过滤器 finally 中的 return 可吞掉下游异常（已在 `fix/rev-016-019-audit-atomicity` 移除并完成异常传播单测，待远端 CI） |
 | [REV-020](issues/REV-020.md) | P1 | OPEN | 合法重试刷新凭据／时限后被判载荷冲突，失败状态可与实际执行分离 |
-| [REV-021](issues/REV-021.md) | P1 | VERIFY | 非正数 PID 进入 Linux 原始终止调用，可扩大为群体信号（已在 `fix/rev-021-nonpositive-pid-boundary` 修复并完成单测，待复核） |
+| [REV-021](issues/REV-021.md) | P1 | VERIFY | 非正数 PID 进入 Linux 原始终止调用，可扩大为群体信号（已在 `main` PR #60 `3e9cbfd8` 合并并通过 CI `47122607097` 27/27，待审） |
 | [REV-022](issues/REV-022.md) | P1 | OPEN | 排队的手动终止指令不绑定进程实例，可命中复用 PID 的新业务进程 |
 | [REV-023](issues/REV-023.md) | P1 | OPEN | 配置修复记录未绑定命令，超时后旧命令仍可派发执行 |
 
-共 9 项未关闭：8 项 OPEN（5 P1、3 P2）、1 项 VERIFY（REV-021，分支 `fix/rev-021-nonpositive-pid-boundary` 待复核）。既有 OPEN 均有静态路径依据，REV-020／023 另有 [协议／SQL 探针](evidence/2026-12-03-command-probes.md)，真实端到端复现仍待做。状态：OPEN 待实现；IN_PROGRESS 实现中；VERIFY 已改待审；CLOSED 已按验收条件核对证据。已关闭历史 14 项保持 [83 号记录](../83-项目复查待修复缺陷.md) 的原范围。
+共 9 项未关闭：6 项 OPEN（4 P1、2 P2；含 `REV-015` 在独立分支待合并）、3 项 VERIFY（`REV-021` 已合入 `main`；`REV-016`/`REV-019` 在分支 `fix/rev-016-019-audit-atomicity` 待 CI 及复核）。既有 OPEN 均有静态路径依据，REV-020／023 另有 [协议／SQL 探针](evidence/2026-12-03-command-probes.md)，真实端到端复现仍待做。状态：OPEN 待实现；IN_PROGRESS 实现中；VERIFY 已改待审；CLOSED 已按验收条件核对证据。已关闭历史 14 项保持 [83 号记录](../83-项目复查待修复缺陷.md) 的原范围。
 
 ## 既有待办，不重复编号
 
