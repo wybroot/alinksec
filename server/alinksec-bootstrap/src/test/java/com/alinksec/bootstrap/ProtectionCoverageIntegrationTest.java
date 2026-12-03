@@ -318,4 +318,45 @@ class ProtectionCoverageIntegrationTest {
         assertThrows(IllegalArgumentException.class, () -> service.coverage(1, 101, "", "all"));
         assertThrows(IllegalArgumentException.class, () -> service.coverage(1, 20, "", "invalid_filter"));
     }
+
+    @Test
+    void reportsIndependentPerRuleEffectiveActionsForMixedDecoyAndBehaviorRules() {
+        long now = System.currentTimeMillis();
+        String expected = "v" + jdbc.queryForObject("SELECT version FROM t_policy_state WHERE id = 1", Long.class);
+
+        // Host with PR-0010=kill_and_isolate (degraded on Linux) and PR-0011=alert_only (ready).
+        String mixedId = addAgent("mixed-decoy", 1, 1, true);
+        var payload = healthyPayload(expected, "applied", expected, "", now);
+        @SuppressWarnings("unchecked")
+        var engines = (Map<String, Object>) payload.get("engines");
+        @SuppressWarnings("unchecked")
+        var decoy = (Map<String, Object>) engines.get("decoy");
+        decoy.put("state", "degraded");
+        decoy.put("action", "isolate_only");
+        decoy.put("dependency", "linux_writer_unavailable");
+        decoy.put("issue", "writer_evidence_unavailable");
+        decoy.put("active_rule_ids", List.of("PR-0010", "PR-0011"));
+        decoy.put("rule_states", Map.of("PR-0010", "degraded", "PR-0011", "ready"));
+        decoy.put("rule_actions", Map.of("PR-0010", "isolate_only", "PR-0011", "alert_only"));
+
+        service.heartbeat(mixedId, RptHeartbeat.newBuilder()
+                .setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(payload))
+                .build());
+
+        var host = findHost(mixedId, "all");
+        assertNotNull(host);
+        assertEquals("degraded", findRule(host, "PR-0010").get("state"));
+        assertEquals("isolate_only", findRule(host, "PR-0010").get("effective_action"));
+        assertEquals("effective", findRule(host, "PR-0011").get("state"));
+        assertEquals("alert_only", findRule(host, "PR-0011").get("effective_action"));
+
+        // Reject invalid rule_actions / rule_states values at heartbeat boundary.
+        var badRuleAction = healthyPayload(expected, "applied", expected, "", now);
+        @SuppressWarnings("unchecked")
+        var badDecoy = (Map<String, Object>) ((Map<String, Object>) badRuleAction.get("engines")).get("decoy");
+        badDecoy.put("rule_actions", Map.of("PR-0011", "bogus_action"));
+        assertThrows(IllegalArgumentException.class, () -> service.heartbeat(mixedId,
+                RptHeartbeat.newBuilder().setProtectionStatusContract(1).setProtectionStatus(JsonUtils.write(badRuleAction)).build()));
+    }
 }

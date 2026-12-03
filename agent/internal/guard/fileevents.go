@@ -26,14 +26,20 @@ func (g *Guard) updateFileWatches() {
 	}
 	g.files.mu.Unlock()
 	c := g.cur()
-	if c.Enabled == nil || *c.Enabled {
+	if c.DecoyEnabled() {
 		g.mu.Lock()
 		dirs := append([]string(nil), g.watchDirs...)
 		g.mu.Unlock()
 		for _, p := range dirs {
 			roots = append(roots, filewatch.Root{Path: p, Recursive: true})
 		}
-		for _, p := range c.WatchTrees {
+	}
+	if c.BehaviorEnabled() {
+		trees := c.WatchTrees
+		if len(trees) == 0 {
+			trees = g.deployDirs()
+		}
+		for _, p := range trees {
 			roots = append(roots, filewatch.Root{Path: p, Recursive: true})
 		}
 	}
@@ -82,7 +88,7 @@ func (g *Guard) fileEventLoop() {
 	}
 	if len(batch.Paths) > 0 {
 		c := g.cur()
-		if c.Enabled == nil || *c.Enabled {
+		if c.DecoyEnabled() {
 			decoys := newDecoyManager(&c, g.workDir).knownDecoys()
 		outer:
 			for _, p := range batch.Paths {

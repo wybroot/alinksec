@@ -61,10 +61,11 @@ func (g *Guard) respondWithAttributionFiles(trigger, ruleID, ruleName string, ta
 
 func (g *Guard) respondWithDetails(trigger, ruleID, ruleName string, tampered, files, attributionFiles []string, since time.Time, extra map[string]any) *proto.RptSecurityEvent {
 	c := g.cur()
+	_, response := c.RulePolicy(ruleID)
 	detail := map[string]any{
 		"trigger":   trigger,
 		"timestamp": time.Now().Format(time.RFC3339),
-		"response":  c.Response,
+		"response":  response,
 	}
 	for k, v := range extra {
 		if _, exists := detail[k]; !exists {
@@ -76,20 +77,26 @@ func (g *Guard) respondWithDetails(trigger, ruleID, ruleName string, tampered, f
 	}
 
 	// ① 归因
-	proc, terminate := g.attributeResponse(attributionFiles, since, detail)
+	var proc *suspectProc
+	var terminate func() error
+	if g.attribFn != nil {
+		proc, terminate = g.attribFn(ruleID, attributionFiles, since, detail)
+	} else {
+		proc, terminate = g.attributeResponseForRule(ruleID, attributionFiles, since, detail)
+	}
 	if proc != nil {
 		detail["process"] = proc
 		if g.excluded(proc.Exe) {
 			// 排除清单命中（备份/杀毒类）：降级为仅告警，避免误杀备份作业
 			g.log.Warn("触发进程在排除清单，降级为仅告警", "exe", proc.Exe)
 			detail["excluded_exe"] = proc.Exe
-			c.Response = "alert_only"
+			response = "alert_only"
 		}
 	}
 
 	// ② kill
 	actionTaken := "alert_only"
-	if proc != nil && (c.Response == "kill" || c.Response == "kill_and_isolate") {
+	if proc != nil && (response == "kill" || response == "kill_and_isolate") {
 		if err := terminate(); err == nil {
 			actionTaken = "killed"
 		} else {
@@ -98,8 +105,12 @@ func (g *Guard) respondWithDetails(trigger, ruleID, ruleName string, tampered, f
 	}
 
 	// ③ 隔离
-	if c.Response == "kill_and_isolate" {
-		if err := g.IsolateHost("decoy trigger: " + trigger); err != nil {
+	if response == "kill_and_isolate" {
+		prefix := "decoy trigger: "
+		if ruleID == ruleRateID {
+			prefix = "ransom_behavior trigger: "
+		}
+		if err := g.IsolateHost(prefix + trigger); err != nil {
 			g.log.Error("主机隔离失败", "err", err)
 			detail["isolate_error"] = err.Error()
 		} else {

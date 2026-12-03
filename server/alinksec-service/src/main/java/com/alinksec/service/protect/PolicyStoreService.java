@@ -143,8 +143,10 @@ public class PolicyStoreService {
         }
 
         ObjectNode decoy = MAPPER.createObjectNode();
-        boolean enabled = decoyRule == null || DatabaseDialect.readBoolean(decoyRule.get("enabled"));
-        decoy.put("enabled", enabled);
+        boolean decoyEnabled = decoyRule != null && DatabaseDialect.readBoolean(decoyRule.get("enabled"));
+        boolean rateEnabled = rateRule != null && DatabaseDialect.readBoolean(rateRule.get("enabled"));
+        decoy.put("enabled", decoyEnabled);
+        decoy.put("rate_enabled", rateEnabled);
         try {
             if (decoyRule != null) {
                 JsonNode match = MAPPER.readTree((String) decoyRule.get("match"));
@@ -152,12 +154,17 @@ public class PolicyStoreService {
                 if (match.hasNonNull("count_per_dir")) decoy.put("count_per_dir", match.get("count_per_dir").asInt());
                 copyTextArray(match, "exclude_exes", decoy.putArray("exclude_exes"));
                 decoy.put("response", responseOf((String) decoyRule.get("actions")));
+            } else {
+                decoy.put("response", "alert_only");
             }
-            if (rateRule != null && DatabaseDialect.readBoolean(rateRule.get("enabled"))) {
+            if (rateRule != null) {
                 JsonNode match = MAPPER.readTree((String) rateRule.get("match"));
                 if (match.hasNonNull("rate_window_sec")) decoy.put("rate_window_sec", match.get("rate_window_sec").asInt());
                 if (match.hasNonNull("rate_threshold")) decoy.put("rate_threshold", match.get("rate_threshold").asInt());
                 if (match.hasNonNull("ext_change_ratio")) decoy.put("ext_change_ratio", match.get("ext_change_ratio").asDouble());
+                decoy.put("rate_response", responseOf((String) rateRule.get("actions")));
+            } else {
+                decoy.put("rate_response", "alert_only");
             }
         } catch (Exception e) {
             log.warn("策略快照聚合失败，使用空快照", e);

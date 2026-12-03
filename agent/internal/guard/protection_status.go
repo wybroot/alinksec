@@ -11,14 +11,16 @@ import (
 // EngineRuntimeReport captures actual runtime readiness, effective action,
 // dependency status, and active rule coverage for one protection engine.
 type EngineRuntimeReport struct {
-	State         string   `json:"state"`
-	Action        string   `json:"action"`
-	Dependency    string   `json:"dependency"`
-	Issue         string   `json:"issue"`
-	EnabledRules  int      `json:"enabled_rules"`
-	TotalRules    int      `json:"total_rules"`
-	CoverageCount int      `json:"coverage_count"`
-	ActiveRuleIDs []string `json:"active_rule_ids"`
+	State         string            `json:"state"`
+	Action        string            `json:"action"`
+	Dependency    string            `json:"dependency"`
+	Issue         string            `json:"issue"`
+	EnabledRules  int               `json:"enabled_rules"`
+	TotalRules    int               `json:"total_rules"`
+	CoverageCount int               `json:"coverage_count"`
+	ActiveRuleIDs []string          `json:"active_rule_ids"`
+	RuleActions   map[string]string `json:"rule_actions,omitempty"`
+	RuleStates    map[string]string `json:"rule_states,omitempty"`
 }
 
 // ProtectionStatusSnapshot is the bounded JSON payload reported via RptHeartbeat
@@ -195,11 +197,50 @@ func buildLoginReport(snap loginMonitorSnapshot) EngineRuntimeReport {
 	return rep
 }
 
+func evalRansomRule(resp string, available, writerReady bool, baseDep, unavailableIssue string) (state, action, dep, issue string) {
+	if !available {
+		return "unavailable", "none", baseDep, unavailableIssue
+	}
+	if resp == "alert_only" {
+		return "ready", "alert_only", baseDep, ""
+	}
+	if runtime.GOOS != "windows" {
+		if resp == "kill_and_isolate" {
+			return "degraded", "isolate_only", "linux_writer_unavailable", "writer_evidence_unavailable"
+		}
+		return "degraded", "alert_only", "linux_writer_unavailable", "writer_evidence_unavailable"
+	}
+	if !writerReady {
+		if resp == "kill_and_isolate" {
+			return "degraded", "isolate_only", "windows_etw_unavailable", "writer_evidence_unavailable"
+		}
+		return "degraded", "alert_only", "windows_etw_unavailable", "writer_evidence_unavailable"
+	}
+	return "ready", resp, "windows_etw", ""
+}
+
+func actionRank(action string) int {
+	switch action {
+	case "kill_and_isolate":
+		return 4
+	case "kill":
+		return 3
+	case "isolate_only":
+		return 2
+	case "alert_only":
+		return 1
+	default:
+		return 0
+	}
+}
+
 func buildDecoyReport(cfg config.DecoyConfig, deployedDecoys int, writerReady bool) EngineRuntimeReport {
-	enabled := cfg.Enabled == nil || *cfg.Enabled
+	cfg.Normalize()
+	decoyOn := cfg.DecoyEnabled()
+	rateOn := cfg.BehaviorEnabled()
 	activeIDs := []string{}
 	totalRules := 2
-	if !enabled {
+	if !decoyOn && !rateOn {
 		return EngineRuntimeReport{
 			State:         "disabled",
 			Action:        "none",
@@ -211,11 +252,46 @@ func buildDecoyReport(cfg config.DecoyConfig, deployedDecoys int, writerReady bo
 			ActiveRuleIDs: activeIDs,
 		}
 	}
-	activeIDs = append(activeIDs, ruleDecoyID)
-	if cfg.RateThreshold > 0 {
-		activeIDs = append(activeIDs, ruleRateID)
+
+	ruleStates := map[string]string{}
+	ruleActions := map[string]string{}
+	var dep, issue string
+	anyDegraded := false
+	bestAction := "none"
+
+	if decoyOn {
+		activeIDs = append(activeIDs, ruleDecoyID)
+		st, act, d, iss := evalRansomRule(cfg.DecoyResponse(), deployedDecoys > 0, writerReady, "decoy_files", "no_decoys_deployed")
+		ruleStates[ruleDecoyID] = st
+		ruleActions[ruleDecoyID] = act
+		dep, issue = d, iss
+		if st == "degraded" {
+			anyDegraded = true
+		}
+		if actionRank(act) > actionRank(bestAction) {
+			bestAction = act
+		}
 	}
-	if deployedDecoys <= 0 {
+	if rateOn {
+		activeIDs = append(activeIDs, ruleRateID)
+		st, act, d, iss := evalRansomRule(cfg.BehaviorResponse(), true, writerReady, "behavior_monitor", "")
+		ruleStates[ruleRateID] = st
+		ruleActions[ruleRateID] = act
+		if dep == "" || (st == "degraded" && !anyDegraded) {
+			dep = d
+		}
+		if issue == "" && iss != "" {
+			issue = iss
+		}
+		if st == "degraded" {
+			anyDegraded = true
+		}
+		if actionRank(act) > actionRank(bestAction) {
+			bestAction = act
+		}
+	}
+
+	if decoyOn && deployedDecoys <= 0 {
 		return EngineRuntimeReport{
 			State:         "unavailable",
 			Action:        "none",
@@ -225,44 +301,29 @@ func buildDecoyReport(cfg config.DecoyConfig, deployedDecoys int, writerReady bo
 			TotalRules:    totalRules,
 			CoverageCount: 0,
 			ActiveRuleIDs: activeIDs,
+			RuleActions:   ruleActions,
+			RuleStates:    ruleStates,
 		}
 	}
-	rep := EngineRuntimeReport{
+
+	coverage := deployedDecoys
+	if !decoyOn && rateOn {
+		coverage = 1
+	}
+	state := "ready"
+	if anyDegraded {
+		state = "degraded"
+	}
+	return EngineRuntimeReport{
+		State:         state,
+		Action:        bestAction,
+		Dependency:    dep,
+		Issue:         issue,
 		EnabledRules:  len(activeIDs),
 		TotalRules:    totalRules,
-		CoverageCount: deployedDecoys,
+		CoverageCount: coverage,
 		ActiveRuleIDs: activeIDs,
+		RuleActions:   ruleActions,
+		RuleStates:    ruleStates,
 	}
-	if cfg.Response == "alert_only" {
-		rep.State = "ready"
-		rep.Action = "alert_only"
-		rep.Dependency = "decoy_files"
-		return rep
-	}
-	if runtime.GOOS != "windows" {
-		rep.State = "degraded"
-		rep.Dependency = "linux_writer_unavailable"
-		rep.Issue = "writer_evidence_unavailable"
-		if cfg.Response == "kill_and_isolate" {
-			rep.Action = "isolate_only"
-		} else {
-			rep.Action = "alert_only"
-		}
-		return rep
-	}
-	if !writerReady {
-		rep.State = "degraded"
-		rep.Dependency = "windows_etw_unavailable"
-		rep.Issue = "writer_evidence_unavailable"
-		if cfg.Response == "kill_and_isolate" {
-			rep.Action = "isolate_only"
-		} else {
-			rep.Action = "alert_only"
-		}
-		return rep
-	}
-	rep.State = "ready"
-	rep.Action = cfg.Response
-	rep.Dependency = "windows_etw"
-	return rep
 }

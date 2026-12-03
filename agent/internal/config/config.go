@@ -65,12 +65,16 @@ type ProcessMatch struct {
 	UserExclude  []string `yaml:"user_exclude" json:"user_exclude"`
 }
 
-// DecoyConfig 勒索诱饵防护配置（json tag 与平台 policy_json.decoy 段同构，热下发用）
+// DecoyConfig 勒索诱饵与加密行为防护配置（json tag 与平台 policy_json.decoy 段同构，热下发用）
 type DecoyConfig struct {
-	// 总开关（缺省开启；显式 enabled: false 关闭）
+	// 诱饵防护开关（PR-0010；缺省开启；显式 enabled: false 关闭）
 	Enabled *bool `yaml:"enabled" json:"enabled,omitempty"`
-	// 响应级别：alert_only / kill / kill_and_isolate（默认 kill_and_isolate）
+	// 诱饵防护响应级别（PR-0010）：alert_only / kill / kill_and_isolate（默认 kill_and_isolate）
 	Response string `yaml:"response" json:"response,omitempty"`
+	// 加密行为分析开关（PR-0011；nil 时回退 Enabled 兼容旧配置）
+	RateEnabled *bool `yaml:"rate_enabled" json:"rate_enabled,omitempty"`
+	// 加密行为分析响应级别（PR-0011；空时回退 Response 兼容旧配置）
+	RateResponse string `yaml:"rate_response" json:"rate_response,omitempty"`
 	// 投放目录（空 = 平台默认：Linux /home /srv /opt；Windows 公共文档/桌面）
 	Dirs []string `yaml:"dirs" json:"dirs,omitempty"`
 	// 每目录诱饵数（默认 4）
@@ -87,14 +91,69 @@ type DecoyConfig struct {
 	WatchTrees []string `yaml:"watch_trees" json:"watch_trees,omitempty"`
 }
 
+func normalizeRansomResponse(v string) string {
+	switch v {
+	case "alert_only", "kill", "kill_and_isolate":
+		return v
+	default:
+		return "kill_and_isolate"
+	}
+}
+
+// DecoyEnabled reports whether PR-0010 decoy protection is enabled.
+func (d DecoyConfig) DecoyEnabled() bool {
+	return d.Enabled == nil || *d.Enabled
+}
+
+// BehaviorEnabled reports whether PR-0011 ransomware behavior monitoring is enabled.
+func (d DecoyConfig) BehaviorEnabled() bool {
+	if d.RateEnabled != nil {
+		return *d.RateEnabled
+	}
+	return d.DecoyEnabled()
+}
+
+// AnyEnabled reports whether either PR-0010 or PR-0011 is enabled.
+func (d DecoyConfig) AnyEnabled() bool {
+	return d.DecoyEnabled() || d.BehaviorEnabled()
+}
+
+// DecoyResponse returns the normalized response mode for PR-0010.
+func (d DecoyConfig) DecoyResponse() string {
+	return normalizeRansomResponse(d.Response)
+}
+
+// BehaviorResponse returns the normalized response mode for PR-0011.
+func (d DecoyConfig) BehaviorResponse() string {
+	if d.RateResponse != "" {
+		return normalizeRansomResponse(d.RateResponse)
+	}
+	return d.DecoyResponse()
+}
+
+// RulePolicy returns the independent enable flag and normalized response for ruleID.
+func (d DecoyConfig) RulePolicy(ruleID string) (bool, string) {
+	if ruleID == "PR-0011" {
+		return d.BehaviorEnabled(), d.BehaviorResponse()
+	}
+	return d.DecoyEnabled(), d.DecoyResponse()
+}
+
 // Normalize 填充默认值（本地加载与平台策略热下发共用）
 func (d *DecoyConfig) Normalize() {
 	if d.Enabled == nil {
 		t := true
 		d.Enabled = &t
 	}
-	if d.Response == "" {
-		d.Response = "kill_and_isolate"
+	d.Response = normalizeRansomResponse(d.Response)
+	if d.RateEnabled == nil {
+		r := *d.Enabled
+		d.RateEnabled = &r
+	}
+	if d.RateResponse == "" {
+		d.RateResponse = d.Response
+	} else {
+		d.RateResponse = normalizeRansomResponse(d.RateResponse)
 	}
 	if d.CountPerDir <= 0 {
 		d.CountPerDir = 4
