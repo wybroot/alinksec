@@ -4,37 +4,30 @@
 
 ## 角色与源码基线
 
-- 用户要求本 Agent 只负责审查和缺陷记录，代码由其他实现 Agent 完成。
-- 已拉取并核对的源码基线：`44ccc3813ff4b539c8504ccbc86c1d90c08d327c`，PR #59 合并提交。
-- 对应 [main CI 47001348047](https://github.com/wybroot/alinksec/actions/runs/47001348047)：上一轮通过 GitHub API 核对为 completed/success；没有下载原始产物或重跑，不能据此认定新增缺陷已覆盖。
-- 两轮审查均基于上述源码，第二轮审查起点为文档提交 `1ca7ada`；主线归并前 fetch 核对没有实现 Agent 的新修复提交。
-- 交接主线：`main`。原记录分支为 `docs/review-20261203-practicality`，用户已授权将交接文档归并主线；后续默认从 main 恢复，不要求切回原记录分支。
-- 文档提交号不同于源码审查基线；用 `git log -1 -- docs/review` 查询。合并及推送结果以实际分支和远端 SHA 为准，不能把本文件的计划当作远端事实。
-- 本次归并仅含 Markdown；push CI 配置忽略此类变更，未重跑应用 CI，不把跳过记为通过，也不把旧 CI 当作新文档 SHA 的检查结果。
+- 2026-12-03 本轮由用户指派为实现 Agent，优先处理 REV-021；此前两轮审查记录由审查 Agent 完成。
+- 主线已同步并核对的基线：`8049773f99766f181fd51164bd91dd4dbacd3d5d`（main 文档同步提交）；审查源码基线：`44ccc3813ff4b539c8504ccbc86c1d90c08d327c`（PR #59 合并提交）。
+- 对应 [main CI 47001348047](https://github.com/wybroot/alinksec/actions/runs/47001348047) 仅覆盖合并基线 `44ccc381`，未覆盖 `fix/rev-021-nonpositive-pid-boundary` 的新修改。
+- 当前交接实现分支：`fix/rev-021-nonpositive-pid-boundary`（实现提交 `18783b73559f7fcd4b579201c73e6dd54968200d`，尚未开 PR、未合并 `main`）；跨电脑按该分支恢复即可核对本轮改动，`main` 仍为共享恢复主入口。
 
 ## 当前结论
 
-- 当前 REV-015～023：9 项 OPEN，其中 6 项 P1、3 项 P2，详见 [未解决事项](OPEN-ISSUES.md)。本轮新增 REV-020～023 四项 P1。
-- 累计 23 项 REV：14 项按原条件 CLOSED、9 项 OPEN；优先级累计 13 项 P1、10 项 P2。
-- 55 项 BKL 保持各自状态，共 78 个跟踪编号；这不是已穷尽未知缺陷的声明。
-- BKL-001／005／010／016／017／025／028／029／035 保持 IN_PROGRESS，不因已有 PR 或 CI 成功自动关闭。
+- 当前 REV-015～023：8 项 OPEN（5 P1、3 P2）、1 项 VERIFY（REV-021），详见 [未解决事项](OPEN-ISSUES.md)。
+- 累计 23 项 REV：14 项按原条件 CLOSED、1 项 VERIFY、8 项 OPEN；优先级累计 13 项 P1、10 项 P2。
+- REV-021（`fix/rev-021-nonpositive-pid-boundary`）：已完成服务端/Agent 非正数 PID 与模糊数字输入校验、移除 `KillProcess` 查询失败后 `syscallKill` 回退并增加自身进程保护；Windows Go 单测、Linux 交叉 `go vet`/`go test -c` 及 Java 定向测试通过，未在真实 Linux 运行测试或关闭该缺陷。
+- 55 项 BKL 保持各自状态，共 78 个跟踪编号；BKL-001／005／010／016／017／025／028／029／035 保持 IN_PROGRESS。
 - 第 25／26／27 项现场验收仍按用户要求延期，第 28 项对全新部署为 N/A；未新增发布或部署结论。
 
-## 已审范围与证据限制
+## 已审范围与本轮验证边界
 
-- 上一轮审查防护规则、覆盖状态、Linux 登录输入及关键操作审计；本轮集中检查命令超时、重试、手动进程处置及配置修复。
-- 已完成 [BKL-026 的 14 类命令静态矩阵](backlog/BKL-026.md)，区别通用命令与业务任务的保护；没有将该待验项标为完成。
-- 三组 [轻量探针](evidence/2026-12-03-command-probes.md) 核对生产 proto 摘要、命令状态 SQL、配置／软件包超时 SQL。真实跨语言联调、双库并发、PID 复用和负 PID 输入的记录型终止器测试待做。
-- 未修改业务代码、应用测试、协议或数据库迁移；只执行文档内的轻量探针及文档检查，未启动应用构建、测试套件、服务或容器，没有执行真实终止／安装／配置写入。
-- BKL-039 恢复能力、BKL-055 Linux 写入者归因继续保留，不视为本轮已验。
-- 没有完成全项目审计；未复查部分沿用历史证据的原始范围。
+- 本轮仅修改 REV-021 相关的 `ProtectController`、`ProtectRuleService`、`comm.go`、`respond.go`、`syscall_linux.go`、`syscall_windows.go` 及对应单测。
+- 本机串行验证：`internal/guard`（5/5）、`internal/comm`（4/4 及子测试）、`GOOS=linux` `go vet`/`go test -c`、`ProtectRuleServiceTest`+`ProtectionPolicyValidatorTest`（6/6）、`ProtectControllerTest`+`AuditFilterTest`+`JwtAuthInterceptorTest`（20/20）、`AuditReliabilityIntegrationTest`（2/2）均通过。
+- 未运行全量 Go/Maven 测试、真实 Linux 原生测试、容器栈及端到端联调；REV-022（正数 PID 实例复用）等 8 项仍 OPEN。
 
 ## 下一步
 
-1. 换电脑先检查工作区，按 [恢复顺序](README.md) 切到 main 并执行 `git pull --ff-only origin main`；重读状态，核对实际 HEAD，再比较源码基线后的增量。明确的未合并任务按其交接分支处理。
-2. 实现 Agent 优先处理 REV-021 的非法 PID 边界，随后安排 REV-015／016 及 REV-020／022／023；所有条目按单项卡回填实际验证，不能仅凭修复提交关闭。
-3. 本 Agent 下一轮先审实现增量；若仍无修复，按 BKL-039 检查备份／恢复的可操作性。不要重跑本轮源码未变的整个命令审查。
-4. 用 [交接模板](HANDOFF.md) 回填实际验证、失败／未运行项和提交状态，再交给审查 Agent 验收。
+1. 换电脑／切换审查 Agent 后先检查工作区与 `main`，并拉取 `fix/rev-021-nonpositive-pid-boundary` 复核 `18783b7` 与远端 CI（含 Linux 原生 Go 测试），逐项核对 [REV-021 验收条件](issues/REV-021.md) 后再决定关闭及合入 `main`。
+2. 实现侧后续按优先级继续处理 REV-015／016 及 REV-020／022／023；每项完成后按 [交接模板](HANDOFF.md) 回填实际验证。
+3. 本机后续增量合入 `main` 后再把 `main` 交接入口同步为最新基线。
 
 ## 同步检查
 
@@ -42,7 +35,7 @@
 git status --short --branch
 git branch --show-current
 git rev-parse HEAD
-git ls-remote origin refs/heads/main
+git ls-remote origin refs/heads/fix/rev-021-nonpositive-pid-boundary
 ```
 
-仅在当前分支为 main、本地 HEAD 与远端 main SHA 相同时，才能确认主线已提交记录同步完成；未提交修改仍需另行处理。本机 GitHub 连接使用过 `git -c http.proxy=http://127.0.0.1:7897 fetch origin`，其他电脑按实际代理配置，不写死全局设置。
+仅在分支本地 HEAD 与远端 SHA 一致时确认推送完成；未合并 `main` 前不能按 `main` 状态关闭 REV-021。本机 GitHub 连接曾用 `git -c http.proxy=http://127.0.0.1:7897 fetch origin`，其他电脑按实际代理配置。
