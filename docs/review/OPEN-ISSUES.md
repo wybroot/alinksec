@@ -9,14 +9,18 @@
 | [REV-017](issues/REV-017.md) | P2 | OPEN | 引擎最强动作被展示为每条规则的有效动作，误导防护判断 |
 | [REV-018](issues/REV-018.md) | P2 | OPEN | Linux 登录日志源不可用时，登录防护仍可报告 ready |
 | [REV-019](issues/REV-019.md) | P2 | OPEN | 审计过滤器 finally 中的 return 可吞掉下游异常 |
+| [REV-020](issues/REV-020.md) | P1 | OPEN | 合法重试刷新凭据／时限后被判载荷冲突，失败状态可与实际执行分离 |
+| [REV-021](issues/REV-021.md) | P1 | OPEN | 非正数 PID 进入 Linux 原始终止调用，可扩大为群体信号 |
+| [REV-022](issues/REV-022.md) | P1 | OPEN | 排队的手动终止指令不绑定进程实例，可命中复用 PID 的新业务进程 |
+| [REV-023](issues/REV-023.md) | P1 | OPEN | 配置修复记录未绑定命令，超时后旧命令仍可派发执行 |
 
-五项均为静态路径确认，运行时复现待做。状态：OPEN 待实现；IN_PROGRESS 实现中；VERIFY 已改待审；CLOSED 已按验收条件核对证据。已关闭历史 14 项保持 [83 号记录](../83-项目复查待修复缺陷.md) 的原范围。
+共 9 项 OPEN（6 P1、3 P2）。均有静态路径依据，REV-020／023 另有 [协议／SQL 探针](evidence/2026-12-03-command-probes.md)，真实端到端复现仍待做。状态：OPEN 待实现；IN_PROGRESS 实现中；VERIFY 已改待审；CLOSED 已按验收条件核对证据。已关闭历史 14 项保持 [83 号记录](../83-项目复查待修复缺陷.md) 的原范围。
 
 ## 既有待办，不重复编号
 
 | ID | 原状态 | 后续关注 |
 | --- | --- | --- |
-| BKL-026 | WAIT_VALIDATION | 通用 ACK 超时只检索 SENT；离线重试与 PENDING／RECEIVED／RUNNING 收敛需结合各业务保护核查 |
+| [BKL-026](backlog/BKL-026.md) | WAIT_VALIDATION | 已补 14 类静态矩阵和 SQL 探针；通用终态、业务收尾及中断执行的真实对账待验 |
 | BKL-039 | OPEN | 离线／新机恢复流程，尚未在本轮实测 |
 | BKL-055 | OPEN | Linux 可信写入者归因；不能宣称已精准终止勒索写入进程 |
 | BKL-044～046 | WAIT_VALIDATION | 系统适配、规模稳定性及现场外部服务，保留用户延期范围 |

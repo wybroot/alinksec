@@ -32,6 +32,7 @@
 | 任务 | 优先入口 |
 | --- | --- |
 | 当前缺陷与修复验收 | [OPEN-ISSUES.md](OPEN-ISSUES.md)，再读单项卡 |
+| 命令超时、重试及业务收尾 | [BKL-026 静态矩阵](backlog/BKL-026.md)、[轻量验证证据](evidence/2026-12-03-command-probes.md) |
 | 设计目标、能力及现场缺口 | [85 号总台账](../85-设计目标覆盖与补齐总台账.md) |
 | 早期缺陷及关闭证据 | [83 号缺陷索引](../83-项目复查待修复缺陷.md)、[89 号关闭证据](../89-复查缺陷关闭证据核对.md) |
 | API、鉴权、业务持久化 | `server/alinksec-gateway/`、`server/alinksec-service/` |
