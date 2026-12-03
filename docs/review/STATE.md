@@ -7,9 +7,10 @@
 - 用户要求本 Agent 只负责审查和缺陷记录，代码由其他实现 Agent 完成。
 - 已拉取并核对的源码基线：`44ccc3813ff4b539c8504ccbc86c1d90c08d327c`，PR #59 合并提交。
 - 对应 [main CI 47001348047](https://github.com/wybroot/alinksec/actions/runs/47001348047)：上一轮通过 GitHub API 核对为 completed/success；没有下载原始产物或重跑，不能据此认定新增缺陷已覆盖。
-- 本轮 fetch 后 origin/main 仍为上述源码基线；审查起点为文档提交 `1ca7ada`，没有实现 Agent 的新修复提交。
-- 本次记录分支：`docs/review-20261203-practicality`。文档提交号不同于上述源码基线；用 `git log -1 -- docs/review` 查询。
-- 本分支用于交接，未合并 main。推送是否包含当前 HEAD 必须实时核对，不能把本文件的计划当作远端事实。
+- 两轮审查均基于上述源码，第二轮审查起点为文档提交 `1ca7ada`；主线归并前 fetch 核对没有实现 Agent 的新修复提交。
+- 交接主线：`main`。原记录分支为 `docs/review-20261203-practicality`，用户已授权将交接文档归并主线；后续默认从 main 恢复，不要求切回原记录分支。
+- 文档提交号不同于源码审查基线；用 `git log -1 -- docs/review` 查询。合并及推送结果以实际分支和远端 SHA 为准，不能把本文件的计划当作远端事实。
+- 本次归并仅含 Markdown；push CI 配置忽略此类变更，未重跑应用 CI，不把跳过记为通过，也不把旧 CI 当作新文档 SHA 的检查结果。
 
 ## 当前结论
 
@@ -30,7 +31,7 @@
 
 ## 下一步
 
-1. 换电脑时先 fetch 并切换到上述记录分支，确认工作区及实际 HEAD，再比较本次源码基线后的增量。
+1. 换电脑先检查工作区，按 [恢复顺序](README.md) 切到 main 并执行 `git pull --ff-only origin main`；重读状态，核对实际 HEAD，再比较源码基线后的增量。明确的未合并任务按其交接分支处理。
 2. 实现 Agent 优先处理 REV-021 的非法 PID 边界，随后安排 REV-015／016 及 REV-020／022／023；所有条目按单项卡回填实际验证，不能仅凭修复提交关闭。
 3. 本 Agent 下一轮先审实现增量；若仍无修复，按 BKL-039 检查备份／恢复的可操作性。不要重跑本轮源码未变的整个命令审查。
 4. 用 [交接模板](HANDOFF.md) 回填实际验证、失败／未运行项和提交状态，再交给审查 Agent 验收。
@@ -39,8 +40,9 @@
 
 ```sh
 git status --short --branch
+git branch --show-current
 git rev-parse HEAD
-git ls-remote origin refs/heads/docs/review-20261203-practicality
+git ls-remote origin refs/heads/main
 ```
 
-仅在本地 HEAD 与上述远端分支 SHA 相同时，才能确认已提交记录同步完成；未提交修改仍需另行处理。本机 GitHub 连接使用过 `git -c http.proxy=http://127.0.0.1:7897 fetch origin`，其他电脑按实际代理配置，不写死全局设置。
+仅在当前分支为 main、本地 HEAD 与远端 main SHA 相同时，才能确认主线已提交记录同步完成；未提交修改仍需另行处理。本机 GitHub 连接使用过 `git -c http.proxy=http://127.0.0.1:7897 fetch origin`，其他电脑按实际代理配置，不写死全局设置。

@@ -2,6 +2,10 @@
 
 - Start with `docs/review/README.md` and `docs/review/STATE.md`. Check Git HEAD,
   worktree changes and the recorded review baseline before trusting a conclusion.
+- Use `main` as the shared recovery entry across computers and agents. Check
+  local changes before switching; pull follows the current branch's upstream
+  and does not switch to `main`. Explicit implementation tasks may use their
+  assigned branches, with unmerged work recorded in the handoff.
 - The user assigned the oversight agent to review bugs, functionality,
   deployability and usability, and maintain actionable defect records. Do not
   implement application fixes unless the user explicitly reassigns that role.
