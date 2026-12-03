@@ -38,8 +38,12 @@ public class FixResultService {
         }
         jdbc.update("UPDATE t_fix_task SET status=status WHERE id=?",taskId);
         jdbc.update("UPDATE t_agent SET software_revision=software_revision WHERE agent_id=?",agentId);
+        boolean refreshTask = false;
         for (FixResultItem item : result.getResultsList()) {
-            if(WindowsUpdateResult.accept(jdbc,agentId,taskId,item)) continue;
+            if(WindowsUpdateResult.accept(jdbc,agentId,taskId,item)) {
+                refreshTask = true;
+                continue;
+            }
             int status = item.getSuccess() ? 1 : (item.getRolledBack() ? 2 : 3);
             boolean unverifiedSuccess = item.getSuccess() && !item.getVerified();
             int updated = jdbc.update("""
@@ -47,17 +51,37 @@ public class FixResultService {
                       log = CASE WHEN ref_type='vuln_finding' AND ? THEN ? ELSE ? END, finished_at = CURRENT_TIMESTAMP
                     WHERE task_id = ? AND agent_id = ? AND ref_id = ? AND status = 0
                       AND EXISTS (SELECT 1 FROM t_fix_task t WHERE t.id = ? AND t.status = 1)
-                      AND (ref_type <> 'vuln_finding' OR EXISTS (
+                      AND EXISTS (
                         SELECT 1 FROM t_command c WHERE c.cmd_id=t_fix_record.command_id
-                          AND c.agent_id=t_fix_record.agent_id AND c.status IN (1,2,3,4)))
+                          AND c.agent_id=t_fix_record.agent_id AND c.status IN (1,2,3,4))
                     """,item.getRebootRequired()?1:0,item.getVerified()?1:0, unverifiedSuccess, status, unverifiedSuccess,
                     truncate("未确认安装后身份及完整版本，不标记漏洞已修复。\n" + item.getLog()), truncate(item.getLog()),
                     taskId, agentId, item.getRefId(), taskId);
             if (updated == 0) {
+                String lateLog = truncate("【任务超时后收到已开始执行的实际结果，请人工核对】\n"
+                        + (unverifiedSuccess ? "未确认安装后身份及完整版本，不标记漏洞已修复。\n" : "")
+                        + (item.getLog() == null ? "" : item.getLog()));
+                int lateUpdated = jdbc.update("""
+                        UPDATE t_fix_record SET reboot_required=?,verified=?,
+                          status = CASE WHEN ref_type='vuln_finding' AND ? THEN 3 ELSE ? END,
+                          log = ?, finished_at = CURRENT_TIMESTAMP
+                        WHERE task_id = ? AND agent_id = ? AND ref_id = ? AND status = 5
+                          AND EXISTS (SELECT 1 FROM t_fix_task t WHERE t.id = ? AND t.status = 3)
+                          AND EXISTS (
+                            SELECT 1 FROM t_command c WHERE c.cmd_id=t_fix_record.command_id
+                              AND c.agent_id=t_fix_record.agent_id AND c.sent_at IS NOT NULL)
+                        """, item.getRebootRequired()?1:0, item.getVerified()?1:0, unverifiedSuccess, status,
+                        lateLog, taskId, agentId, item.getRefId(), taskId);
+                if (lateUpdated > 0) {
+                    log.info("保留超时任务的延迟执行结果（任务保持部分失败状态待人工核对）: task={} agent={} ref={} status={}",
+                            taskId, agentId, item.getRefId(), status);
+                    continue;
+                }
                 log.warn("忽略未下发、越权或重复的修复结果: task={} agent={} ref={}",
                         taskId, agentId, item.getRefId());
                 continue;
             }
+            refreshTask = true;
             // 软件包类（ref_type=vuln_finding）修复成功 → 漏洞清单置已修复（docs/05 §3.3）
             String refType = jdbc.queryForObject("""
                     SELECT ref_type FROM t_fix_record WHERE task_id = ? AND agent_id = ? AND ref_id = ?
@@ -72,7 +96,9 @@ public class FixResultService {
                         """, agentId,item.getRefId(), agentId, taskId, agentId, item.getRefId());
             }
         }
-        refreshTaskStatus(taskId);
+        if (refreshTask) {
+            refreshTaskStatus(taskId);
+        }
         log.info("修复结果已落库: task={} agent={} items={}", taskId, agentId, result.getResultsCount());
     }
 

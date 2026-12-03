@@ -9,10 +9,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Applies the same authorization, window and immutable-package checks to every delivery/replay. */
+/** Applies the same authorization, window, deadline and record-binding checks to every repair delivery/replay. */
 @Component
 public class PackageRepairCommandGuard implements CommandLifecycleListener {
     private final JdbcTemplate jdbc;
@@ -25,23 +26,55 @@ public class PackageRepairCommandGuard implements CommandLifecycleListener {
 
     @Override public Command prepareDelivery(String agentId,Command command) {
         if (!command.hasVulnFix()) return command;
-        if(command.getVulnFix().getFixesList().stream().noneMatch(f -> f.getType()==FixItem.FixType.PACKAGE || f.getType()==FixItem.FixType.WINDOWS_UPDATE)) {
-            Integer packages=jdbc.queryForObject("SELECT count(*) FROM t_fix_task WHERE CAST(id AS TEXT)=? AND type=2",Integer.class,command.getVulnFix().getTaskId());
-            if(packages!=null && packages>0) throw new IllegalArgumentException("软件包任务不能混入或替换为配置修复");
-            return command;
-        }
         long taskId;
         try { taskId=Long.parseLong(command.getVulnFix().getTaskId()); }
-        catch (NumberFormatException e) { throw new IllegalArgumentException("软件包指令缺少有效任务身份"); }
+        catch (NumberFormatException e) { throw new IllegalArgumentException("修复指令缺少有效任务身份"); }
         jdbc.update("UPDATE t_fix_task SET status=status WHERE id=?",taskId);
         var tasks=jdbc.queryForList("""
                 SELECT t.status,t.approved,t.approver_id,t.approved_by,t.window_start,t.window_end,t.started_at,t.type,
                   u.status AS user_status,r.name AS role FROM t_fix_task t
                 LEFT JOIN t_user u ON u.id=t.approved_by LEFT JOIN t_role r ON r.id=u.role_id WHERE t.id=?
                 """,taskId);
-        if (tasks.size()!=1) throw new IllegalArgumentException("软件包任务不存在");
+        if (tasks.size()!=1) throw new IllegalArgumentException("修复任务不存在");
         var task=tasks.get(0);
-        if (!Integer.valueOf(2).equals(asInt(task.get("type"))) || !Integer.valueOf(1).equals(asInt(task.get("status")))
+        Integer taskType=asInt(task.get("type"));
+        if (Integer.valueOf(1).equals(taskType)) return prepareConfigDelivery(agentId,command,taskId,task);
+        if (Integer.valueOf(2).equals(taskType)) return preparePackageDelivery(agentId,command,taskId,task);
+        throw new IllegalArgumentException("不支持的修复任务类型");
+    }
+
+    private Command prepareConfigDelivery(String agentId,Command command,long taskId,Map<String,Object> task) {
+        if (command.getVulnFix().getFixesCount()==0
+                || command.getVulnFix().getFixesList().stream().anyMatch(f -> f.getType()!=FixItem.FixType.CONFIG))
+            throw new IllegalArgumentException("配置修复任务不能混入软件包或更新项");
+        if (!Integer.valueOf(1).equals(asInt(task.get("status"))))
+            throw new IllegalArgumentException("配置修复任务未处于执行状态，停止派发和重推");
+        if (task.get("started_at")==null) throw new IllegalArgumentException("配置修复任务缺少派发时间");
+        Instant deadline=database.readOffsetDateTime(task.get("started_at")).toInstant().plus(Duration.ofMinutes(30));
+        if (!Instant.now().isBefore(deadline))
+            throw new IllegalArgumentException("配置修复任务已超过 30 分钟派发窗口，停止派发和重推");
+        var rebuilt=command.getVulnFix().toBuilder().clearFixes();
+        for (var item:command.getVulnFix().getFixesList()) {
+            var records=jdbc.queryForList(
+                    "SELECT status FROM t_fix_record WHERE task_id=? AND agent_id=? AND ref_id=? AND ref_type='baseline_item' AND command_id=?",
+                    taskId,agentId,item.getRefId(),command.getCmdId());
+            if (records.size()!=1) throw new IllegalArgumentException("配置修复指令目标与持久化任务记录未绑定或不一致");
+            if (!Integer.valueOf(0).equals(asInt(records.get(0).get("status")))) continue;
+            @SuppressWarnings("unchecked") Map<String,Object> parsed=JsonUtils.read(item.getPayload(),Map.class);
+            if (parsed==null || parsed.isEmpty()) throw new IllegalArgumentException("配置修复指令负载非法");
+            var payload=new LinkedHashMap<String,Object>(parsed);
+            payload.put("dispatch_deadline_unix_ms",deadline.toEpochMilli());
+            rebuilt.addFixes(item.toBuilder().setPayload(JsonUtils.write(payload)));
+        }
+        if (rebuilt.getFixesCount()==0) throw new IllegalArgumentException("所有配置修复项已结束，不重复执行");
+        return command.toBuilder().setVulnFix(rebuilt).build();
+    }
+
+    private Command preparePackageDelivery(String agentId,Command command,long taskId,Map<String,Object> task) {
+        if (command.getVulnFix().getFixesList().stream().noneMatch(f -> f.getType()==FixItem.FixType.PACKAGE || f.getType()==FixItem.FixType.WINDOWS_UPDATE)) {
+            throw new IllegalArgumentException("软件包任务不能混入或替换为配置修复");
+        }
+        if (!Integer.valueOf(1).equals(asInt(task.get("status")))
                 || !DatabaseDialect.readBoolean(task.get("approved")) || task.get("approved_by")==null
                 || !task.get("approved_by").equals(task.get("approver_id"))
                 || !Integer.valueOf(1).equals(asInt(task.get("user_status"))) || !List.of("admin","operator").contains(task.get("role")))

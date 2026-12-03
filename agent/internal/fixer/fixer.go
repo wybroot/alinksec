@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"log/slog"
 
@@ -12,12 +13,15 @@ import (
 	"github.com/alinksec/alinksec-agent/internal/windowsupdate"
 )
 
+var nowUnixMilli = func() int64 { return time.Now().UnixMilli() }
+
 // FixSpec 服务端下发的 payload JSON（t_baseline_item.fix_spec + check 合并）
 type FixSpec struct {
-	Risk            string `json:"risk"`             // auto / manual
-	RequiresRestart string `json:"requires_restart"` // 需重启的服务名（仅标记，默认不执行）
-	Steps           []Step `json:"steps"`
-	Check           string `json:"check"` // 复核用 check JSON（重跑基线检查）
+	Risk               string `json:"risk"`             // auto / manual
+	RequiresRestart    string `json:"requires_restart"` // 需重启的服务名（仅标记，默认不执行）
+	Steps              []Step `json:"steps"`
+	Check              string `json:"check"` // 复核用 check JSON（重跑基线检查）
+	DispatchDeadlineMS int64  `json:"dispatch_deadline_unix_ms,omitempty"`
 }
 
 // Run 执行修复任务：逐项 备份 → 执行 → 复核 → 失败回滚。
@@ -57,6 +61,10 @@ func fixOne(f *pb.FixItem, workDir string, log *slog.Logger) *pb.FixResultItem {
 	}
 	if spec.Risk == "manual" {
 		item.Success, item.Log = false, "risk=manual 项不支持自动修复（需人工处理）"
+		return item
+	}
+	if spec.DispatchDeadlineMS <= nowUnixMilli() {
+		item.Success, item.Log = false, "配置修复任务缺少有效派发截止时间或已过期，未执行修复"
 		return item
 	}
 
