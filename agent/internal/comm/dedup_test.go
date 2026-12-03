@@ -751,7 +751,7 @@ func TestCommandDigestAndRetryAcrossRefreshedDeliveryFields(t *testing.T) {
 		close(release)
 		waitForCondition(t, 2*time.Second, func() bool {
 			got := c1.dedup.Get(cmd1.CmdId)
-			return got != nil && got.Stage == pb.RptAck_DONE
+			return got != nil && got.Stage == pb.RptAck_DONE && !c1.fixBusy.Load()
 		}, "vuln_fix did not finish")
 
 		// Post-restart replay with a third token still returns DONE and never re-executes.
