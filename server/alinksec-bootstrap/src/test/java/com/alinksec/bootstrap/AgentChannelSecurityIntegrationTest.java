@@ -607,6 +607,7 @@ class AgentChannelSecurityIntegrationTest {
         String cmdId = commands.dispatch(victim.getAgentId(), Command.newBuilder()
                 .setProtectAction(CmdProtectAction.newBuilder().setAction(CmdProtectAction.Action.ISOLATE_HOST).setIsolationContract(1)), null);
         assertEquals(cmdId, victimStream.nextCommand().getCmdId());
+        await(() -> commandStatus(cmdId) == CommandRepository.ST_SENT);
         for (RptAck.Stage stage : List.of(RptAck.Stage.RECEIVED, RptAck.Stage.RUNNING,
                 RptAck.Stage.DONE, RptAck.Stage.FAILED)) {
             ack(attackerStream, attacker.getAgentId(), cmdId, stage);
@@ -781,7 +782,7 @@ class AgentChannelSecurityIntegrationTest {
         String cmdId = commands.dispatch(agentId, Command.newBuilder()
                 .setCollectNow(CmdCollectNow.newBuilder().addCollectorNames("software")), null);
         assertEquals(cmdId, stream.nextCommand().getCmdId());
-        assertEquals(CommandRepository.ST_SENT, commandStatus(cmdId));
+        await(() -> commandStatus(cmdId) == CommandRepository.ST_SENT);
         return cmdId;
     }
 
