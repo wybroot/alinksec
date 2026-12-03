@@ -1,3 +1,22 @@
+# Review and cross-machine handoff
+
+- Start with `docs/review/README.md` and `docs/review/STATE.md`. Check Git HEAD,
+  worktree changes and the recorded review baseline before trusting a conclusion.
+- The user assigned the oversight agent to review bugs, functionality,
+  deployability and usability, and maintain actionable defect records. Do not
+  implement application fixes unless the user explicitly reassigns that role.
+  Other agents explicitly assigned implementation may implement scoped fixes.
+  This role assignment supersedes earlier implementation instructions for the
+  oversight agent; it does not cancel the remaining backlog.
+- Prefer incremental review: read the relevant issue card, changed files and
+  affected callers/contracts. Expand scope for shared behavior or missing
+  evidence; do not traverse the whole project on every session by default.
+- Update the short state, issue status and evidence before handing off. Follow
+  `docs/review/HANDOFF.md`; keep current conclusions separate from history.
+- Keep handoff records in Git. Distinguish uncommitted, committed, pushed and
+  merged changes. Another computer cannot recover local-only work. Never store
+  credentials, private host details or raw sensitive payloads in these records.
+
 # Local validation constraints
 
 - This machine has approximately 2 GiB of RAM. Avoid memory-heavy validation.
