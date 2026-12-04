@@ -527,3 +527,447 @@ func TestPersistentDedupRejectsPayloadConflictCorruptJournalAndUnwritableIntent(
 		}
 	})
 }
+
+func TestCommandDigestAndRetryAcrossRefreshedDeliveryFields(t *testing.T) {
+	t.Run("signature_update_token_refresh_and_delta_change_replay_cleanly", func(t *testing.T) {
+		workDir := t.TempDir()
+		store, err := newPersistentCmdDedup(workDir, 10, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		initial := &pb.Command{
+			CmdId:    "cmd-sig-retry",
+			IssuedAt: 1000,
+			Payload: &pb.Command_SignatureUpdate{
+				SignatureUpdate: &pb.CmdSignatureUpdate{
+					DbVersion:         "2026120401",
+					DownloadUrl:       "https://console.example:9443/api/virus-db/download?packageKey=full-2026120401&token=tok-1",
+					Sha256:            strings.Repeat("a", 64),
+					UpdateContract:    1,
+					BaseVersion:       "2026120301",
+					DeltaUrl:          "https://console.example:9443/api/virus-db/download?packageKey=delta-1&token=tok-d1",
+					DeltaSha256:       strings.Repeat("b", 64),
+					ContentSha256:     strings.Repeat("c", 64),
+					BaseContentSha256: strings.Repeat("d", 64),
+				},
+			},
+		}
+		d1, err := commandDigest(initial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prev, err := store.CheckOrBegin(initial.CmdId, classifyCommand(initial), d1); err != nil || prev != nil {
+			t.Fatalf("initial CheckOrBegin failed: prev=%v err=%v", prev, err)
+		}
+
+		// In-flight RUNNING retry with refreshed tokens and omitted delta fields returns RUNNING without conflict.
+		retryInFlight := &pb.Command{
+			CmdId:    "cmd-sig-retry",
+			IssuedAt: 2000,
+			Payload: &pb.Command_SignatureUpdate{
+				SignatureUpdate: &pb.CmdSignatureUpdate{
+					DbVersion:      "2026120401",
+					DownloadUrl:    "https://console.example:9443/api/virus-db/download?token=tok-2&packageKey=full-2026120401",
+					Sha256:         strings.Repeat("a", 64),
+					UpdateContract: 1,
+					ContentSha256:  strings.Repeat("c", 64),
+				},
+			},
+		}
+		d2, err := commandDigest(retryInFlight)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d1 != d2 {
+			t.Fatalf("canonical digest drifted across signature token/delta refresh: d1=%s d2=%s", d1, d2)
+		}
+		prev, err := store.CheckOrBegin(retryInFlight.CmdId, classifyCommand(retryInFlight), d2)
+		if err != nil || prev == nil || prev.Stage != pb.RptAck_RUNNING {
+			t.Fatalf("in-flight retry expected RUNNING replay: prev=%+v err=%v", prev, err)
+		}
+
+		// Terminal DONE persists and replays cleanly across agent restart even after heartbeat updated db_version.
+		if err := store.PutDurable(initial.CmdId, &pb.RptAck{CmdId: initial.CmdId, Stage: pb.RptAck_DONE, Message: "updated"}); err != nil {
+			t.Fatal(err)
+		}
+		c2 := persistentTestClient(t, workDir)
+		acks := c2.handleCommand(retryInFlight, nil, context.Background())
+		if len(acks) != 1 || acks[0].Stage != pb.RptAck_DONE || acks[0].Message != "updated" {
+			t.Fatalf("post-restart signature retry failed: %+v", acks)
+		}
+	})
+
+	t.Run("agent_upgrade_token_refresh_replays_running_and_done_without_reexec", func(t *testing.T) {
+		workDir := t.TempDir()
+		c1 := persistentTestClient(t, workDir)
+		initial := &pb.Command{
+			CmdId:    "cmd-upg-retry",
+			IssuedAt: 1000,
+			Payload: &pb.Command_AgentUpgrade{
+				AgentUpgrade: &pb.CmdAgentUpgrade{
+					Version:           "0.0.5",
+					DownloadUrl:       "https://console.example:9443/api/agent-upgrade/download?packageKey=agent-linux-amd64&token=t1",
+					Sha256:            strings.Repeat("1", 64),
+					ExecutionContract: 1,
+				},
+			},
+		}
+		d1, err := commandDigest(initial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prev, err := c1.dedup.CheckOrBegin(initial.CmdId, classifyCommand(initial), d1); err != nil || prev != nil {
+			t.Fatalf("initial CheckOrBegin failed: prev=%v err=%v", prev, err)
+		}
+
+		retry := &pb.Command{
+			CmdId:    "cmd-upg-retry",
+			IssuedAt: 2000,
+			Payload: &pb.Command_AgentUpgrade{
+				AgentUpgrade: &pb.CmdAgentUpgrade{
+					Version:           "0.0.5",
+					DownloadUrl:       "https://console.example:9443/api/agent-upgrade/download?token=t2&packageKey=agent-linux-amd64",
+					Sha256:            strings.Repeat("1", 64),
+					ExecutionContract: 1,
+				},
+			},
+		}
+		acks := c1.handleCommand(retry, nil, context.Background())
+		if len(acks) != 1 || acks[0].Stage != pb.RptAck_RUNNING {
+			t.Fatalf("in-flight upgrade retry expected RUNNING, got %+v", acks)
+		}
+
+		if err := c1.dedup.PutDurable(initial.CmdId, &pb.RptAck{CmdId: initial.CmdId, Stage: pb.RptAck_DONE, Message: "staged"}); err != nil {
+			t.Fatal(err)
+		}
+		c2 := persistentTestClient(t, workDir)
+		acksAfterRestart := c2.handleCommand(retry, nil, context.Background())
+		if len(acksAfterRestart) != 1 || acksAfterRestart[0].Stage != pb.RptAck_DONE || acksAfterRestart[0].Message != "staged" {
+			t.Fatalf("post-restart upgrade retry failed: %+v", acksAfterRestart)
+		}
+	})
+
+	t.Run("virus_scan_decremented_time_limit_replays_cleanly", func(t *testing.T) {
+		workDir := t.TempDir()
+		c := persistentTestClient(t, workDir)
+		initial := &pb.Command{
+			CmdId:    "cmd-vscan-retry",
+			IssuedAt: 1000,
+			Payload: &pb.Command_VirusScan{
+				VirusScan: &pb.CmdVirusScan{
+					TaskId:            "vs-1",
+					Mode:              pb.CmdVirusScan_CUSTOM,
+					Paths:             []string{"/tmp/target"},
+					TimeLimitSec:      7200,
+					ExecutionContract: 2,
+					ExpectedDbVersion: "2026120401",
+					MaxFiles:          100000,
+					MaxTotalBytes:     20 << 30,
+					Engine:            "builtin",
+				},
+			},
+		}
+		d1, err := commandDigest(initial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prev, err := c.dedup.CheckOrBegin(initial.CmdId, classifyCommand(initial), d1); err != nil || prev != nil {
+			t.Fatalf("initial CheckOrBegin failed: prev=%v err=%v", prev, err)
+		}
+
+		retry := proto.Clone(initial).(*pb.Command)
+		retry.IssuedAt = 32000
+		retry.GetVirusScan().TimeLimitSec = 7169
+		acks := c.handleCommand(retry, nil, context.Background())
+		if len(acks) != 1 || acks[0].Stage != pb.RptAck_RUNNING {
+			t.Fatalf("in-flight virus scan retry expected RUNNING, got %+v", acks)
+		}
+
+		if err := c.dedup.PutDurable(initial.CmdId, &pb.RptAck{CmdId: initial.CmdId, Stage: pb.RptAck_DONE, Message: "clean"}); err != nil {
+			t.Fatal(err)
+		}
+		c2 := persistentTestClient(t, workDir)
+		acksDone := c2.handleCommand(retry, nil, context.Background())
+		if len(acksDone) != 1 || acksDone[0].Stage != pb.RptAck_DONE || acksDone[0].Message != "clean" {
+			t.Fatalf("post-restart virus scan retry failed: %+v", acksDone)
+		}
+	})
+
+	t.Run("vuln_fix_package_token_refresh_and_json_key_order_replay_without_reexec", func(t *testing.T) {
+		oldFix := runVulnFix
+		t.Cleanup(func() { runVulnFix = oldFix })
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var calls atomic.Int32
+		runVulnFix = func(taskID string, fixes []*pb.FixItem, workDir string, log *slog.Logger) *pb.RptFixResult {
+			if calls.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			return &pb.RptFixResult{
+				TaskId:  taskID,
+				Results: []*pb.FixResultItem{{RefId: fixes[0].GetRefId(), Success: true, Verified: true, Log: "ok"}},
+			}
+		}
+
+		workDir := t.TempDir()
+		c1 := persistentTestClient(t, workDir)
+		payload1 := `{"repo_type":"deb","pkg_name":"openssl","target_version":"3.0.2-0ubuntu1.18","sha256":"` + strings.Repeat("e", 64) + `","finding_id":"101","dispatch_deadline_unix_ms":1799999999123,"download_url":"https://console.example:9443/api/fix/patches/download?filename=openssl.deb&token=fix-tok-1","inventory":{"contract":2,"source":"dpkg"}}`
+		payload2 := `{"inventory":{"source":"dpkg","contract":2},"download_url":"https://console.example:9443/api/fix/patches/download?token=fix-tok-2&filename=openssl.deb","dispatch_deadline_unix_ms":1799999999123,"finding_id":"101","sha256":"` + strings.Repeat("e", 64) + `","target_version":"3.0.2-0ubuntu1.18","pkg_name":"openssl","repo_type":"deb"}`
+
+		cmd1 := &pb.Command{
+			CmdId:    "cmd-pkgfix-retry",
+			IssuedAt: 1000,
+			Payload: &pb.Command_VulnFix{
+				VulnFix: &pb.CmdVulnFix{
+					TaskId: "55",
+					Fixes:  []*pb.FixItem{{RefId: "101", Type: pb.FixItem_PACKAGE, Payload: payload1}},
+				},
+			},
+		}
+		acks := c1.handleCommand(cmd1, nil, context.Background())
+		if len(acks) != 2 || acks[1].Stage != pb.RptAck_RUNNING {
+			t.Fatalf("initial vuln_fix failed: %+v", acks)
+		}
+		<-started
+
+		// Retry while RUNNING with refreshed download_url token and reordered JSON keys.
+		cmd2 := &pb.Command{
+			CmdId:    "cmd-pkgfix-retry",
+			IssuedAt: 2000,
+			Payload: &pb.Command_VulnFix{
+				VulnFix: &pb.CmdVulnFix{
+					TaskId: "55",
+					Fixes:  []*pb.FixItem{{RefId: "101", Type: pb.FixItem_PACKAGE, Payload: payload2}},
+				},
+			},
+		}
+		retryRunning := c1.handleCommand(cmd2, nil, context.Background())
+		if len(retryRunning) != 1 || retryRunning[0].Stage != pb.RptAck_RUNNING || calls.Load() != 1 {
+			t.Fatalf("in-flight vuln_fix retry failed or re-executed: acks=%+v calls=%d", retryRunning, calls.Load())
+		}
+
+		close(release)
+		waitForCondition(t, 2*time.Second, func() bool {
+			got := c1.dedup.Get(cmd1.CmdId)
+			return got != nil && got.Stage == pb.RptAck_DONE && !c1.fixBusy.Load()
+		}, "vuln_fix did not finish")
+
+		// Post-restart replay with a third token still returns DONE and never re-executes.
+		c2 := persistentTestClient(t, workDir)
+		acksDone := c2.handleCommand(cmd2, nil, context.Background())
+		if len(acksDone) != 1 || acksDone[0].Stage != pb.RptAck_DONE || calls.Load() != 1 {
+			t.Fatalf("post-restart vuln_fix retry failed: acks=%+v calls=%d", acksDone, calls.Load())
+		}
+	})
+
+	t.Run("vuln_fix_config_json_key_reorder_replays_cleanly", func(t *testing.T) {
+		p1 := `{"risk":"auto","dispatch_deadline_unix_ms":1799999999999,"steps":[{"action":"file_line_ensure","path":"/etc/test.conf","line":"ok"}],"check":"{}"}`
+		p2 := `{"check":"{}","steps":[{"path":"/etc/test.conf","line":"ok","action":"file_line_ensure"}],"dispatch_deadline_unix_ms":1799999999999,"risk":"auto"}`
+		c1 := &pb.Command{CmdId: "cfg-1", IssuedAt: 100, Payload: &pb.Command_VulnFix{VulnFix: &pb.CmdVulnFix{TaskId: "77", Fixes: []*pb.FixItem{{RefId: "1", Type: pb.FixItem_CONFIG, Payload: p1}}}}}
+		c2 := &pb.Command{CmdId: "cfg-1", IssuedAt: 200, Payload: &pb.Command_VulnFix{VulnFix: &pb.CmdVulnFix{TaskId: "77", Fixes: []*pb.FixItem{{RefId: "1", Type: pb.FixItem_CONFIG, Payload: p2}}}}}
+		d1, err := commandDigest(c1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d2, err := commandDigest(c2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d1 != d2 {
+			t.Fatalf("config fix digest differed only by JSON key order: %s vs %s", d1, d2)
+		}
+	})
+}
+
+func TestCommandDigestRejectsImmutableFieldTampering(t *testing.T) {
+	assertConflict := func(t *testing.T, orig, tampered *pb.Command) {
+		t.Helper()
+		c := persistentTestClient(t, t.TempDir())
+		dOrig, err := commandDigest(orig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prev, err := c.dedup.CheckOrBegin(orig.CmdId, classifyCommand(orig), dOrig); err != nil || prev != nil {
+			t.Fatalf("CheckOrBegin orig failed: prev=%v err=%v", prev, err)
+		}
+		if err := c.dedup.PutDurable(orig.CmdId, &pb.RptAck{CmdId: orig.CmdId, Stage: pb.RptAck_DONE}); err != nil {
+			t.Fatal(err)
+		}
+		acks := c.handleCommand(tampered, nil, context.Background())
+		if len(acks) != 1 || acks[0].Stage != pb.RptAck_FAILED || acks[0].Message != "command_id_payload_conflict" {
+			t.Fatalf("tampered command was NOT rejected as payload conflict: acks=%+v", acks)
+		}
+	}
+
+	t.Run("signature_update_immutable_mutations", func(t *testing.T) {
+		base := func() *pb.Command {
+			return &pb.Command{
+				CmdId:    "sig-tamper",
+				IssuedAt: 1000,
+				Payload: &pb.Command_SignatureUpdate{
+					SignatureUpdate: &pb.CmdSignatureUpdate{
+						DbVersion:      "2026120401",
+						DownloadUrl:    "https://console.example:9443/api/virus-db/download?packageKey=full-1&token=t1",
+						Sha256:         strings.Repeat("a", 64),
+						UpdateContract: 1,
+						ContentSha256:  strings.Repeat("b", 64),
+					},
+				},
+			}
+		}
+		for _, tc := range []struct {
+			name   string
+			mutate func(*pb.CmdSignatureUpdate)
+		}{
+			{"db_version", func(s *pb.CmdSignatureUpdate) { s.DbVersion = "2026120402" }},
+			{"sha256", func(s *pb.CmdSignatureUpdate) { s.Sha256 = strings.Repeat("f", 64) }},
+			{"content_sha256", func(s *pb.CmdSignatureUpdate) { s.ContentSha256 = strings.Repeat("f", 64) }},
+			{"packageKey", func(s *pb.CmdSignatureUpdate) { s.DownloadUrl = "https://console.example:9443/api/virus-db/download?packageKey=evil-key&token=t2" }},
+			{"download_host", func(s *pb.CmdSignatureUpdate) { s.DownloadUrl = "https://attacker.example:9443/api/virus-db/download?packageKey=full-1&token=t2" }},
+			{"update_contract", func(s *pb.CmdSignatureUpdate) { s.UpdateContract = 2 }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tampered := base()
+				tc.mutate(tampered.GetSignatureUpdate())
+				assertConflict(t, base(), tampered)
+			})
+		}
+	})
+
+	t.Run("agent_upgrade_immutable_mutations", func(t *testing.T) {
+		base := func() *pb.Command {
+			return &pb.Command{
+				CmdId: "upg-tamper",
+				Payload: &pb.Command_AgentUpgrade{
+					AgentUpgrade: &pb.CmdAgentUpgrade{
+						Version:           "0.0.5",
+						DownloadUrl:       "https://console.example:9443/api/agent-upgrade/download?packageKey=agent-1&token=t1",
+						Sha256:            strings.Repeat("1", 64),
+						ExecutionContract: 1,
+					},
+				},
+			}
+		}
+		for _, tc := range []struct {
+			name   string
+			mutate func(*pb.CmdAgentUpgrade)
+		}{
+			{"version", func(u *pb.CmdAgentUpgrade) { u.Version = "0.0.6" }},
+			{"sha256", func(u *pb.CmdAgentUpgrade) { u.Sha256 = strings.Repeat("9", 64) }},
+			{"packageKey", func(u *pb.CmdAgentUpgrade) { u.DownloadUrl = "https://console.example:9443/api/agent-upgrade/download?packageKey=evil&token=t2" }},
+			{"download_host", func(u *pb.CmdAgentUpgrade) { u.DownloadUrl = "https://attacker.example:9443/api/agent-upgrade/download?packageKey=agent-1&token=t2" }},
+			{"execution_contract", func(u *pb.CmdAgentUpgrade) { u.ExecutionContract = 2 }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tampered := base()
+				tc.mutate(tampered.GetAgentUpgrade())
+				assertConflict(t, base(), tampered)
+			})
+		}
+	})
+
+	t.Run("virus_scan_immutable_mutations", func(t *testing.T) {
+		base := func() *pb.Command {
+			return &pb.Command{
+				CmdId: "vscan-tamper",
+				Payload: &pb.Command_VirusScan{
+					VirusScan: &pb.CmdVirusScan{
+						TaskId:            "vs-1",
+						Mode:              pb.CmdVirusScan_CUSTOM,
+						Paths:             []string{"/var/app"},
+						TimeLimitSec:      7200,
+						ExecutionContract: 2,
+						ExpectedDbVersion: "2026120401",
+						MaxFiles:          100000,
+						MaxTotalBytes:     1024,
+						Engine:            "builtin",
+					},
+				},
+			}
+		}
+		for _, tc := range []struct {
+			name   string
+			mutate func(*pb.CmdVirusScan)
+		}{
+			{"paths", func(v *pb.CmdVirusScan) { v.Paths = []string{"/etc"} }},
+			{"engine", func(v *pb.CmdVirusScan) { v.Engine = "clamav" }},
+			{"expected_db_version", func(v *pb.CmdVirusScan) { v.ExpectedDbVersion = "2026120402" }},
+			{"task_id", func(v *pb.CmdVirusScan) { v.TaskId = "vs-2" }},
+			{"max_files", func(v *pb.CmdVirusScan) { v.MaxFiles = 999999 }},
+			{"mode", func(v *pb.CmdVirusScan) { v.Mode = pb.CmdVirusScan_FULL }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tampered := base()
+				tc.mutate(tampered.GetVirusScan())
+				assertConflict(t, base(), tampered)
+			})
+		}
+	})
+
+	t.Run("vuln_fix_immutable_mutations", func(t *testing.T) {
+		pkgBase := func() *pb.Command {
+			return &pb.Command{
+				CmdId: "fix-tamper",
+				Payload: &pb.Command_VulnFix{
+					VulnFix: &pb.CmdVulnFix{
+						TaskId: "55",
+						Fixes: []*pb.FixItem{{
+							RefId:   "101",
+							Type:    pb.FixItem_PACKAGE,
+							Payload: `{"repo_type":"deb","pkg_name":"openssl","target_version":"3.0.2-1","sha256":"` + strings.Repeat("a", 64) + `","finding_id":"101","dispatch_deadline_unix_ms":1799999999123,"download_url":"https://console.example:9443/api/fix/patches/download?filename=openssl.deb&token=t1"}`,
+						}},
+					},
+				},
+			}
+		}
+		for _, tc := range []struct {
+			name    string
+			payload string
+		}{
+			{"pkg_name", `{"repo_type":"deb","pkg_name":"curl","target_version":"3.0.2-1","sha256":"` + strings.Repeat("a", 64) + `","finding_id":"101","dispatch_deadline_unix_ms":1799999999123,"download_url":"https://console.example:9443/api/fix/patches/download?filename=openssl.deb&token=t2"}`},
+			{"target_version", `{"repo_type":"deb","pkg_name":"openssl","target_version":"3.0.9-9","sha256":"` + strings.Repeat("a", 64) + `","finding_id":"101","dispatch_deadline_unix_ms":1799999999123,"download_url":"https://console.example:9443/api/fix/patches/download?filename=openssl.deb&token=t2"}`},
+			{"sha256", `{"repo_type":"deb","pkg_name":"openssl","target_version":"3.0.2-1","sha256":"` + strings.Repeat("b", 64) + `","finding_id":"101","dispatch_deadline_unix_ms":1799999999123,"download_url":"https://console.example:9443/api/fix/patches/download?filename=openssl.deb&token=t2"}`},
+			{"filename", `{"repo_type":"deb","pkg_name":"openssl","target_version":"3.0.2-1","sha256":"` + strings.Repeat("a", 64) + `","finding_id":"101","dispatch_deadline_unix_ms":1799999999123,"download_url":"https://console.example:9443/api/fix/patches/download?filename=evil.deb&token=t2"}`},
+			{"download_host", `{"repo_type":"deb","pkg_name":"openssl","target_version":"3.0.2-1","sha256":"` + strings.Repeat("a", 64) + `","finding_id":"101","dispatch_deadline_unix_ms":1799999999123,"download_url":"https://attacker.example:9443/api/fix/patches/download?filename=openssl.deb&token=t2"}`},
+			{"dispatch_deadline_unix_ms", `{"repo_type":"deb","pkg_name":"openssl","target_version":"3.0.2-1","sha256":"` + strings.Repeat("a", 64) + `","finding_id":"101","dispatch_deadline_unix_ms":1799999999124,"download_url":"https://console.example:9443/api/fix/patches/download?filename=openssl.deb&token=t2"}`},
+			{"finding_id", `{"repo_type":"deb","pkg_name":"openssl","target_version":"3.0.2-1","sha256":"` + strings.Repeat("a", 64) + `","finding_id":"202","dispatch_deadline_unix_ms":1799999999123,"download_url":"https://console.example:9443/api/fix/patches/download?filename=openssl.deb&token=t2"}`},
+		} {
+			t.Run("pkg_"+tc.name, func(t *testing.T) {
+				tampered := pkgBase()
+				tampered.GetVulnFix().GetFixes()[0].Payload = tc.payload
+				assertConflict(t, pkgBase(), tampered)
+			})
+		}
+
+		cfgBase := func() *pb.Command {
+			return &pb.Command{
+				CmdId: "cfg-tamper",
+				Payload: &pb.Command_VulnFix{
+					VulnFix: &pb.CmdVulnFix{
+						TaskId: "88",
+						Fixes: []*pb.FixItem{{
+							RefId:   "1",
+							Type:    pb.FixItem_CONFIG,
+							Payload: `{"risk":"auto","dispatch_deadline_unix_ms":1799999999999,"steps":[{"action":"file_line_ensure","path":"/etc/a","line":"safe"}],"check":"{}"}`,
+						}},
+					},
+				},
+			}
+		}
+		for _, tc := range []struct {
+			name    string
+			payload string
+		}{
+			{"steps_line", `{"risk":"auto","dispatch_deadline_unix_ms":1799999999999,"steps":[{"action":"file_line_ensure","path":"/etc/a","line":"unsafe"}],"check":"{}"}`},
+			{"deadline", `{"risk":"auto","dispatch_deadline_unix_ms":1800000000000,"steps":[{"action":"file_line_ensure","path":"/etc/a","line":"safe"}],"check":"{}"}`},
+		} {
+			t.Run("cfg_"+tc.name, func(t *testing.T) {
+				tampered := cfgBase()
+				tampered.GetVulnFix().GetFixes()[0].Payload = tc.payload
+				assertConflict(t, cfgBase(), tampered)
+			})
+		}
+	})
+}

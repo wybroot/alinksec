@@ -19,10 +19,14 @@ final class VendorAdvisoryIndex {
     static final ObjectMapper JSON = new ObjectMapper(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(40).maxStringLength(2 << 20).build()).build());
-    static final String MONTH_ID="[0-9]{4}-(?i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?:-[A-Z])?";
+    static final String MONTH_TOKEN = "(?i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)";
+    static final String MONTH_ID = "(?:[0-9]{4}-" + MONTH_TOKEN + "|" + MONTH_TOKEN + "-[0-9]{4})(?:-[A-Z])?";
     static String monthId(String id) {
         if (!id.matches(MONTH_ID)) throw invalid();
-        return id.substring(0,5)+id.substring(5,6).toUpperCase(Locale.ROOT)+id.substring(6,8).toLowerCase(Locale.ROOT)+id.substring(8);
+        if (Character.isDigit(id.charAt(0))) {
+            return id.substring(0,5)+id.substring(5,6).toUpperCase(Locale.ROOT)+id.substring(6,8).toLowerCase(Locale.ROOT)+id.substring(8);
+        }
+        return id.substring(0,1).toUpperCase(Locale.ROOT)+id.substring(1,3).toLowerCase(Locale.ROOT)+id.substring(3);
     }
     record Candidate(String id, String address, Instant updated) {}
     static String address(LibraryProperties.Source source) {

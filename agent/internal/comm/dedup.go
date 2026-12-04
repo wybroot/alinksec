@@ -5,8 +5,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,12 +114,87 @@ func commandDigest(cmd *pb.Command) (string, error) {
 		return "", errors.New("clone command failed")
 	}
 	clone.IssuedAt = 0
+	canonicalizeCommandPayload(clone)
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(clone)
 	if err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// canonicalizeCommandPayload normalizes only volatile per-delivery transport
+// fields (short-lived download tokens, optional delta hints, remaining scan
+// budget, JSON key ordering) while keeping every target, digest, scope,
+// contract, and deadline strictly bound.
+func canonicalizeCommandPayload(cmd *pb.Command) {
+	switch p := cmd.GetPayload().(type) {
+	case *pb.Command_AgentUpgrade:
+		if p.AgentUpgrade != nil {
+			p.AgentUpgrade.DownloadUrl = canonicalizeDownloadURL(p.AgentUpgrade.DownloadUrl)
+		}
+	case *pb.Command_SignatureUpdate:
+		if p.SignatureUpdate != nil {
+			p.SignatureUpdate.DownloadUrl = canonicalizeDownloadURL(p.SignatureUpdate.DownloadUrl)
+			p.SignatureUpdate.DeltaUrl = ""
+			p.SignatureUpdate.DeltaSha256 = ""
+			p.SignatureUpdate.BaseVersion = ""
+			p.SignatureUpdate.BaseContentSha256 = ""
+		}
+	case *pb.Command_VirusScan:
+		if p.VirusScan != nil {
+			p.VirusScan.TimeLimitSec = 0
+		}
+	case *pb.Command_VulnFix:
+		if p.VulnFix != nil {
+			for _, item := range p.VulnFix.Fixes {
+				if item == nil {
+					continue
+				}
+				item.Payload = canonicalizeFixItemPayload(item.Type, item.Payload)
+			}
+		}
+	}
+}
+
+func canonicalizeDownloadURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.RawQuery == "" {
+		return raw
+	}
+	q := u.Query()
+	q.Del("token")
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func canonicalizeFixItemPayload(itemType pb.FixItem_FixType, payload string) string {
+	if payload == "" {
+		return ""
+	}
+	dec := json.NewDecoder(strings.NewReader(payload))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return payload
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return payload
+	}
+	if itemType == pb.FixItem_PACKAGE {
+		if rawURL, ok := obj["download_url"].(string); ok {
+			obj["download_url"] = canonicalizeDownloadURL(rawURL)
+		}
+	}
+	canonical, err := json.Marshal(obj)
+	if err != nil {
+		return payload
+	}
+	return string(canonical)
 }
 
 type dedupRecord struct {
