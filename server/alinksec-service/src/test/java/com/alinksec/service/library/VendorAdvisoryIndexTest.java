@@ -41,4 +41,26 @@ class VendorAdvisoryIndexTest {
         var ubuntu=VendorAdvisoryIndex.json(Files.readAllBytes(root.resolve("ubuntu-index.json"))).path("notices");assertEquals(1,ubuntu.size());
         assertTrue(ubuntu.get(0).path("id").asText().matches("USN-[0-9]+-[0-9]+"));
     }
+
+    @Test void microsoftAcceptsBothYearFirstAndMonthFirstUpdateIdsWithoutCollision() throws Exception {
+        byte[] index="""
+                {"value":[
+                  {"ID":"2026-Dec","CurrentReleaseDate":"2026-12-03T01:18:53Z"},
+                  {"ID":"dec-2026","CurrentReleaseDate":"2026-12-03T08:00:00Z"},
+                  {"ID":"2026-Dec-B","CurrentReleaseDate":"2026-12-03T09:00:00Z"}
+                ]}
+                """.getBytes(StandardCharsets.UTF_8);
+        var rows=VendorAdvisoryIndex.microsoft(index,VendorAdvisoryIndex.DEFAULTS.get("msrc-cvrf"),Instant.EPOCH);
+        assertEquals(List.of("2026-Dec","Dec-2026","2026-Dec-B"),rows.stream().map(VendorAdvisoryIndex.Candidate::id).toList());
+        assertEquals("https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/dec-2026",rows.get(1).address());
+
+        var direct=source("msrc-cvrf");
+        direct.setUrl("https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/dec-2026");
+        VendorAdvisoryIndex.validate(direct);
+        assertEquals("Dec-2026",VendorAdvisoryIndex.direct(direct).id());
+
+        for(String bad:List.of("../2026-Dec","Foo-2026","2026-13","Dec-26")) {
+            assertThrows(IllegalArgumentException.class,()->VendorAdvisoryIndex.monthId(bad));
+        }
+    }
 }
