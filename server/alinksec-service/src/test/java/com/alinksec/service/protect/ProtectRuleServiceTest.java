@@ -11,7 +11,10 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -20,11 +23,22 @@ import static org.mockito.Mockito.when;
 
 class ProtectRuleServiceTest {
 
+    private static JdbcTemplate mockCapableAgentJdbc(long createTimeMs, String exe) {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        when(jdbc.queryForList(contains("FROM t_agent"), eq("agent-1")))
+                .thenReturn(List.of(java.util.Map.of("status", 1, "deleted", false, "process_action_contract", 1)));
+        when(jdbc.queryForList(contains("FROM t_asset_process"), eq("agent-1"), anyInt()))
+                .thenReturn(createTimeMs > 0
+                        ? List.of(java.util.Map.of("create_time_ms", createTimeMs, "exe", exe))
+                        : List.of());
+        return jdbc;
+    }
+
     @Test
     void dispatchActionKillRejectsNonPositiveOverflowAndNumericLikeTargets() {
         CommandService commandService = mock(CommandService.class);
         ProtectRuleService service = new ProtectRuleService(
-                mock(JdbcTemplate.class), commandService, mock(PolicyStoreService.class));
+                mockCapableAgentJdbc(1700000000000L, "/usr/bin/malware"), commandService, mock(PolicyStoreService.class));
 
         List<String> invalidTargets = List.of(
                 "",
@@ -70,7 +84,7 @@ class ProtectRuleServiceTest {
         when(commandService.dispatch(eq("agent-1"), any(Command.Builder.class), eq(7L)))
                 .thenReturn("cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7");
         ProtectRuleService service = new ProtectRuleService(
-                mock(JdbcTemplate.class), commandService, mock(PolicyStoreService.class));
+                mockCapableAgentJdbc(1700000001234L, "/usr/bin/malware"), commandService, mock(PolicyStoreService.class));
 
         List<String[]> validCases = List.of(
                 new String[]{"1", "1"},
@@ -94,7 +108,49 @@ class ProtectRuleServiceTest {
             CmdProtectAction action = captured.get(i).getProtectAction();
             assertEquals(CmdProtectAction.Action.KILL_PROCESS, action.getAction());
             assertEquals(validCases.get(i)[1], action.getTarget());
+            assertEquals(1, action.getProcessActionContract());
+            assertTrue(action.getDispatchDeadlineUnixMs() > System.currentTimeMillis());
+            if (i < 3) {
+                assertEquals(1700000001234L, action.getProcessCreateTimeMs());
+                assertEquals("/usr/bin/malware", action.getProcessExe());
+            } else {
+                assertEquals(0L, action.getProcessCreateTimeMs());
+                assertEquals(validCases.get(i)[1], action.getProcessExe());
+            }
         }
+    }
+
+    @Test
+    void dispatchActionKillRequiresContractMissingSnapshotRejectsMismatchAndBoundsDeadline() {
+        CommandService commandService = mock(CommandService.class);
+
+        // Legacy Agent without process_action_contract=1 is rejected.
+        JdbcTemplate legacyJdbc = mock(JdbcTemplate.class);
+        when(legacyJdbc.queryForList(contains("FROM t_agent"), eq("legacy-agent")))
+                .thenReturn(List.of(java.util.Map.of("status", 1, "deleted", false, "process_action_contract", 0)));
+        ProtectRuleService legacyService = new ProtectRuleService(legacyJdbc, commandService, mock(PolicyStoreService.class));
+        assertThrows(IllegalArgumentException.class,
+                () -> legacyService.dispatchAction("legacy-agent", "kill", "4242", "manual", 7L, 1700000001234L, null, 60));
+
+        // PID without processCreateTimeMs and without t_asset_process row is rejected.
+        ProtectRuleService noSnapService = new ProtectRuleService(
+                mockCapableAgentJdbc(0L, ""), commandService, mock(PolicyStoreService.class));
+        assertThrows(IllegalArgumentException.class,
+                () -> noSnapService.dispatchAction("agent-1", "kill", "4242", "manual", 7L));
+
+        // Explicit processCreateTimeMs disagreeing with latest observed snapshot is rejected.
+        ProtectRuleService snapService = new ProtectRuleService(
+                mockCapableAgentJdbc(1700000009999L, "/usr/bin/other"), commandService, mock(PolicyStoreService.class));
+        assertThrows(IllegalArgumentException.class,
+                () -> snapService.dispatchAction("agent-1", "kill", "4242", "manual", 7L, 1700000001234L, "/usr/bin/other", 60));
+
+        // Out-of-range deadlineSec is rejected.
+        assertThrows(IllegalArgumentException.class,
+                () -> snapService.dispatchAction("agent-1", "kill", "4242", "manual", 7L, 1700000009999L, null, 5));
+        assertThrows(IllegalArgumentException.class,
+                () -> snapService.dispatchAction("agent-1", "kill", "4242", "manual", 7L, 1700000009999L, null, 901));
+
+        verifyNoInteractions(commandService);
     }
 
     @Test

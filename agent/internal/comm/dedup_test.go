@@ -97,21 +97,36 @@ func TestClassifyCommandCoversAll14CommandTypes(t *testing.T) {
 func TestPersistentDedupSurvivesRestartAndLostAckWithoutReexecutingDestructiveActions(t *testing.T) {
 	t.Run("kill_process_never_reexecutes_after_restart_or_failed_ack", func(t *testing.T) {
 		oldKill := killProcessByPID
-		t.Cleanup(func() { killProcessByPID = oldKill })
+		oldInstanceKill := killProcessInstance
+		t.Cleanup(func() { killProcessByPID = oldKill; killProcessInstance = oldInstanceKill })
 
 		var calls atomic.Int32
 		killProcessByPID = func(pid int32) bool {
 			calls.Add(1)
 			return pid == 4242
 		}
+		killProcessInstance = func(pid int32, ct int64, exe string) error {
+			calls.Add(1)
+			if pid == 4242 {
+				return nil
+			}
+			return errors.New("process_exited")
+		}
 
+		deadline := time.Now().Add(time.Hour).UnixMilli()
 		workDir := t.TempDir()
 		c1 := persistentTestClient(t, workDir)
 		cmd := &pb.Command{
 			CmdId:    "cmd-kill-4242",
 			IssuedAt: 1000,
 			Payload: &pb.Command_ProtectAction{
-				ProtectAction: &pb.CmdProtectAction{Action: pb.CmdProtectAction_KILL_PROCESS, Target: "4242"},
+				ProtectAction: &pb.CmdProtectAction{
+					Action:                 pb.CmdProtectAction_KILL_PROCESS,
+					Target:                 "4242",
+					ProcessActionContract:  1,
+					ProcessCreateTimeMs:    1700000000000,
+					DispatchDeadlineUnixMs: deadline,
+				},
 			},
 		}
 		acks := c1.handleCommand(cmd, nil, context.Background())
@@ -131,7 +146,13 @@ func TestPersistentDedupSurvivesRestartAndLostAckWithoutReexecutingDestructiveAc
 		failCmd := &pb.Command{
 			CmdId: "cmd-kill-missing",
 			Payload: &pb.Command_ProtectAction{
-				ProtectAction: &pb.CmdProtectAction{Action: pb.CmdProtectAction_KILL_PROCESS, Target: "9999"},
+				ProtectAction: &pb.CmdProtectAction{
+					Action:                 pb.CmdProtectAction_KILL_PROCESS,
+					Target:                 "9999",
+					ProcessActionContract:  1,
+					ProcessCreateTimeMs:    1700000000000,
+					DispatchDeadlineUnixMs: deadline,
+				},
 			},
 		}
 		failAcks := c2.handleCommand(failCmd, nil, context.Background())
@@ -395,9 +416,11 @@ func TestDestructiveRecordsSurviveGeneralLRUEvictionAndFailClosedWhenSaturated(t
 
 	// Wire through Client to verify exact FAILED ACK message on saturation.
 	oldKill := killProcessByPID
-	t.Cleanup(func() { killProcessByPID = oldKill })
+	oldInstanceKill := killProcessInstance
+	t.Cleanup(func() { killProcessByPID = oldKill; killProcessInstance = oldInstanceKill })
 	var killCalls atomic.Int32
 	killProcessByPID = func(int32) bool { killCalls.Add(1); return true }
+	killProcessInstance = func(int32, int64, string) error { killCalls.Add(1); return nil }
 	client := &Client{workDir: workDir, state: &State{AgentID: "a"}, dedup: store2, log: quietCommLogger()}
 	acks := client.handleCommand(d3, nil, context.Background())
 	if len(acks) != 1 || acks[0].Stage != pb.RptAck_FAILED || acks[0].Message != "command_dedup_capacity_exhausted" || killCalls.Load() != 0 {
@@ -406,6 +429,9 @@ func TestDestructiveRecordsSurviveGeneralLRUEvictionAndFailClosedWhenSaturated(t
 
 	// After 24h passes, oldest terminal entry may be evicted for d3.
 	advance(2 * time.Hour)
+	d3.GetProtectAction().ProcessActionContract = 1
+	d3.GetProtectAction().ProcessCreateTimeMs = 1700000000000
+	d3.GetProtectAction().DispatchDeadlineUnixMs = time.Now().Add(time.Hour).UnixMilli()
 	acks = client.handleCommand(d3, nil, context.Background())
 	if len(acks) != 2 || acks[1].Stage != pb.RptAck_DONE || killCalls.Load() != 1 {
 		t.Fatalf("expired destructive entry should allow d3: acks=%+v kills=%d", acks, killCalls.Load())
@@ -419,15 +445,24 @@ func TestDestructiveRecordsSurviveGeneralLRUEvictionAndFailClosedWhenSaturated(t
 func TestPersistentDedupRejectsPayloadConflictCorruptJournalAndUnwritableIntent(t *testing.T) {
 	t.Run("payload_conflict_rejected_while_issued_at_resend_allowed", func(t *testing.T) {
 		oldKill := killProcessByPID
-		t.Cleanup(func() { killProcessByPID = oldKill })
+		oldInstanceKill := killProcessInstance
+		t.Cleanup(func() { killProcessByPID = oldKill; killProcessInstance = oldInstanceKill })
 		var calls atomic.Int32
 		killProcessByPID = func(int32) bool { calls.Add(1); return true }
+		killProcessInstance = func(int32, int64, string) error { calls.Add(1); return nil }
 
+		deadline := time.Now().Add(time.Hour).UnixMilli()
 		c := persistentTestClient(t, t.TempDir())
 		orig := &pb.Command{
 			CmdId:    "cmd-conflict",
 			IssuedAt: 100,
-			Payload:  &pb.Command_ProtectAction{ProtectAction: &pb.CmdProtectAction{Action: pb.CmdProtectAction_KILL_PROCESS, Target: "1001"}},
+			Payload: &pb.Command_ProtectAction{ProtectAction: &pb.CmdProtectAction{
+				Action:                 pb.CmdProtectAction_KILL_PROCESS,
+				Target:                 "1001",
+				ProcessActionContract:  1,
+				ProcessCreateTimeMs:    1700000000000,
+				DispatchDeadlineUnixMs: deadline,
+			}},
 		}
 		if acks := c.handleCommand(orig, nil, context.Background()); len(acks) != 2 || acks[1].Stage != pb.RptAck_DONE || calls.Load() != 1 {
 			t.Fatalf("initial failed: %+v", acks)
@@ -442,7 +477,13 @@ func TestPersistentDedupRejectsPayloadConflictCorruptJournalAndUnwritableIntent(
 		forged := &pb.Command{
 			CmdId:    "cmd-conflict",
 			IssuedAt: 300,
-			Payload:  &pb.Command_ProtectAction{ProtectAction: &pb.CmdProtectAction{Action: pb.CmdProtectAction_KILL_PROCESS, Target: "2002"}},
+			Payload: &pb.Command_ProtectAction{ProtectAction: &pb.CmdProtectAction{
+				Action:                 pb.CmdProtectAction_KILL_PROCESS,
+				Target:                 "2002",
+				ProcessActionContract:  1,
+				ProcessCreateTimeMs:    1700000000000,
+				DispatchDeadlineUnixMs: deadline,
+			}},
 		}
 		acks := c.handleCommand(forged, nil, context.Background())
 		if len(acks) != 1 || acks[0].Stage != pb.RptAck_FAILED || acks[0].Message != "command_id_payload_conflict" || calls.Load() != 1 {

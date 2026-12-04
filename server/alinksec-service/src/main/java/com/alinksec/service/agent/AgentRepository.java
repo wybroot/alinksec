@@ -118,6 +118,10 @@ public class AgentRepository {
         jdbc.update("UPDATE t_agent SET isolation_contract=? WHERE agent_id=?",contract==1?1:0,agentId);
     }
 
+    public void processActionContract(String agentId, int contract) {
+        jdbc.update("UPDATE t_agent SET process_action_contract=? WHERE agent_id=?", contract == 1 ? 1 : 0, agentId);
+    }
+
     public void upgradeContract(String agentId,int contract) {
         jdbc.update("UPDATE t_agent SET upgrade_contract=? WHERE agent_id=?",contract==1?1:0,agentId);
     }

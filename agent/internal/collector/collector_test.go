@@ -46,17 +46,19 @@ func TestSnapshotMarksOnlyRequestedCollectors(t *testing.T) {
 }
 
 type fakeProcessReader struct {
-	pid     int32
-	name    string
-	nameErr error
-	exe     string
-	exeErr  error
-	cmd     []string
-	cmdErr  error
-	user    string
-	userErr error
-	rss     uint64
-	memErr  error
+	pid           int32
+	name          string
+	nameErr       error
+	exe           string
+	exeErr        error
+	cmd           []string
+	cmdErr        error
+	user          string
+	userErr       error
+	rss           uint64
+	memErr        error
+	createTime    int64
+	createTimeErr error
 }
 
 func (f fakeProcessReader) PID() int32                    { return f.pid }
@@ -64,6 +66,7 @@ func (f fakeProcessReader) Name() (string, error)         { return f.name, f.nam
 func (f fakeProcessReader) Exe() (string, error)          { return f.exe, f.exeErr }
 func (f fakeProcessReader) CmdlineSlice() ([]string, error) { return f.cmd, f.cmdErr }
 func (f fakeProcessReader) Username() (string, error)     { return f.user, f.userErr }
+func (f fakeProcessReader) CreateTime() (int64, error)    { return f.createTime, f.createTimeErr }
 func (f fakeProcessReader) MemoryInfo() (*process.MemoryInfoStat, error) {
 	if f.memErr != nil {
 		return nil, f.memErr
@@ -203,7 +206,7 @@ func TestCollectProcessesDistinguishesVanishedKernelAndFieldFailures(t *testing.
 	t.Run("vanished_kernel_thread_and_unmapped_uid_remain_complete", func(t *testing.T) {
 		listProcessReaders = func() ([]processReader, error) {
 			return []processReader{
-				fakeProcessReader{pid: 10, name: "worker", exe: "/usr/bin/worker", cmd: []string{"worker", "--token=secret"}, user: "svc", rss: 2048},
+				fakeProcessReader{pid: 10, name: "worker", exe: "/usr/bin/worker", cmd: []string{"worker", "--token=secret"}, user: "svc", rss: 2048, createTime: 1700000001234},
 				fakeProcessReader{pid: 11, nameErr: process.ErrorProcessNotRunning},
 				fakeProcessReader{pid: 12, name: "shortlived", cmd: []string{"shortlived"}, rss: 100, exeErr: syscall.ESRCH},
 				fakeProcessReader{pid: 2, name: "kworker/0:1", user: "root", rss: 0, exeErr: &os.PathError{Op: "readlink", Path: "/proc/2/exe", Err: os.ErrNotExist}},
@@ -217,7 +220,7 @@ func TestCollectProcessesDistinguishesVanishedKernelAndFieldFailures(t *testing.
 		if len(snap.Processes) != 3 {
 			t.Fatalf("got %d processes, want 3: %+v", len(snap.Processes), snap.Processes)
 		}
-		if snap.Processes[0].Cmdline != "worker --token=***" || snap.Processes[1].Exe != "" || snap.Processes[2].User != "uid:10001" {
+		if snap.Processes[0].Cmdline != "worker --token=***" || snap.Processes[0].CreateTimeMs != 1700000001234 || snap.Processes[1].Exe != "" || snap.Processes[2].User != "uid:10001" {
 			t.Fatalf("unexpected process rows: %+v", snap.Processes)
 		}
 	})

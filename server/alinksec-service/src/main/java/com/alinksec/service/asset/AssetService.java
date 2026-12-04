@@ -143,8 +143,8 @@ public class AssetService {
         }
         if (legacyFullSnapshot || collected.contains("processes")) {
             for (var p : snapshot.getProcessesList()) {
-                jdbc.update("INSERT INTO t_asset_process (agent_id, pid, name, exe, cmdline, username, rss_bytes) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        agentId, p.getPid(), p.getName(), p.getExe(), p.getCmdline(), p.getUser(), p.getRssBytes());
+                jdbc.update("INSERT INTO t_asset_process (agent_id, pid, name, exe, cmdline, username, rss_bytes, create_time_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        agentId, p.getPid(), p.getName(), p.getExe(), p.getCmdline(), p.getUser(), p.getRssBytes(), Math.max(0L, p.getCreateTimeMs()));
             }
         }
         if (legacyFullSnapshot || collected.contains("containers") || partialContainers) {

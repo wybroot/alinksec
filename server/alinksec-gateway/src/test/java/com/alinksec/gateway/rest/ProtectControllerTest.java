@@ -18,6 +18,8 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -31,8 +33,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class ProtectControllerTest {
 
     private MockMvc buildMvc(CommandService commandService) {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        when(jdbc.queryForList(contains("FROM t_agent"), eq("a1")))
+                .thenReturn(List.of(java.util.Map.of("status", 1, "deleted", false, "process_action_contract", 1)));
+        when(jdbc.queryForList(contains("FROM t_asset_process"), eq("a1"), anyInt()))
+                .thenReturn(List.of(java.util.Map.of("create_time_ms", 1700000004242L, "exe", "/tmp/evil")));
         ProtectRuleService ruleService = new ProtectRuleService(
-                mock(JdbcTemplate.class), commandService, mock(PolicyStoreService.class));
+                jdbc, commandService, mock(PolicyStoreService.class));
         ProtectController controller = new ProtectController(
                 mock(JdbcTemplate.class),
                 ruleService,
@@ -61,7 +68,9 @@ class ProtectControllerTest {
                 "{\"agentId\":\"a1\",\"action\":\"kill\",\"target\":\"123abc\"}",
                 "{\"agentId\":\"a1\",\"action\":\"kill\",\"target\":1.5}",
                 "{\"agentId\":\"a1\",\"action\":\"kill\",\"target\":\"\"}",
-                "{\"agentId\":\"a1\",\"action\":\"kill\",\"target\":{}}"
+                "{\"agentId\":\"a1\",\"action\":\"kill\",\"target\":{}}",
+                "{\"agentId\":\"a1\",\"action\":\"kill\",\"target\":4242,\"processCreateTimeMs\":\"bad\"}",
+                "{\"agentId\":\"a1\",\"action\":\"kill\",\"target\":4242,\"deadlineSec\":5}"
         );
 
         for (String payload : invalidPayloads) {
@@ -105,6 +114,8 @@ class ProtectControllerTest {
         verify(commandService, times(4)).dispatch(eq("a1"), captor.capture(), eq(7L));
         List<Command.Builder> dispatched = captor.getAllValues();
         assertEquals("4242", dispatched.get(0).getProtectAction().getTarget());
+        assertEquals(1700000004242L, dispatched.get(0).getProtectAction().getProcessCreateTimeMs());
+        assertEquals(1, dispatched.get(0).getProtectAction().getProcessActionContract());
         assertEquals("4242", dispatched.get(1).getProtectAction().getTarget());
         assertEquals("/tmp/evil", dispatched.get(2).getProtectAction().getTarget());
         assertEquals("C:\\Temp\\evil.exe", dispatched.get(3).getProtectAction().getTarget());

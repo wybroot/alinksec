@@ -252,8 +252,13 @@ func sensitiveArgument(name string) bool {
 type killableProcess interface {
 	PID() int32
 	Exe() (string, error)
+	CreateTime() (int64, error)
 	Children() ([]killableProcess, error)
 	Kill() error
+}
+
+type verifiedKiller interface {
+	KillVerified(expectedCreateTimeMS int64, expectedExe string) error
 }
 
 type gopsutilProcess struct {
@@ -266,6 +271,14 @@ func (g gopsutilProcess) PID() int32 {
 
 func (g gopsutilProcess) Exe() (string, error) {
 	return g.p.Exe()
+}
+
+func (g gopsutilProcess) CreateTime() (int64, error) {
+	return g.p.CreateTime()
+}
+
+func (g gopsutilProcess) KillVerified(expectedCreateTimeMS int64, expectedExe string) error {
+	return osKillVerifiedProcess(g.p, expectedCreateTimeMS, expectedExe)
 }
 
 func (g gopsutilProcess) Children() ([]killableProcess, error) {
@@ -422,6 +435,128 @@ func KillProcess(pid int32) bool {
 		return false
 	}
 	return killProcessTree(p, map[int32]struct{}{})
+}
+
+type processInstanceRef struct {
+	proc       killableProcess
+	pid        int32
+	createTime int64
+}
+
+// SameExecutablePath compares two executable paths using host OS case semantics.
+func SameExecutablePath(expected, actual string) bool {
+	expClean := filepath.Clean(strings.TrimSpace(expected))
+	actClean := filepath.Clean(strings.TrimSpace(actual))
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(expClean, actClean)
+	}
+	return expClean == actClean
+}
+
+func verifyProcessInstance(p killableProcess, expectedCreateTimeMS int64, expectedExe string) error {
+	if p == nil {
+		return fmt.Errorf("process_exited: nil process handle")
+	}
+	ct, err := p.CreateTime()
+	if err != nil || ct <= 0 {
+		return fmt.Errorf("process_identity_unverifiable: %v", err)
+	}
+	if ct != expectedCreateTimeMS {
+		return fmt.Errorf("process_instance_mismatch: expected create_time_ms=%d got=%d", expectedCreateTimeMS, ct)
+	}
+	if strings.TrimSpace(expectedExe) != "" {
+		actualExe, err := p.Exe()
+		if err != nil || strings.TrimSpace(actualExe) == "" {
+			return fmt.Errorf("process_exe_unverifiable: %v", err)
+		}
+		if !SameExecutablePath(expectedExe, actualExe) {
+			return fmt.Errorf("process_exe_mismatch: expected %q got %q", expectedExe, actualExe)
+		}
+	}
+	return nil
+}
+
+func collectInstanceDescendants(p killableProcess, rootCreateTimeMS int64, seen map[int32]struct{}) []processInstanceRef {
+	children, err := p.Children()
+	if err != nil {
+		return nil
+	}
+	var out []processInstanceRef
+	for _, child := range children {
+		if child == nil {
+			continue
+		}
+		cpid := child.PID()
+		if validateKillPID(cpid) != nil {
+			continue
+		}
+		if _, ok := seen[cpid]; ok {
+			continue
+		}
+		ct, err := child.CreateTime()
+		if err != nil || ct <= 0 || ct < rootCreateTimeMS {
+			continue
+		}
+		seen[cpid] = struct{}{}
+		out = append(out, collectInstanceDescendants(child, rootCreateTimeMS, seen)...)
+		out = append(out, processInstanceRef{proc: child, pid: cpid, createTime: ct})
+	}
+	return out
+}
+
+// KillProcessInstance binds manual termination to a specific process start time
+// (and optional executable path), mitigating PID-reuse TOCTOU races across
+// descendant enumeration and root termination.
+func KillProcessInstance(pid int32, expectedCreateTimeMS int64, expectedExe string) error {
+	if err := validateKillPID(pid); err != nil {
+		return err
+	}
+	if expectedCreateTimeMS <= 0 {
+		return fmt.Errorf("process_instance_binding_required: expected create_time_ms must be positive")
+	}
+	root, err := lookupProcess(pid)
+	if err != nil || root == nil {
+		return fmt.Errorf("process_exited: pid %d not found", pid)
+	}
+	if err := verifyProcessInstance(root, expectedCreateTimeMS, expectedExe); err != nil {
+		return err
+	}
+
+	seen := map[int32]struct{}{pid: {}}
+	descendants := collectInstanceDescendants(root, expectedCreateTimeMS, seen)
+
+	// Re-verify root instance before touching any descendant.
+	freshRoot, err := lookupProcess(pid)
+	if err != nil || freshRoot == nil {
+		return fmt.Errorf("process_exited: pid %d exited before termination", pid)
+	}
+	if err := verifyProcessInstance(freshRoot, expectedCreateTimeMS, expectedExe); err != nil {
+		return err
+	}
+
+	for _, ref := range descendants {
+		if err := verifyProcessInstance(ref.proc, ref.createTime, ""); err != nil {
+			continue
+		}
+		if vk, ok := ref.proc.(verifiedKiller); ok {
+			_ = vk.KillVerified(ref.createTime, "")
+		} else {
+			_ = ref.proc.Kill()
+		}
+	}
+
+	// Final re-check immediately before killing root (kernel pidfd / handle pinned when supported).
+	freshRoot, err = lookupProcess(pid)
+	if err != nil || freshRoot == nil {
+		return fmt.Errorf("process_exited: pid %d exited before termination", pid)
+	}
+	if err := verifyProcessInstance(freshRoot, expectedCreateTimeMS, expectedExe); err != nil {
+		return err
+	}
+	if vk, ok := freshRoot.(verifiedKiller); ok {
+		return vk.KillVerified(expectedCreateTimeMS, expectedExe)
+	}
+	return freshRoot.Kill()
 }
 
 func killProcessTree(p killableProcess, seen map[int32]struct{}) bool {

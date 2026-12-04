@@ -3,6 +3,7 @@ package com.alinksec.service.protect;
 import com.alinksec.proto.CmdProtectAction;
 import com.alinksec.proto.Command;
 import com.alinksec.service.command.CommandService;
+import com.alinksec.service.config.DatabaseDialect;
 import com.alinksec.common.util.JsonUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -10,8 +11,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.ColumnMapRowMapper;
 import org.springframework.stereotype.Service;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * 防护策略与安全处置（docs/05 §2）：
@@ -20,6 +23,11 @@ import java.util.Map;
  */
 @Service
 public class ProtectRuleService {
+
+    public static final int PROCESS_ACTION_CONTRACT = 1;
+    public static final int DEFAULT_KILL_DEADLINE_SECONDS = 300;
+    public static final int MIN_KILL_DEADLINE_SECONDS = 10;
+    public static final int MAX_KILL_DEADLINE_SECONDS = 900;
 
     private static final Logger log = LoggerFactory.getLogger(ProtectRuleService.class);
 
@@ -106,24 +114,127 @@ public class ProtectRuleService {
 
     /** 下发安全处置指令 */
     public String dispatchAction(String agentId, String action, String target, String reason, Long issuedBy) {
+        return dispatchAction(agentId, action, target, reason, issuedBy, null, null, null);
+    }
+
+    /** 下发绑定进程实例标识与有效期限的安全处置指令 */
+    public String dispatchAction(String agentId, String action, String target, String reason, Long issuedBy,
+                                 Long processCreateTimeMs, String processExe, Integer deadlineSec) {
         CmdProtectAction.Action act = switch (action) {
             case "kill" -> CmdProtectAction.Action.KILL_PROCESS;
             case "isolate" -> CmdProtectAction.Action.ISOLATE_HOST;
             case "restore" -> CmdProtectAction.Action.RESTORE_ISOLATION;
             default -> throw new IllegalArgumentException("不支持的动作: " + action);
         };
-        String normalizedTarget = act == CmdProtectAction.Action.KILL_PROCESS
-                ? validateKillTarget(target)
-                : (target == null ? "" : target);
-        String cmdId = commandService.dispatch(agentId, Command.newBuilder()
-                .setProtectAction(CmdProtectAction.newBuilder()
-                        .setAction(act)
-                        .setIsolationContract(act == CmdProtectAction.Action.ISOLATE_HOST ? 1 : 0)
-                        .setTarget(normalizedTarget)
-                        .setReason(reason == null ? "" : reason)),
-                issuedBy);
-        log.info("安全处置已下发: agent={} action={} target={}", agentId, action, normalizedTarget);
+        if (act != CmdProtectAction.Action.KILL_PROCESS) {
+            String normalizedTarget = target == null ? "" : target;
+            String cmdId = commandService.dispatch(agentId, Command.newBuilder()
+                    .setProtectAction(CmdProtectAction.newBuilder()
+                            .setAction(act)
+                            .setIsolationContract(act == CmdProtectAction.Action.ISOLATE_HOST ? 1 : 0)
+                            .setTarget(normalizedTarget)
+                            .setReason(reason == null ? "" : reason)),
+                    issuedBy);
+            log.info("安全处置已下发: agent={} action={} target={}", agentId, action, normalizedTarget);
+            return cmdId;
+        }
+
+        String normalizedTarget = validateKillTarget(target);
+        int ttlSec = deadlineSec == null ? DEFAULT_KILL_DEADLINE_SECONDS : deadlineSec;
+        if (ttlSec < MIN_KILL_DEADLINE_SECONDS || ttlSec > MAX_KILL_DEADLINE_SECONDS) {
+            throw new IllegalArgumentException("kill 有效期限必须在 " + MIN_KILL_DEADLINE_SECONDS
+                    + " 至 " + MAX_KILL_DEADLINE_SECONDS + " 秒之间");
+        }
+        String boundExe = validateProcessExe(processExe);
+        requireProcessActionContract(agentId);
+
+        long boundCreateTimeMs = 0L;
+        if (normalizedTarget.matches("[1-9][0-9]*")) {
+            int pid = Integer.parseInt(normalizedTarget);
+            var observed = jdbc.queryForList("""
+                    SELECT create_time_ms, exe FROM t_asset_process
+                    WHERE agent_id = ? AND pid = ? ORDER BY updated_at DESC LIMIT 1
+                    """, agentId, pid);
+            long snapshotCreateTime = observed.isEmpty() || !(observed.get(0).get("create_time_ms") instanceof Number n)
+                    ? 0L : n.longValue();
+            String snapshotExe = observed.isEmpty() || observed.get(0).get("exe") == null
+                    ? "" : String.valueOf(observed.get(0).get("exe")).trim();
+
+            if (processCreateTimeMs != null) {
+                if (processCreateTimeMs <= 0) {
+                    throw new IllegalArgumentException("processCreateTimeMs 必须为正整数时间戳");
+                }
+                if (snapshotCreateTime > 0 && snapshotCreateTime != processCreateTimeMs) {
+                    throw new IllegalArgumentException("目标 PID 对应的进程实例已变化，请刷新主机进程列表后重新确认");
+                }
+                if (!boundExe.isEmpty() && !snapshotExe.isEmpty() && !Objects.equals(boundExe, snapshotExe)) {
+                    throw new IllegalArgumentException("目标 PID 对应的可执行路径已变化，请刷新主机进程列表后重新确认");
+                }
+                boundCreateTimeMs = processCreateTimeMs;
+                if (boundExe.isEmpty() && !snapshotExe.isEmpty()) {
+                    boundExe = snapshotExe;
+                }
+            } else if (snapshotCreateTime > 0) {
+                boundCreateTimeMs = snapshotCreateTime;
+                if (boundExe.isEmpty() && !snapshotExe.isEmpty()) {
+                    boundExe = snapshotExe;
+                }
+            } else {
+                throw new IllegalArgumentException("按 PID 终止进程必须绑定明确的进程启动时间（processCreateTimeMs），请刷新主机进程列表后重试");
+            }
+        } else {
+            boundExe = normalizedTarget;
+        }
+
+        long deadlineMs = Instant.now().plusSeconds(ttlSec).toEpochMilli();
+        CmdProtectAction.Builder pa = CmdProtectAction.newBuilder()
+                .setAction(act)
+                .setTarget(normalizedTarget)
+                .setReason(reason == null ? "" : reason)
+                .setProcessActionContract(PROCESS_ACTION_CONTRACT)
+                .setDispatchDeadlineUnixMs(deadlineMs);
+        if (boundCreateTimeMs > 0) {
+            pa.setProcessCreateTimeMs(boundCreateTimeMs);
+        }
+        if (!boundExe.isEmpty()) {
+            pa.setProcessExe(boundExe);
+        }
+        String cmdId = commandService.dispatch(agentId, Command.newBuilder().setProtectAction(pa), issuedBy);
+        log.info("安全处置已下发: agent={} action={} target={} createTimeMs={} deadlineMs={}",
+                agentId, action, normalizedTarget, boundCreateTimeMs, deadlineMs);
         return cmdId;
+    }
+
+    private void requireProcessActionContract(String agentId) {
+        var rows = jdbc.queryForList("""
+                SELECT status, deleted, process_action_contract FROM t_agent WHERE agent_id = ?
+                """, agentId);
+        if (rows.size() != 1) {
+            throw new IllegalArgumentException("目标主机不存在: " + agentId);
+        }
+        var host = rows.get(0);
+        int status = host.get("status") instanceof Number n ? n.intValue() : -1;
+        boolean deleted = DatabaseDialect.readBoolean(host.get("deleted"));
+        int contract = host.get("process_action_contract") instanceof Number n ? n.intValue() : 0;
+        if (deleted || status == 4) {
+            throw new IllegalArgumentException("目标主机已禁用或已删除，拒绝下发高风险处置");
+        }
+        if (contract != PROCESS_ACTION_CONTRACT) {
+            throw new IllegalArgumentException("目标主机 Agent 未上报进程实例核验契约 1，拒绝执行高风险进程终止；请先升级并连接支持实例绑定的 Agent");
+        }
+    }
+
+    private static String validateProcessExe(String processExe) {
+        if (processExe == null) {
+            return "";
+        }
+        for (int i = 0; i < processExe.length(); i++) {
+            char ch = processExe.charAt(i);
+            if (ch < 0x20 || ch == 0x7f) {
+                throw new IllegalArgumentException("processExe 包含非法控制字符");
+            }
+        }
+        return processExe.trim();
     }
 
     /**

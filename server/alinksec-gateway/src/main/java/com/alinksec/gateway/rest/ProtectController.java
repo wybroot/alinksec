@@ -127,13 +127,56 @@ public class ProtectController {
         if (reason == null) {
             reason = "";
         }
+        Long processCreateTimeMs = asOptionalLong(body.get("processCreateTimeMs"), "processCreateTimeMs");
+        String processExe = asStringField(body.get("processExe"), "processExe");
+        Integer deadlineSec = asOptionalInt(body.get("deadlineSec"), "deadlineSec");
         Long uid = AuditContext.actorUid(request);
-        String summary = "action=" + action;
+        String summary = "kill".equals(action)
+                ? ("action=kill target=" + target + (processCreateTimeMs != null ? " createTimeMs=" + processCreateTimeMs : ""))
+                : "action=" + action;
         String finalReason = reason;
         String cmdId = AuditContext.runCritical(auditService, request, "protect_action", "agent", agentId, summary,
-                () -> protectRuleService.dispatchAction(agentId, action, target, finalReason, uid),
+                () -> protectRuleService.dispatchAction(agentId, action, target, finalReason, uid,
+                        processCreateTimeMs, processExe, deadlineSec),
                 null, id -> id, null);
         return ApiResult.ok(Map.of("dispatched", true, "cmdId", cmdId));
+    }
+
+    private static Long asOptionalLong(Object raw, String name) {
+        if (raw == null) {
+            return null;
+        }
+        if (raw instanceof Integer || raw instanceof Long) {
+            return ((Number) raw).longValue();
+        }
+        if (raw instanceof String s && !s.isBlank()) {
+            try {
+                return Long.parseLong(s.trim());
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(name + " 必须为整数");
+            }
+        }
+        throw new IllegalArgumentException(name + " 必须为整数");
+    }
+
+    private static Integer asOptionalInt(Object raw, String name) {
+        if (raw == null) {
+            return null;
+        }
+        if (raw instanceof Integer i) {
+            return i;
+        }
+        if (raw instanceof Long l && l >= Integer.MIN_VALUE && l <= Integer.MAX_VALUE) {
+            return l.intValue();
+        }
+        if (raw instanceof String s && !s.isBlank()) {
+            try {
+                return Integer.parseInt(s.trim());
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(name + " 必须为整数");
+            }
+        }
+        throw new IllegalArgumentException(name + " 必须为整数");
     }
 
     private static String asStringField(Object raw, String name) {
