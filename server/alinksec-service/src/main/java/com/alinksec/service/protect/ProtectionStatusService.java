@@ -29,7 +29,9 @@ public class ProtectionStatusService {
     private static final Set<String> ENGINE_ISSUES = Set.of(
             "", "no_enabled_rules", "events_dropped", "fallback_polling", "unsupported_os",
             "no_watched_files", "firewall_reset_pending", "decoy_disabled", "no_decoys_deployed",
-            "writer_evidence_unavailable");
+            "writer_evidence_unavailable",
+            "auth_log_unavailable", "auth_log_missing", "auth_log_unreadable",
+            "auth_log_not_regular", "auth_log_cursor_invalid");
     private static final Set<String> FILTER_STATES = Set.of(
             "all", "effective", "outdated", "failed", "offline", "unsupported", "degraded", "stale", "unknown", "unavailable", "disabled");
     private static final long MAX_TIMESTAMP_MS = 4102444800000L;
@@ -632,8 +634,20 @@ public class ProtectionStatusService {
         } else if (activeOnHost && ("ready".equals(engState) || "degraded".equals(engState)
                 || ("unavailable".equals(engState) && ruleStatesByEngine.getOrDefault(engineKey, Map.of()).containsKey(ruleId)))) {
             String resolvedState = ruleStatesByEngine.getOrDefault(engineKey, Map.of()).getOrDefault(ruleId, engState);
+            Map<String, String> engineRuleActions = ruleActionsByEngine.getOrDefault(engineKey, Map.of());
             String defaultAction = eng == null ? "none" : String.valueOf(eng.get("applied_action"));
-            String resolvedAction = ruleActionsByEngine.getOrDefault(engineKey, Map.of()).getOrDefault(ruleId, defaultAction);
+            String resolvedAction;
+            if (engineRuleActions.containsKey(ruleId)) {
+                resolvedAction = engineRuleActions.get(ruleId);
+            } else if ("windows_login".equals(engineKey)
+                    || activeRuleIdsByEngine.getOrDefault(engineKey, Set.of()).size() <= 1
+                    || "none".equals(defaultAction)
+                    || "alert_only".equals(defaultAction)) {
+                resolvedAction = defaultAction;
+            } else {
+                // Multi-rule engines without per-rule action telemetry cannot infer individual rule actions from the strongest engine summary.
+                resolvedAction = "unknown";
+            }
             if ("ready".equals(resolvedState)) {
                 state = "effective";
                 effectiveAction = resolvedAction;
@@ -646,6 +660,10 @@ public class ProtectionStatusService {
         } else {
             state = "unavailable".equals(engState) || "disabled".equals(engState) ? engState : "unavailable";
         }
+
+        String issue = ("unavailable".equals(state) || "degraded".equals(state)) && eng != null
+                ? String.valueOf(eng.getOrDefault("issue", ""))
+                : "";
 
         var map = new LinkedHashMap<String, Object>();
         map.put("rule_id", ruleId);
@@ -662,6 +680,7 @@ public class ProtectionStatusService {
         map.put("active_on_host", activeOnHost);
         map.put("effective_action", effectiveAction);
         map.put("state", state);
+        map.put("issue", issue);
         return map;
     }
 

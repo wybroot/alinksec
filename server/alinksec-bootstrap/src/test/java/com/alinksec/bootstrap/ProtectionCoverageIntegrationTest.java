@@ -275,6 +275,7 @@ class ProtectionCoverageIntegrationTest {
         degDecoy.put("action", "isolate_only");
         degDecoy.put("dependency", "linux_writer_unavailable");
         degDecoy.put("issue", "writer_evidence_unavailable");
+        degDecoy.put("rule_actions", Map.of("PR-0010", "isolate_only", "PR-0011", "isolate_only"));
         service.heartbeat(degraded, RptHeartbeat.newBuilder()
                 .setProtectionStatusContract(1)
                 .setProtectionStatus(JsonUtils.write(degPayload))
@@ -358,5 +359,118 @@ class ProtectionCoverageIntegrationTest {
         badDecoy.put("rule_actions", Map.of("PR-0011", "bogus_action"));
         assertThrows(IllegalArgumentException.class, () -> service.heartbeat(mixedId,
                 RptHeartbeat.newBuilder().setProtectionStatusContract(1).setProtectionStatus(JsonUtils.write(badRuleAction)).build()));
+    }
+
+    @Test
+    void reportsIndependentRuleActionsForProcessFileLoginAndHandlesUnavailableAuthLog() {
+        long now = System.currentTimeMillis();
+        String expected = "v" + jdbc.queryForObject("SELECT version FROM t_policy_state WHERE id = 1", Long.class);
+
+        String procAlertId = "PR-REV017-PROC-ALERT";
+        String procKillId = "PR-REV017-PROC-KILL";
+        String fileAlertId = "PR-REV017-FILE-ALERT";
+        String fileRestoreId = "PR-REV017-FILE-RESTORE";
+        String loginAlertId = "PR-REV017-LOGIN-ALERT";
+        String loginBlockId = "PR-REV017-LOGIN-BLOCK";
+        tempRules.addAll(List.of(procAlertId, procKillId, fileAlertId, fileRestoreId, loginAlertId, loginBlockId));
+
+        jdbc.update("INSERT INTO t_protect_rule(rule_id,name,type,match,actions,severity,enabled,built_in) VALUES(?,?,?,?,?,?,TRUE,FALSE)",
+                procAlertId, "rev017 proc alert", "process", "{\"exe_regex\":\"nc\"}", "[\"alert\"]", 2);
+        jdbc.update("INSERT INTO t_protect_rule(rule_id,name,type,match,actions,severity,enabled,built_in) VALUES(?,?,?,?,?,?,TRUE,FALSE)",
+                procKillId, "rev017 proc kill", "process", "{\"exe_regex\":\"xmrig\"}", "[\"kill\",\"alert\"]", 4);
+        jdbc.update("INSERT INTO t_protect_rule(rule_id,name,type,match,actions,severity,enabled,built_in) VALUES(?,?,?,?,?,?,TRUE,FALSE)",
+                fileAlertId, "rev017 file alert", "file_integrity", "{\"platforms\":[\"linux\"],\"paths\":[\"/etc/hosts\"]}", "[\"alert\"]", 2);
+        jdbc.update("INSERT INTO t_protect_rule(rule_id,name,type,match,actions,severity,enabled,built_in) VALUES(?,?,?,?,?,?,TRUE,FALSE)",
+                fileRestoreId, "rev017 file restore", "file_integrity", "{\"platforms\":[\"linux\"],\"paths\":[\"/etc/sudoers\"]}", "[\"restore\"]", 4);
+        jdbc.update("INSERT INTO t_protect_rule(rule_id,name,type,match,actions,severity,enabled,built_in) VALUES(?,?,?,?,?,?,TRUE,FALSE)",
+                loginAlertId, "rev017 login alert", "login", "{\"platforms\":[\"linux\"],\"failure_threshold\":5}", "[\"alert\"]", 2);
+        jdbc.update("INSERT INTO t_protect_rule(rule_id,name,type,match,actions,severity,enabled,built_in) VALUES(?,?,?,?,?,?,TRUE,FALSE)",
+                loginBlockId, "rev017 login block", "login", "{\"platforms\":[\"linux\"],\"failure_threshold\":3}", "[\"block_ip\"]", 4);
+
+        // 1. Mixed rule_actions reported honestly per rule even when engine strongest action is kill/restore/block_ip.
+        String mixedHost = addAgent("rev017-mixed", 1, 1, true);
+        var mixedPayload = healthyPayload(expected, "applied", expected, "", now);
+        @SuppressWarnings("unchecked")
+        var mixedEngines = (Map<String, Object>) mixedPayload.get("engines");
+        @SuppressWarnings("unchecked")
+        var proc = (Map<String, Object>) mixedEngines.get("process");
+        proc.put("active_rule_ids", List.of(procAlertId, procKillId));
+        proc.put("rule_actions", Map.of(procAlertId, "alert_only", procKillId, "kill"));
+        @SuppressWarnings("unchecked")
+        var file = (Map<String, Object>) mixedEngines.get("file_tamper");
+        file.put("active_rule_ids", List.of(fileAlertId, fileRestoreId));
+        file.put("rule_actions", Map.of(fileAlertId, "alert_only", fileRestoreId, "restore"));
+        @SuppressWarnings("unchecked")
+        var login = (Map<String, Object>) mixedEngines.get("login");
+        login.put("active_rule_ids", List.of(loginAlertId, loginBlockId));
+        login.put("rule_actions", Map.of(loginAlertId, "alert_only", loginBlockId, "block_ip"));
+
+        service.heartbeat(mixedHost, RptHeartbeat.newBuilder()
+                .setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(mixedPayload))
+                .build());
+        var hMixed = findHost(mixedHost, "all");
+        assertNotNull(hMixed);
+        assertEquals("effective", findRule(hMixed, procAlertId).get("state"));
+        assertEquals("alert_only", findRule(hMixed, procAlertId).get("effective_action"));
+        assertEquals("kill", findRule(hMixed, procKillId).get("effective_action"));
+        assertEquals("alert_only", findRule(hMixed, fileAlertId).get("effective_action"));
+        assertEquals("restore", findRule(hMixed, fileRestoreId).get("effective_action"));
+        assertEquals("alert_only", findRule(hMixed, loginAlertId).get("effective_action"));
+        assertEquals("block_ip", findRule(hMixed, loginBlockId).get("effective_action"));
+
+        // Outdated version never fabricates expected actions as effective_action.
+        String outdatedMixed = addAgent("rev017-outdated", 1, 1, true);
+        service.heartbeat(outdatedMixed, RptHeartbeat.newBuilder()
+                .setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(healthyPayload("v0", "applied", "v0", "", now)))
+                .build());
+        var hOutdated = findHost(outdatedMixed, "outdated");
+        assertNotNull(hOutdated);
+        assertEquals("outdated", findRule(hOutdated, procKillId).get("state"));
+        assertEquals("none", findRule(hOutdated, procKillId).get("effective_action"));
+
+        // 2. Older multi-rule heartbeat omitting rule_actions cannot copy engine action "kill" to alert_only rules -> "unknown".
+        String legacyMulti = addAgent("rev017-no-map", 1, 1, true);
+        var noMapPayload = healthyPayload(expected, "applied", expected, "", now);
+        @SuppressWarnings("unchecked")
+        var noMapProc = (Map<String, Object>) ((Map<String, Object>) noMapPayload.get("engines")).get("process");
+        noMapProc.put("action", "kill");
+        noMapProc.put("active_rule_ids", List.of(procAlertId, procKillId));
+        service.heartbeat(legacyMulti, RptHeartbeat.newBuilder()
+                .setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(noMapPayload))
+                .build());
+        var hNoMap = findHost(legacyMulti, "all");
+        assertNotNull(hNoMap);
+        assertEquals("unknown", findRule(hNoMap, procAlertId).get("effective_action"));
+        assertEquals("unknown", findRule(hNoMap, procKillId).get("effective_action"));
+
+        // 3. Linux host with missing auth log sources -> login engine unavailable (NOT effective), overall degraded, issue disclosed.
+        String noAuthHost = addAgent("rev018-missing", 1, 1, true);
+        var missingPayload = healthyPayload(expected, "applied", expected, "", now);
+        @SuppressWarnings("unchecked")
+        var missingLogin = (Map<String, Object>) ((Map<String, Object>) missingPayload.get("engines")).get("login");
+        missingLogin.put("state", "unavailable");
+        missingLogin.put("action", "none");
+        missingLogin.put("issue", "auth_log_missing");
+        missingLogin.put("coverage_count", 0);
+        missingLogin.put("active_rule_ids", List.of(loginAlertId, loginBlockId));
+
+        service.heartbeat(noAuthHost, RptHeartbeat.newBuilder()
+                .setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(missingPayload))
+                .build());
+        var hMissing = findHost(noAuthHost, "degraded");
+        assertNotNull(hMissing);
+        assertEquals("degraded", hMissing.get("overall_state"));
+        var engLogin = findEngine(hMissing, "login");
+        assertEquals("unavailable", engLogin.get("state"));
+        assertEquals(false, engLogin.get("effective"));
+        assertEquals("auth_log_missing", engLogin.get("issue"));
+        var rLogin = findRule(hMissing, loginBlockId);
+        assertEquals("unavailable", rLogin.get("state"));
+        assertEquals("none", rLogin.get("effective_action"));
+        assertEquals("auth_log_missing", rLogin.get("issue"));
     }
 }

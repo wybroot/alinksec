@@ -51,6 +51,7 @@
               :title="engineTip(eng)"
             >{{ eng.name }}: {{ coverageStateLabel(eng.state) }}</el-tag>
           </div>
+          <div v-for="msg in engineIssues(row)" :key="msg" class="err-line">{{ msg }}</div>
         </article>
       </div>
 
@@ -77,6 +78,11 @@
                 </el-table-column>
                 <el-table-column label="有效动作" width="120">
                   <template #default="{ row: r }">{{ effectiveActionLabel(r.effective_action) }}</template>
+                </el-table-column>
+                <el-table-column label="原因" min-width="180">
+                  <template #default="{ row: r }">
+                    <span class="help">{{ r.issue ? engineIssueLabel(r.issue) : '—' }}</span>
+                  </template>
                 </el-table-column>
               </el-table>
             </div>
@@ -118,6 +124,7 @@
                 :title="engineTip(eng)"
               >{{ eng.name }} · {{ coverageStateLabel(eng.state) }}</el-tag>
             </div>
+            <div v-for="msg in engineIssues(row)" :key="msg" class="err-line">{{ msg }}</div>
           </template>
         </el-table-column>
       </el-table>
@@ -141,6 +148,7 @@ import {
   coverageStateLabel,
   coverageStateType,
   effectiveActionLabel,
+  engineIssueLabel,
   policyApplyLabel,
 } from '../utils/protectionCoverage'
 
@@ -171,8 +179,11 @@ const engineTip = (eng) => [
   `${eng.name}: ${coverageStateLabel(eng.state)}`,
   `有效动作: ${effectiveActionLabel(eng.applied_action)}`,
   eng.dependency ? `依赖: ${eng.dependency}` : '',
-  eng.issue ? `原因: ${eng.issue}` : '',
+  eng.issue ? `原因: ${engineIssueLabel(eng.issue)}` : '',
 ].filter(Boolean).join(' | ')
+const engineIssues = (row) => (row.engines || [])
+  .filter(eng => eng.applicable && (eng.state === 'unavailable' || eng.state === 'degraded') && eng.issue)
+  .map(eng => `${eng.name}: ${engineIssueLabel(eng.issue)}`)
 
 async function refresh() {
   if (loading.value) return

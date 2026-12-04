@@ -25,6 +25,7 @@ const APPLY_LABELS = {
 
 const ACTION_LABELS = {
   none: '无动作',
+  unknown: '动作未知',
   alert_only: '仅告警',
   kill: '结束进程',
   isolate_only: '仅隔离',
@@ -33,6 +34,28 @@ const ACTION_LABELS = {
   block_ip: '限时封禁',
   watch: '文件监听',
   scan_ready: '扫描就绪',
+}
+
+const ENGINE_ISSUE_LABELS = {
+  no_enabled_rules: '未启用规则',
+  events_dropped: '事件丢弃，已降级',
+  fallback_polling: '事件采集不可用，降级轮询',
+  unsupported_os: '当前操作系统不适用',
+  no_watched_files: '无受监控文件或配置路径无效',
+  firewall_reset_pending: '待清理旧封禁规则后恢复全功能',
+  decoy_disabled: '未启用诱饵或行为防护',
+  no_decoys_deployed: '未部署诱饵文件',
+  writer_evidence_unavailable: '写入方归因受限，仅隔离/告警',
+  auth_log_unavailable: '未检测到可用的 SSH 认证日志源状态',
+  auth_log_missing: '认证日志文件（/var/log/secure 与 /var/log/auth.log）均不存在',
+  auth_log_unreadable: '认证日志文件不可读（请检查权限）',
+  auth_log_not_regular: '认证日志路径不是普通文件（拒绝跟随）',
+  auth_log_cursor_invalid: '日志采集游标文件损坏或校验失败',
+}
+
+export function engineIssueLabel(issue) {
+  if (!issue) return ''
+  return ENGINE_ISSUE_LABELS[issue] || issue
 }
 
 export function isEffectiveState(state) {

@@ -5,6 +5,7 @@ import {
   coverageStateLabel,
   coverageStateType,
   effectiveActionLabel,
+  engineIssueLabel,
   isEffectiveEngine,
   isEffectiveState,
   policyApplyLabel,
@@ -50,4 +51,16 @@ test('non-ready states never report as effective or success', () => {
   assert.equal(isEffectiveEngine({ applicable: false, effective: true, state: 'ready' }), false)
   assert.equal(policyApplyLabel('failed'), '应用失败')
   assert.equal(effectiveActionLabel('isolate_only'), '仅隔离')
+  assert.equal(effectiveActionLabel('unknown'), '动作未知')
+  assert.equal(effectiveActionLabel('alert_only'), '仅告警')
+  assert.equal(effectiveActionLabel('kill'), '结束进程')
+  assert.equal(effectiveActionLabel('restore'), '自动恢复')
+  assert.equal(effectiveActionLabel('block_ip'), '限时封禁')
+  assert.match(engineIssueLabel('auth_log_missing'), /不存在/)
+  assert.match(engineIssueLabel('auth_log_unreadable'), /不可读/)
+  assert.match(engineIssueLabel('auth_log_not_regular'), /普通文件/)
+  assert.match(engineIssueLabel('auth_log_cursor_invalid'), /游标/)
+  assert.match(engineIssueLabel('auth_log_unavailable'), /日志源/)
+  assert.equal(engineIssueLabel('custom_issue'), 'custom_issue')
+  assert.equal(engineIssueLabel(''), '')
 })

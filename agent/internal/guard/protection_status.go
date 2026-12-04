@@ -67,16 +67,20 @@ func (g *Guard) ProtectionStatus() ProtectionStatusSnapshot {
 
 func buildProcessReport(rules []config.ProcessRule, stats ProcessMonitorStats) EngineRuntimeReport {
 	activeIDs := make([]string, 0, len(rules))
+	allActions := map[string]string{}
 	hasKill := false
 	for _, rule := range rules {
 		if !rule.Enabled {
 			continue
 		}
-		if rule.ID != "" {
-			activeIDs = append(activeIDs, rule.ID)
-		}
+		ruleAction := "alert_only"
 		if hasAction(rule.Actions, "kill") {
 			hasKill = true
+			ruleAction = "kill"
+		}
+		if rule.ID != "" {
+			activeIDs = append(activeIDs, rule.ID)
+			allActions[rule.ID] = ruleAction
 		}
 	}
 	sort.Strings(activeIDs)
@@ -100,6 +104,11 @@ func buildProcessReport(rules []config.ProcessRule, stats ProcessMonitorStats) E
 		rep.Issue = "no_enabled_rules"
 		return rep
 	}
+	ruleActions := make(map[string]string, len(activeIDs))
+	for _, id := range activeIDs {
+		ruleActions[id] = allActions[id]
+	}
+	rep.RuleActions = ruleActions
 	if hasKill {
 		rep.Action = "kill"
 	} else {
@@ -150,6 +159,9 @@ func buildFileTamperReport(snap fileMonitorSnapshot) EngineRuntimeReport {
 		return rep
 	}
 	rep.State = "ready"
+	if len(snap.RuleActions) > 0 {
+		rep.RuleActions = snap.RuleActions
+	}
 	if snap.RestoreAction {
 		rep.Action = "restore"
 	} else {
@@ -182,6 +194,20 @@ func buildLoginReport(snap loginMonitorSnapshot) EngineRuntimeReport {
 		rep.Action = "none"
 		rep.Issue = "no_enabled_rules"
 		return rep
+	}
+	if !snap.SourceReady {
+		rep.State = "unavailable"
+		rep.Action = "none"
+		rep.CoverageCount = 0
+		if snap.SourceIssue != "" {
+			rep.Issue = snap.SourceIssue
+		} else {
+			rep.Issue = "auth_log_unavailable"
+		}
+		return rep
+	}
+	if len(snap.RuleActions) > 0 {
+		rep.RuleActions = snap.RuleActions
 	}
 	if snap.BlockAction {
 		rep.Action = "block_ip"

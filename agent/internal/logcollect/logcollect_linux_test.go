@@ -213,3 +213,61 @@ func TestNativeRawLogCollection(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusHandlerReflectsMissingNonRegularIdleReadingRotationAndRecovery(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "auth.log")
+	var got []*pb.LogLine
+	c := testCollector(t, dir, &got)
+	statuses := []string{}
+	c.SetStatusHandler(func(source, p, st string) {
+		if source == "auth.log" && p == path {
+			statuses = append(statuses, st)
+		}
+	})
+
+	// 1. Missing file -> "missing"
+	c.tailFile(path, "auth.log")
+
+	// 2. Non-regular path (symlink) -> "not_regular" (unix.O_NOFOLLOW fails with ELOOP/ENXIO -> unreadable)
+	link := filepath.Join(dir, "bad.log")
+	target := filepath.Join(dir, "real.log")
+	put(t, target, []byte{})
+	_ = os.Symlink(target, link)
+	var linkStatuses []string
+	c.SetStatusHandler(func(source, p, st string) {
+		if source == "auth.log" && p == path {
+			statuses = append(statuses, st)
+		} else if p == link {
+			linkStatuses = append(linkStatuses, st)
+		}
+	})
+	c.tailFile(link, "auth.log")
+
+	// 3. Created empty readable file (idle, zero lines) -> "reading", and repeated idle poll -> "reading"
+	put(t, path, []byte{})
+	c.tailFile(path, "auth.log")
+	c.tailFile(path, "auth.log")
+
+	// 4. Rotation -> "reading"
+	put(t, path+".1", []byte("line1\n"))
+	_ = os.Rename(path+".1", path)
+	c.tailFile(path, "auth.log")
+
+	// 5. Removal -> "missing"
+	_ = os.Remove(path)
+	c.tailFile(path, "auth.log")
+
+	want := []string{"missing", "reading", "reading", "reading", "missing"}
+	if len(statuses) != len(want) {
+		t.Fatalf("unexpected status history: got=%v want=%v", statuses, want)
+	}
+	for i := range want {
+		if statuses[i] != want[i] {
+			t.Fatalf("status[%d] = %q, want %q (all=%v)", i, statuses[i], want[i], statuses)
+		}
+	}
+	if len(linkStatuses) != 1 || (linkStatuses[0] != "unreadable" && linkStatuses[0] != "not_regular") {
+		t.Fatalf("unexpected symlink status: %v", linkStatuses)
+	}
+}

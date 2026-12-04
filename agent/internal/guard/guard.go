@@ -112,6 +112,15 @@ func (g *Guard) UpdateProtection(files []config.FileRule, logins []config.LoginR
 	g.login.update(logins)
 }
 
+// ObserveLoginSourceStatus records live log source readiness from logcollect
+// so Linux login protection does not report ready when all log sources fail.
+func (g *Guard) ObserveLoginSourceStatus(source, path, status string) {
+	if source != "secure" && source != "auth.log" {
+		return
+	}
+	g.login.observeSourceStatus(path, status)
+}
+
 func (g *Guard) ObserveLoginLogs(source string, lines []*proto.LogLine) {
 	for _, event := range g.login.observe(source, lines) {
 		if g.report != nil {
