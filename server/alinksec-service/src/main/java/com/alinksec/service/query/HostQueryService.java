@@ -129,7 +129,7 @@ public class HostQueryService {
     }
 
     public List<Map<String, Object>> processes(String agentId) {
-        return jdbc.queryForList("SELECT pid, name, exe, cmdline, username, rss_bytes, updated_at FROM t_asset_process WHERE agent_id = ? ORDER BY rss_bytes DESC, pid LIMIT 500", agentId);
+        return jdbc.queryForList("SELECT pid, name, exe, cmdline, username, rss_bytes, create_time_ms, updated_at FROM t_asset_process WHERE agent_id = ? ORDER BY rss_bytes DESC, pid LIMIT 500", agentId);
     }
 
     public List<Map<String, Object>> containers(String agentId) {

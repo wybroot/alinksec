@@ -141,6 +141,10 @@ message CmdProtectAction {
   int64  duration_sec = 3;  // 封禁时长，0 = 永久（直至人工解封）
   string reason      = 4;   // 处置原因（审计留痕）
   uint32 isolation_contract = 5; // 1: independently withdrawn, authenticated 10-second lease
+  uint32 process_action_contract = 6;   // 1: instance-identity + deadline-bound KILL_PROCESS
+  int64  process_create_time_ms = 7;    // target process start time (epoch ms) when targeting a PID
+  string process_exe = 8;               // expected target executable path (optional extra check for PID; required for path kill)
+  int64  dispatch_deadline_unix_ms = 9; // fail-closed execution deadline (epoch ms)
 }
 
 message CmdIsolationConfirm {
@@ -311,6 +315,7 @@ message RptHeartbeat {
   uint32 report_receipt_contract = 26; // 1: generic durable report receipts required
   uint32 protection_status_contract = 27; // 1: authenticated per-engine applied policy/action/dependency/coverage report
   string protection_status = 28; // bounded JSON (<= 8192 bytes); policy save or protect_enabled never substitutes for runtime status
+  uint32 process_action_contract = 29;  // 1: Agent verifies process instance identity and deadline before KILL_PROCESS
 }
 
 message RptIsolationState {
@@ -405,6 +410,7 @@ message PortInfo {
 message ProcessInfo {
   int32  pid = 1; string name = 2; string exe = 3;
   string cmdline = 4; string user = 5; uint64 rss_bytes = 6;
+  int64  create_time_ms = 7;            // process start time (epoch ms)
 }
 
 message AccountInfo {

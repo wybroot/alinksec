@@ -931,8 +931,18 @@ export function updateProtectRule(ruleId, body) {
 }
 
 /** 安全处置下发：action = kill / isolate / restore */
-export function protectAction(agentId, action, target, reason) {
-  return post('/api/protect/actions', { agentId, action, target, reason })
+export function protectAction(agentId, action, target, reason, options = {}) {
+  const body = { agentId, action, target, reason }
+  if (options && options.processCreateTimeMs !== undefined && options.processCreateTimeMs !== null) {
+    body.processCreateTimeMs = options.processCreateTimeMs
+  }
+  if (options && options.processExe) {
+    body.processExe = options.processExe
+  }
+  if (options && options.deadlineSec !== undefined && options.deadlineSec !== null) {
+    body.deadlineSec = options.deadlineSec
+  }
+  return post('/api/protect/actions', body)
 }
 
 /* ---------------- 告警 ---------------- */

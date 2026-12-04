@@ -134,6 +134,11 @@
           <el-table-column prop="username" label="用户" min-width="90" show-overflow-tooltip />
           <el-table-column prop="exe" label="路径" min-width="150" show-overflow-tooltip />
           <el-table-column prop="cmdline" label="命令行（已脱敏）" min-width="180" show-overflow-tooltip />
+          <el-table-column label="启动时间" width="160" show-overflow-tooltip>
+            <template #default="{ row }">
+              {{ Number(row.create_time_ms) > 0 ? new Date(Number(row.create_time_ms)).toLocaleString() : '未上报' }}
+            </template>
+          </el-table-column>
           <el-table-column label="RSS" width="86">
             <template #default="{ row }">
               {{ Math.round((Number(row.rss_bytes) || 0) / 1024 / 1024) }} MB

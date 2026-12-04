@@ -11,13 +11,15 @@ import (
 )
 
 type fakeKillableProcess struct {
-	pid      int32
-	exe      string
-	exeErr   error
-	children []killableProcess
-	childErr error
-	killErr  error
-	killed   *[]int32
+	pid           int32
+	exe           string
+	exeErr        error
+	createTime    int64
+	createTimeErr error
+	children      []killableProcess
+	childErr      error
+	killErr       error
+	killed        *[]int32
 }
 
 func (f *fakeKillableProcess) PID() int32 {
@@ -26,6 +28,10 @@ func (f *fakeKillableProcess) PID() int32 {
 
 func (f *fakeKillableProcess) Exe() (string, error) {
 	return f.exe, f.exeErr
+}
+
+func (f *fakeKillableProcess) CreateTime() (int64, error) {
+	return f.createTime, f.createTimeErr
 }
 
 func (f *fakeKillableProcess) Children() ([]killableProcess, error) {
@@ -305,4 +311,148 @@ func TestKillByPathRejectsInvalidTargetsAndProtectsSelfAndNonPositivePIDs(t *tes
 	if len(killed) != 1 || killed[0] != 3100 {
 		t.Fatalf("killed = %v, want [3100]", killed)
 	}
+}
+
+func TestKillProcessInstanceVerifiesIdentityAndPreventsTOCTOU(t *testing.T) {
+	oldLookup := lookupProcess
+	oldSelf := currentPIDFn
+	t.Cleanup(func() {
+		lookupProcess = oldLookup
+		currentPIDFn = oldSelf
+	})
+	currentPIDFn = func() int32 { return 7777 }
+
+	targetExe := nativeTestAbsPath()
+
+	t.Run("rejects_invalid_pid_zero_create_time_and_missing_process", func(t *testing.T) {
+		calls := 0
+		lookupProcess = func(pid int32) (killableProcess, error) {
+			calls++
+			return nil, process.ErrorProcessNotRunning
+		}
+		if err := KillProcessInstance(0, 1000, ""); err == nil || calls != 0 {
+			t.Fatalf("expected invalid PID error without lookup, err=%v calls=%d", err, calls)
+		}
+		if err := KillProcessInstance(4242, 0, ""); err == nil || calls != 0 {
+			t.Fatalf("expected zero create_time error without lookup, err=%v calls=%d", err, calls)
+		}
+		if err := KillProcessInstance(4242, 1000, ""); err == nil || calls != 1 {
+			t.Fatalf("expected exited process error, err=%v calls=%d", err, calls)
+		}
+	})
+
+	t.Run("reused_pid_with_different_create_time_or_exe_spares_root_and_descendants", func(t *testing.T) {
+		var killed []int32
+		lookupProcess = func(pid int32) (killableProcess, error) {
+			return &fakeKillableProcess{
+				pid:        pid,
+				createTime: 2000,
+				exe:        targetExe,
+				killed:     &killed,
+				children: []killableProcess{
+					&fakeKillableProcess{pid: 6001, createTime: 2005, killed: &killed},
+				},
+			}, nil
+		}
+		err := KillProcessInstance(6000, 1000, targetExe)
+		if err == nil || len(killed) != 0 {
+			t.Fatalf("expected mismatch error with 0 kills, err=%v killed=%v", err, killed)
+		}
+
+		// Same createTime but different executable must also be refused with 0 kills.
+		otherExe := "/usr/bin/innocent"
+		if runtime.GOOS == "windows" {
+			otherExe = `C:\Windows\System32\svchost.exe`
+		}
+		err = KillProcessInstance(6000, 2000, otherExe)
+		if err == nil || len(killed) != 0 {
+			t.Fatalf("expected exe mismatch error with 0 kills, err=%v killed=%v", err, killed)
+		}
+	})
+
+	t.Run("toctou_race_between_child_enumeration_and_kill_aborts_without_killing_new_process", func(t *testing.T) {
+		var killed []int32
+		lookups := 0
+		lookupProcess = func(pid int32) (killableProcess, error) {
+			lookups++
+			if lookups == 1 {
+				return &fakeKillableProcess{
+					pid:        pid,
+					createTime: 1000,
+					exe:        targetExe,
+					killed:     &killed,
+					children: []killableProcess{
+						&fakeKillableProcess{pid: 6101, createTime: 1005, killed: &killed},
+					},
+				}, nil
+			}
+			// Before child kill (lookup #2), original PID exited and was reused by new process!
+			return &fakeKillableProcess{
+				pid:        pid,
+				createTime: 9000,
+				exe:        targetExe,
+				killed:     &killed,
+			}, nil
+		}
+		if err := KillProcessInstance(6100, 1000, targetExe); err == nil || len(killed) != 0 {
+			t.Fatalf("expected abort before child kill on TOCTOU swap, err=%v killed=%v", err, killed)
+		}
+
+		// Second race window: swap right before final root kill (lookup #3).
+		killed = nil
+		lookups = 0
+		lookupProcess = func(pid int32) (killableProcess, error) {
+			lookups++
+			if lookups <= 2 {
+				return &fakeKillableProcess{
+					pid:        pid,
+					createTime: 1000,
+					exe:        targetExe,
+					killed:     &killed,
+					children: []killableProcess{
+						&fakeKillableProcess{pid: 6201, createTime: 1005, killed: &killed},
+					},
+				}, nil
+			}
+			return &fakeKillableProcess{pid: pid, createTime: 9001, exe: targetExe, killed: &killed}, nil
+		}
+		err := KillProcessInstance(6200, 1000, targetExe)
+		if err == nil {
+			t.Fatal("expected TOCTOU swap before final root kill to fail")
+		}
+		for _, k := range killed {
+			if k == 6200 {
+				t.Fatalf("reused root PID 6200 must NOT have been killed, killed=%v", killed)
+			}
+		}
+	})
+
+	t.Run("matching_instance_kills_spawned_descendants_then_root_skipping_older_processes", func(t *testing.T) {
+		var killed []int32
+		lookupProcess = func(pid int32) (killableProcess, error) {
+			return &fakeKillableProcess{
+				pid:        pid,
+				createTime: 1000,
+				exe:        targetExe,
+				killed:     &killed,
+				children: []killableProcess{
+					&fakeKillableProcess{pid: 7001, createTime: 500, killed: &killed}, // older than root -> skipped
+					&fakeKillableProcess{
+						pid:        7002,
+						createTime: 1010,
+						killed:     &killed,
+						children: []killableProcess{
+							&fakeKillableProcess{pid: 7003, createTime: 1020, killed: &killed},
+						},
+					},
+				},
+			}, nil
+		}
+		if err := KillProcessInstance(7000, 1000, targetExe); err != nil {
+			t.Fatalf("KillProcessInstance() err = %v", err)
+		}
+		if len(killed) != 3 || killed[0] != 7003 || killed[1] != 7002 || killed[2] != 7000 {
+			t.Fatalf("killed = %v, want [7003 7002 7000]", killed)
+		}
+	})
 }

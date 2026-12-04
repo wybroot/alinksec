@@ -46,12 +46,14 @@ import (
 )
 
 var (
-	exitProcess       = os.Exit
-	restartExitDelay  = 2 * time.Second
-	currentAgentPID   = func() int32 { return int32(os.Getpid()) }
-	killProcessByPID  = guard.KillProcess
-	killProcessByPath = guard.KillByPath
-	runVulnFix        = fixer.Run
+	exitProcess         = os.Exit
+	restartExitDelay    = 2 * time.Second
+	currentAgentPID     = func() int32 { return int32(os.Getpid()) }
+	killProcessByPID    = guard.KillProcess
+	killProcessInstance = guard.KillProcessInstance
+	killProcessByPath   = guard.KillByPath
+	nowUnixMilli        = func() int64 { return time.Now().UnixMilli() }
+	runVulnFix          = fixer.Run
 )
 
 // Client Agent 通信客户端：注册 + 主通道双向流
@@ -755,6 +757,7 @@ func (c *Client) buildHeartbeat() *pb.Report {
 			SignatureUpdateContract:  1,
 			ProtectionStatusContract: 1,
 			ProtectionStatus:         c.protectionStatusJSON(),
+			ProcessActionContract:    1,
 		}},
 	}
 }
@@ -1007,6 +1010,14 @@ func (c *Client) executeProtectAction(pa *pb.CmdProtectAction, received *pb.RptA
 	cmdID := received.GetCmdId()
 	switch pa.GetAction() {
 	case pb.CmdProtectAction_KILL_PROCESS:
+		if pa.GetProcessActionContract() != 1 {
+			return []*pb.RptAck{received, {CmdId: cmdID, Stage: pb.RptAck_FAILED, Code: 1,
+				Message: "process_action_contract_required: contract 1 is required for manual process termination"}}
+		}
+		if pa.GetDispatchDeadlineUnixMs() <= 0 || nowUnixMilli() >= pa.GetDispatchDeadlineUnixMs() {
+			return []*pb.RptAck{received, {CmdId: cmdID, Stage: pb.RptAck_FAILED, Code: 1,
+				Message: "kill_command_expired: dispatch deadline passed before execution"}}
+		}
 		target := pa.GetTarget()
 		var done bool
 		var msg string
@@ -1016,14 +1027,22 @@ func (c *Client) executeProtectAction(pa *pb.CmdProtectAction, received *pb.RptA
 		} else if pid > 0 {
 			if pid == currentAgentPID() {
 				msg = fmt.Sprintf("refusing to terminate current agent process pid %d", pid)
+			} else if pa.GetProcessCreateTimeMs() <= 0 {
+				msg = "process_instance_binding_required: process_create_time_ms must be positive"
+			} else if err := killProcessInstance(pid, pa.GetProcessCreateTimeMs(), pa.GetProcessExe()); err != nil {
+				msg = err.Error()
 			} else {
-				done = killProcessByPID(pid)
-				msg = fmt.Sprintf("kill pid %d: %v", pid, done)
+				done = true
+				msg = fmt.Sprintf("kill pid %d (create_time_ms=%d): true", pid, pa.GetProcessCreateTimeMs())
 			}
 		} else {
-			n := killProcessByPath(exePath)
-			done = n > 0
-			msg = fmt.Sprintf("kill by path %s: %d killed", exePath, n)
+			if strings.TrimSpace(pa.GetProcessExe()) != "" && !guard.SameExecutablePath(pa.GetProcessExe(), exePath) {
+				msg = fmt.Sprintf("process_exe_mismatch: target %q differs from bound %q", exePath, pa.GetProcessExe())
+			} else {
+				n := killProcessByPath(exePath)
+				done = n > 0
+				msg = fmt.Sprintf("kill by path %s: %d killed", exePath, n)
+			}
 		}
 		stage, code := pb.RptAck_DONE, int32(0)
 		if !done {

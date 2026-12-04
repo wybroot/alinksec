@@ -254,6 +254,7 @@ type processReader interface {
 	CmdlineSlice() ([]string, error)
 	Username() (string, error)
 	MemoryInfo() (*process.MemoryInfoStat, error)
+	CreateTime() (int64, error)
 }
 
 type gopsutilProcess struct {
@@ -266,6 +267,7 @@ func (g gopsutilProcess) Exe() (string, error)                        { return g
 func (g gopsutilProcess) CmdlineSlice() ([]string, error)             { return g.p.CmdlineSlice() }
 func (g gopsutilProcess) Username() (string, error)                   { return g.p.Username() }
 func (g gopsutilProcess) MemoryInfo() (*process.MemoryInfoStat, error) { return g.p.MemoryInfo() }
+func (g gopsutilProcess) CreateTime() (int64, error)                  { return g.p.CreateTime() }
 
 func defaultListProcessReaders() ([]processReader, error) {
 	procs, err := listProcesses()
@@ -366,13 +368,28 @@ func collectProcesses(snap *pb.RptAssetSnapshot) {
 			}
 		}
 
+		ct, ctErr := p.CreateTime()
+		if ctErr != nil {
+			if isProcessGoneError(ctErr) {
+				continue
+			}
+			if !kernelPseudo {
+				recordErr(ctErr)
+			}
+			ct = 0
+		}
+		if ct < 0 {
+			ct = 0
+		}
+
 		snap.Processes = append(snap.Processes, &pb.ProcessInfo{
-			Pid:      pid,
-			Name:     name,
-			Exe:      exe,
-			Cmdline:  redactCommandLine(args),
-			User:     username,
-			RssBytes: rss,
+			Pid:          pid,
+			Name:         name,
+			Exe:          exe,
+			Cmdline:      redactCommandLine(args),
+			User:         username,
+			RssBytes:     rss,
+			CreateTimeMs: ct,
 		})
 	}
 	switch {
