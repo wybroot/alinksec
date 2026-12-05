@@ -17,10 +17,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 spec_ops = importlib.util.spec_from_file_location('operations', Path(__file__).parents[1] / 'operations.py')
 ops = importlib.util.module_from_spec(spec_ops)
 spec_ops.loader.exec_module(ops)
+sys.modules['operations'] = ops
 
 spec_dr = importlib.util.spec_from_file_location('disaster_recovery', Path(__file__).parents[1] / 'disaster_recovery.py')
 dr = importlib.util.module_from_spec(spec_dr)
 spec_dr.loader.exec_module(dr)
+assert dr.ops is ops
 
 
 def create_sealed_snapshot(root, mode='sqlite', public_host='src.alinksec.test', db_value='before-disaster',
@@ -106,6 +108,7 @@ def reseal(path):
 
 class DrFixture(dr.DisasterRecovery):
     def __init__(self, root, mode='sqlite', target_host='src.alinksec.test', pre_populated=False):
+        root.mkdir(parents=True, exist_ok=True)
         self.root = root
         self.args = argparse.Namespace(timeout=5)
         self.project = 'dr-target'
@@ -362,7 +365,7 @@ class DrFixture(dr.DisasterRecovery):
         cmd = args[0]
         if cmd == 'pg_restore' and '--list' in args:
             return ';     dbname: alinksec\n'
-        if cmd == 'psql' and source is not None and 'CREATE ROLE' in source.decode('utf-8'):
+        if cmd == 'psql' and source is not None and 'CREATE ROLE' in source.read().decode('utf-8'):
             self.roles.add(self.target_app_db_user)
             return ''
         if cmd == 'dropdb':

@@ -388,10 +388,13 @@ class DisasterRecovery:
             "NOREPLICATION NOBYPASSRLS', :'app_user') "
             "WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'app_user') \\gexec\n"
         )
-        self.pg(pg_item['Id'], 'psql', '-X', '-v', 'ON_ERROR_STOP=1',
-                '-U', owner, '--dbname', 'postgres',
-                '--set', 'app_user=' + self.target_app_db_user,
-                source=create_role_sql.encode('utf-8'))
+        with tempfile.TemporaryFile() as sql_stream:
+            sql_stream.write(create_role_sql.encode('utf-8'))
+            sql_stream.seek(0)
+            self.pg(pg_item['Id'], 'psql', '-X', '-v', 'ON_ERROR_STOP=1',
+                    '-U', owner, '--dbname', 'postgres',
+                    '--set', 'app_user=' + self.target_app_db_user,
+                    source=sql_stream)
         self.pg(pg_item['Id'], 'dropdb', '-U', owner, '--if-exists', '--force', '--', database)
         with dump_path.open('rb') as stream:
             self.pg(pg_item['Id'], 'pg_restore', '-U', owner, '--exit-on-error',

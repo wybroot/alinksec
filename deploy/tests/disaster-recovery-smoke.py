@@ -141,11 +141,14 @@ with tempfile.TemporaryDirectory(prefix='alinksec-dr-ci-') as directory:
         agent_key = root / 'pre-agent.key'
         agent_csr = root / 'pre-agent.csr'
         agent_crt = root / 'pre-agent.crt'
+        agent_ext = root / 'pre-agent.ext'
+        agent_ext.write_text('basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=clientAuth\n')
         subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(agent_key)], check=True)
         subprocess.run(['openssl', 'req', '-new', '-key', str(agent_key), '-subj', '/CN=dr-agent-001', '-out', str(agent_csr)], check=True)
         subprocess.run([
             'openssl', 'x509', '-req', '-in', str(agent_csr),
             '-CA', str(ca_crt_path), '-CAkey', str(ca_key_path), '-CAcreateserial',
+            '-extfile', str(agent_ext),
             '-out', str(agent_crt), '-days', '30',
         ], check=True)
 
