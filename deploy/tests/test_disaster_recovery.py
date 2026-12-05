@@ -155,6 +155,7 @@ class DrFixture(dr.DisasterRecovery):
         if mode == 'postgres':
             self.config['services']['postgres'] = {}
             self.config['services']['victoriametrics'] = {}
+            self.config['services']['migrate'] = {}
 
         if pre_populated:
             self.existing_volumes = set(self.declared_volumes.values())
@@ -221,14 +222,13 @@ class DrFixture(dr.DisasterRecovery):
     def volume_exists(self, name):
         return name in self.existing_volumes
 
-    def compose_ps_ids(self, service):
-        if service in self.containers:
-            return [self.containers[service]['Id']]
-        return []
-
     def compose_run(self, *args, **kwargs):
         self.events.append(('compose',) + args)
         sub = args[0]
+        if sub == 'ps':
+            svc = args[-1]
+            ops.require(svc in self.config['services'], 'no such service: ' + svc)
+            return self.containers[svc]['Id'] if svc in self.containers else ''
         if sub == 'down':
             self.containers.clear()
             self.existing_volumes.clear()

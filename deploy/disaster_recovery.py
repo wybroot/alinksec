@@ -180,6 +180,8 @@ class DisasterRecovery:
         return self.run_cmd(self.compose + list(args), **kwargs)
 
     def compose_ps_ids(self, service):
+        if service not in (self.config.get('services') or {}):
+            return []
         return self.compose_run('ps', '--all', '--quiet', service).split()
 
     def volume_exists(self, name):
