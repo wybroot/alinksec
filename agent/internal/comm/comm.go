@@ -351,11 +351,13 @@ func (c *Client) EnsureEnrolled(ctx context.Context) error {
 	if c.cfg.EnrollCAFile == "" {
 		return errors.New("首次注册必须配置 enroll_ca_file")
 	}
-	nonce := c.state.PendingEnrollNonce
+	nonce, err := loadPendingEnrollNonce(c.workDir)
+	if err != nil {
+		return fmt.Errorf("读取待确认注册随机数: %w", err)
+	}
 	if nonce == "" {
 		nonce = identity.Nonce()
-		c.state.PendingEnrollNonce = nonce
-		if err := c.state.Save(c.workDir); err != nil {
+		if err := savePendingEnrollNonce(c.workDir, nonce); err != nil {
 			return fmt.Errorf("持久化注册防重放随机数: %w", err)
 		}
 	}
@@ -367,10 +369,10 @@ func (c *Client) EnsureEnrolled(ctx context.Context) error {
 		return fmt.Errorf("持久化证书: %w", err)
 	}
 	c.state.AgentID = resp.GetAgentId()
-	c.state.PendingEnrollNonce = ""
 	if err := c.state.Save(c.workDir); err != nil {
 		return err
 	}
+	clearPendingEnrollNonce(c.workDir)
 	c.log.Info("注册成功", "agent_id", c.state.AgentID)
 	return nil
 }
@@ -400,10 +402,10 @@ func (c *Client) ReEnroll(ctx context.Context, token, caFile string) error {
 		return fmt.Errorf("持久化恢复证书: %w", err)
 	}
 	c.state.AgentID = resp.GetAgentId()
-	c.state.PendingEnrollNonce = ""
 	if err := c.state.Save(c.workDir); err != nil {
 		return err
 	}
+	clearPendingEnrollNonce(c.workDir)
 	c.log.Info("主机身份恢复注册成功", "agent_id", c.state.AgentID)
 	return nil
 }

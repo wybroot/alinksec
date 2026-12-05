@@ -76,11 +76,11 @@
         <el-descriptions-item label="状态">连接 {{ hostStatusLabel(curHost.connectionStatus) }} · 隔离 {{ hostStatusLabel(curHost.isolationStatus) }} · 心跳 {{ curHost.hb }}</el-descriptions-item>
         <el-descriptions-item label="身份与证书">
           <div style="font-size:12px;line-height:1.7">
-            <div>序列号：<span class="mono">{{ hostIdentity?.cert_serial || curHost.certSerial || '未记录' }}</span></div>
-            <div v-if="hostIdentity?.pending_cert_serial">待激活序列号：<span class="mono">{{ hostIdentity.pending_cert_serial }}</span></div>
-            <div>有效期至：{{ formatCertExpiry(hostIdentity?.cert_expires_at) }}</div>
-            <div>在线换证能力：{{ canRotateHostCert(hostIdentity || { identity_contract: curHost.identityContract, status: curHost.rawStatus }) ? '支持（CSR 在线轮换）' : '不支持（需升级或使用恢复注册码）' }}</div>
-            <div v-if="hostIdentity?.revoke_reason" style="color:#dc2626">吊销/变更原因：{{ hostIdentity.revoke_reason }}</div>
+            <div>序列号：<span class="mono">{{ identityInfo.cert_serial || '未记录' }}</span></div>
+            <div v-if="identityInfo.pending_cert_serial">待激活序列号：<span class="mono">{{ identityInfo.pending_cert_serial }}</span></div>
+            <div>有效期至：{{ formatCertExpiry(identityInfo.cert_expires_at) }}</div>
+            <div>在线换证能力：{{ canRotateHostCert(identityInfo) ? '支持（CSR 在线轮换）' : '不支持（需升级或使用恢复注册码）' }}</div>
+            <div v-if="identityInfo.revoke_reason" style="color:#dc2626">吊销/变更原因：{{ identityInfo.revoke_reason }}</div>
           </div>
         </el-descriptions-item>
       </el-descriptions>
@@ -97,7 +97,7 @@
         <el-button size="small" :loading="busyAction === 'collect'" @click="doCollect">立即采集</el-button>
         <el-button size="small" :loading="busyAction === 'scan'" @click="doQuickScan">病毒快扫</el-button>
         <el-button v-if="getUser()?.role==='admin'" size="small" @click="maintenance(curHost)">计划维护</el-button>
-        <el-button v-if="getUser()?.role==='admin' && canRotateHostCert(hostIdentity || { identity_contract: curHost.identityContract, status: curHost.rawStatus })" size="small" type="primary" plain :loading="busyAction === 'rotate'" @click="doRotateCert(curHost)">轮换证书</el-button>
+        <el-button v-if="getUser()?.role==='admin' && canRotateHostCert(identityInfo)" size="small" type="primary" plain :loading="busyAction === 'rotate'" @click="doRotateCert(curHost)">轮换证书</el-button>
         <el-button v-if="getUser()?.role==='admin'" size="small" type="warning" plain :loading="busyAction === 'recovery'" @click="doRecoveryToken(curHost)">恢复注册码</el-button>
         <el-button v-if="getUser()?.role==='admin'" size="small" type="danger" plain :loading="busyAction === 'revoke'" @click="doRevokeHost(curHost)">吊销身份</el-button>
         <el-button size="small" type="danger" v-if="canIsolate(curHost)" :loading="busyIsolation === curHost.agentId" @click="isolate(curHost, true)">隔离主机</el-button>
@@ -233,6 +233,14 @@ const riskyAccounts = ref([])
 const software = ref([])
 const softwareInventory = ref({})
 const hostIdentity = ref(null)
+const identityInfo = computed(() => hostIdentity.value || {
+  cert_serial: softwareInventory.value.cert_serial || curHost.certSerial || '',
+  pending_cert_serial: softwareInventory.value.pending_cert_serial || '',
+  cert_expires_at: softwareInventory.value.cert_expires_at ?? null,
+  identity_contract: softwareInventory.value.identity_contract ?? curHost.identityContract ?? 0,
+  revoke_reason: softwareInventory.value.revoke_reason || '',
+  status: softwareInventory.value.status ?? curHost.rawStatus ?? 0,
+})
 const emptyAssets = (category, label) => collectionEmptyLabel((softwareInventory.value.collections || []).find(state => state.category === category), label)
 const inventoryStatusLabel = computed(() => {
   const inventory = softwareInventory.value
@@ -375,12 +383,6 @@ const openHost = async row => {
     if (version !== detailVersion) return
     assetError.value = '主机资产加载失败；当前空白不代表主机没有资产'
     ElMessage({ message: e?.message || '主机资产加载失败', type: 'error' })
-  }
-  try {
-    const idInfo = await fetchHostIdentity(row.agentId)
-    if (version === detailVersion && curHost.agentId === row.agentId) hostIdentity.value = idInfo
-  } catch (e) {
-    console.warn('主机身份信息加载失败', e)
   }
   try {
     const metrics = await fetchHostMetrics(row.agentId)

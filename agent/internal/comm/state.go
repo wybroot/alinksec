@@ -9,15 +9,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
 
 // State Agent 本地持久化状态（工作目录 state.yml）
 type State struct {
-	AgentID            string `yaml:"agent_id"`
-	PolicyVersion      string `yaml:"policy_version"`
-	PendingEnrollNonce string `yaml:"pending_enroll_nonce,omitempty"`
+	AgentID       string `yaml:"agent_id"`
+	PolicyVersion string `yaml:"policy_version"`
 
 	// 卸载口令布防（docs/01 §6.1 防恶意卸载）：
 	// 平台经 CmdAgentControl.ARM_UNINSTALL 下发，15 分钟内有效，卸载命令一次性消费
@@ -102,4 +102,36 @@ func saveCertsAtomic(workDir string, certPEM, keyPEM, caPEM []byte) error {
 		}
 	}
 	return nil
+}
+
+func pendingEnrollNoncePath(workDir string) string {
+	return filepath.Join(workDir, "enroll.nonce")
+}
+
+func loadPendingEnrollNonce(workDir string) (string, error) {
+	b, err := os.ReadFile(pendingEnrollNoncePath(workDir))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+func savePendingEnrollNonce(workDir, nonce string) error {
+	path := pendingEnrollNoncePath(workDir)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(nonce), 0600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func clearPendingEnrollNonce(workDir string) {
+	_ = os.Remove(pendingEnrollNoncePath(workDir))
 }

@@ -208,10 +208,13 @@ func TestEnsureEnrolledReusesPendingNonceOnRetryAndReEnrollReplacesCerts(t *test
 	if err := c.EnsureEnrolled(context.Background()); err == nil {
 		t.Fatal("expected first enroll call to fail due to simulated lost response")
 	}
-	if c.state.PendingEnrollNonce == "" {
-		t.Fatal("expected PendingEnrollNonce to be persisted before RPC")
+	if _, err := os.Stat(filepath.Join(workDir, "state.yml")); !os.IsNotExist(err) {
+		t.Fatalf("expected state.yml not created before enroll succeeds, got err=%v", err)
 	}
-	firstNonce := c.state.PendingEnrollNonce
+	firstNonce, err := loadPendingEnrollNonce(workDir)
+	if err != nil || firstNonce == "" {
+		t.Fatalf("expected pending enroll nonce persisted to enroll.nonce, got %q err=%v", firstNonce, err)
+	}
 
 	// Reload state from disk to simulate restart before retry
 	c2, err := New(cfg, workDir, slog.Default())
@@ -221,8 +224,14 @@ func TestEnsureEnrolledReusesPendingNonceOnRetryAndReEnrollReplacesCerts(t *test
 	if err := c2.EnsureEnrolled(context.Background()); err != nil {
 		t.Fatalf("retry EnsureEnrolled failed: %v", err)
 	}
-	if c2.state.PendingEnrollNonce != "" {
-		t.Fatalf("expected PendingEnrollNonce cleared after success, got %q", c2.state.PendingEnrollNonce)
+	if remaining, err := loadPendingEnrollNonce(workDir); err != nil || remaining != "" {
+		t.Fatalf("expected enroll.nonce cleared after success, got %q err=%v", remaining, err)
+	}
+	if _, err := os.Stat(pendingEnrollNoncePath(workDir)); !os.IsNotExist(err) {
+		t.Fatalf("expected enroll.nonce file removed after success, got err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "state.yml")); err != nil {
+		t.Fatalf("expected state.yml created after enroll success: %v", err)
 	}
 	if c2.state.AgentID != "agent-123" || !CertsExist(workDir) {
 		t.Fatal("expected agent_id and certs persisted after retry")
