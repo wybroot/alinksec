@@ -2,10 +2,14 @@ package comm
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -116,6 +120,11 @@ type Client struct {
 	policyApplyVersion string
 	policyApplyError   string
 	policyApplyAt      int64
+
+	renewCertFn    func(ctx context.Context, req *pb.RenewCertRequest) (*pb.RenewCertResponse, error)
+	reconnectMu    sync.Mutex
+	reconnectFn    func()
+	rotateCertLock sync.Mutex
 }
 
 // New 创建通信客户端（加载本地状态与离线队列）
@@ -331,7 +340,7 @@ func (c *Client) AgentID() string { return c.state.AgentID }
 
 /* ==================== 注册 ==================== */
 
-// EnsureEnrolled 未注册时执行 Enroll（首次信任由一次性 token 保证，协议设计 §6）
+// EnsureEnrolled 未注册时执行 Enroll（首次信任由一次性 token + 持久化 nonce 保证，协议设计 §6）
 func (c *Client) EnsureEnrolled(ctx context.Context) error {
 	if CertsExist(c.workDir) && c.state.AgentID != "" {
 		return nil
@@ -342,19 +351,77 @@ func (c *Client) EnsureEnrolled(ctx context.Context) error {
 	if c.cfg.EnrollCAFile == "" {
 		return errors.New("首次注册必须配置 enroll_ca_file")
 	}
-	caPEM, err := os.ReadFile(c.cfg.EnrollCAFile)
+	nonce := c.state.PendingEnrollNonce
+	if nonce == "" {
+		nonce = identity.Nonce()
+		c.state.PendingEnrollNonce = nonce
+		if err := c.state.Save(c.workDir); err != nil {
+			return fmt.Errorf("持久化注册防重放随机数: %w", err)
+		}
+	}
+	resp, err := c.performEnroll(ctx, c.cfg.EnrollToken, c.cfg.EnrollCAFile, nonce)
 	if err != nil {
-		return fmt.Errorf("读取注册 CA 文件: %w", err)
+		return err
+	}
+	if err := saveCertsAtomic(c.workDir, resp.GetClientCert(), resp.GetClientKey(), []byte(resp.GetCaCert())); err != nil {
+		return fmt.Errorf("持久化证书: %w", err)
+	}
+	c.state.AgentID = resp.GetAgentId()
+	c.state.PendingEnrollNonce = ""
+	if err := c.state.Save(c.workDir); err != nil {
+		return err
+	}
+	c.log.Info("注册成功", "agent_id", c.state.AgentID)
+	return nil
+}
+
+// ReEnroll 使用平台签发的单机恢复注册码在原工作目录替换证书并保留 agent_id。
+func (c *Client) ReEnroll(ctx context.Context, token, caFile string) error {
+	if strings.TrimSpace(token) == "" {
+		return errors.New("恢复注册码不能为空")
+	}
+	resolvedCA := strings.TrimSpace(caFile)
+	if resolvedCA == "" {
+		_, _, existingCA := certPaths(c.workDir)
+		if _, err := os.Stat(existingCA); err == nil {
+			resolvedCA = existingCA
+		} else {
+			resolvedCA = c.cfg.EnrollCAFile
+		}
+	}
+	if resolvedCA == "" {
+		return errors.New("缺少可用的 CA 证书路径")
+	}
+	resp, err := c.performEnroll(ctx, strings.TrimSpace(token), resolvedCA, identity.Nonce())
+	if err != nil {
+		return err
+	}
+	if err := saveCertsAtomic(c.workDir, resp.GetClientCert(), resp.GetClientKey(), []byte(resp.GetCaCert())); err != nil {
+		return fmt.Errorf("持久化恢复证书: %w", err)
+	}
+	c.state.AgentID = resp.GetAgentId()
+	c.state.PendingEnrollNonce = ""
+	if err := c.state.Save(c.workDir); err != nil {
+		return err
+	}
+	c.log.Info("主机身份恢复注册成功", "agent_id", c.state.AgentID)
+	return nil
+}
+
+func (c *Client) performEnroll(ctx context.Context, token, caFile, nonce string) (*pb.EnrollResponse, error) {
+	caPEM, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("读取注册 CA 文件: %w", err)
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(caPEM) {
-		return errors.New("注册 CA 文件不包含有效 PEM 证书")
+		return nil, errors.New("注册 CA 文件不包含有效 PEM 证书")
 	}
 	serverName := c.cfg.ServerNameOverride
 	if serverName == "" {
 		serverName, _, err = net.SplitHostPort(c.cfg.ServerAddr)
 		if err != nil {
-			return fmt.Errorf("解析服务端地址: %w", err)
+			return nil, fmt.Errorf("解析服务端地址: %w", err)
 		}
 	}
 	conn, err := grpc.NewClient(c.cfg.ServerAddr,
@@ -362,26 +429,18 @@ func (c *Client) EnsureEnrolled(ctx context.Context) error {
 			RootCAs: pool, ServerName: serverName, MinVersion: tls.VersionTLS12,
 		})))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer conn.Close()
 	resp, err := pb.NewEnrollServiceClient(conn).Enroll(ctx, &pb.EnrollRequest{
-		EnrollToken: c.cfg.EnrollToken,
+		EnrollToken: token,
 		Host:        identity.HostInfo(),
-		Nonce:       identity.Nonce(),
+		Nonce:       nonce,
 	})
 	if err != nil {
-		return fmt.Errorf("Enroll RPC: %w", err)
+		return nil, fmt.Errorf("Enroll RPC: %w", err)
 	}
-	if err := saveCerts(c.workDir, resp.GetClientCert(), resp.GetClientKey(), []byte(resp.GetCaCert())); err != nil {
-		return fmt.Errorf("持久化证书: %w", err)
-	}
-	c.state.AgentID = resp.GetAgentId()
-	if err := c.state.Save(c.workDir); err != nil {
-		return err
-	}
-	c.log.Info("注册成功", "agent_id", c.state.AgentID)
-	return nil
+	return resp, nil
 }
 
 /* ==================== 主通道 ==================== */
@@ -459,6 +518,8 @@ func (c *Client) runChannelOnce(ctx context.Context) error {
 
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	c.setReconnect(cancel)
+	defer c.setReconnect(nil)
 
 	stream, err := pb.NewAgentChannelClient(conn).Channel(sctx)
 	if err != nil {
@@ -758,6 +819,7 @@ func (c *Client) buildHeartbeat() *pb.Report {
 			ProtectionStatusContract: 1,
 			ProtectionStatus:         c.protectionStatusJSON(),
 			ProcessActionContract:    1,
+			IdentityContract:         1,
 		}},
 	}
 }
@@ -983,6 +1045,9 @@ func (c *Client) executeCommand(cmd *pb.Command, sendCh chan<- *pb.Report, sctx 
 			}
 			c.log.Warn("卸载口令已布防（15 分钟内有效，一次性）")
 			acks = append(acks, done("uninstall token armed, valid 15m"))
+		case pb.CmdAgentControl_ROTATE_CERT:
+			ack := c.executeRotateCert(sctx, cmd.GetCmdId(), p.AgentControl)
+			acks = append(acks, ack)
 		default:
 			acks = append(acks, fail("unknown agent control action"))
 		}
@@ -1587,6 +1652,114 @@ func (c *Client) queueLogBatch(source string, lines []*pb.LogLine) bool {
 		return false
 	}
 	return true
+}
+
+func (c *Client) setReconnect(fn func()) {
+	c.reconnectMu.Lock()
+	c.reconnectFn = fn
+	c.reconnectMu.Unlock()
+}
+
+func (c *Client) triggerReconnect() {
+	c.reconnectMu.Lock()
+	fn := c.reconnectFn
+	c.reconnectMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (c *Client) executeRotateCert(ctx context.Context, cmdID string, ctrl *pb.CmdAgentControl) *pb.RptAck {
+	fail := func(msg string) *pb.RptAck {
+		return &pb.RptAck{CmdId: cmdID, Stage: pb.RptAck_FAILED, Code: 1, Message: msg}
+	}
+	rotationID := strings.TrimSpace(ctrl.GetRotationId())
+	if rotationID == "" || len(rotationID) > 64 {
+		return fail("cert_rotation_invalid: missing rotation_id")
+	}
+	deadline := ctrl.GetDispatchDeadlineUnixMs()
+	if deadline <= 0 || nowUnixMilli() >= deadline {
+		return fail("cert_rotation_expired: dispatch deadline passed")
+	}
+	c.rotateCertLock.Lock()
+	defer c.rotateCertLock.Unlock()
+
+	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return fail("generate_key_failed: " + err.Error())
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(privKey)
+	if err != nil {
+		return fail("encode_key_failed: " + err.Error())
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: c.state.AgentID},
+	}, privKey)
+	if err != nil {
+		return fail("create_csr_failed: " + err.Error())
+	}
+	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})
+
+	renewFn := c.renewCertFn
+	if renewFn == nil {
+		renewFn = c.callRenewCert
+	}
+	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	resp, err := renewFn(rctx, &pb.RenewCertRequest{
+		AgentId:    c.state.AgentID,
+		RotationId: rotationID,
+		CsrPem:     csrPEM,
+		Nonce:      identity.Nonce(),
+	})
+	if err != nil {
+		return fail("renew_cert_rpc_failed: " + err.Error())
+	}
+	if resp.GetAgentId() != c.state.AgentID {
+		return fail("renew_cert_agent_mismatch")
+	}
+	block, _ := pem.Decode(resp.GetClientCert())
+	if block == nil {
+		return fail("renew_cert_invalid_pem")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || leaf.Subject.CommonName != c.state.AgentID {
+		return fail("renew_cert_subject_mismatch")
+	}
+	if err := saveCertsAtomic(c.workDir, resp.GetClientCert(), keyPEM, []byte(resp.GetCaCert())); err != nil {
+		return fail("persist_rotated_cert_failed: " + err.Error())
+	}
+	doneAck := &pb.RptAck{
+		CmdId:   cmdID,
+		Stage:   pb.RptAck_DONE,
+		Message: "cert rotated: serial=" + resp.GetCertSerial(),
+	}
+	if err := c.dedup.PutDurable(cmdID, doneAck); err != nil && c.log != nil {
+		c.log.Error("持久化换证结果失败", "cmd_id", cmdID, "err", err)
+	}
+	if c.log != nil {
+		c.log.Info("在线换证已完成，准备以新证书重连", "agent_id", c.state.AgentID, "rotation_id", rotationID, "serial", resp.GetCertSerial())
+	}
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		c.triggerReconnect()
+	}()
+	return doneAck
+}
+
+func (c *Client) callRenewCert(ctx context.Context, req *pb.RenewCertRequest) (*pb.RenewCertResponse, error) {
+	tlsCfg, err := c.mtlsConfig()
+	if err != nil {
+		return nil, fmt.Errorf("加载 mTLS 材料: %w", err)
+	}
+	conn, err := grpc.NewClient(c.cfg.ServerAddr,
+		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return pb.NewEnrollServiceClient(conn).RenewCert(ctx, req)
 }
 
 /* ==================== TLS ==================== */

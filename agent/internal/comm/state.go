@@ -3,6 +3,9 @@
 package comm
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,8 +15,9 @@ import (
 
 // State Agent 本地持久化状态（工作目录 state.yml）
 type State struct {
-	AgentID       string `yaml:"agent_id"`
-	PolicyVersion string `yaml:"policy_version"`
+	AgentID            string `yaml:"agent_id"`
+	PolicyVersion      string `yaml:"policy_version"`
+	PendingEnrollNonce string `yaml:"pending_enroll_nonce,omitempty"`
 
 	// 卸载口令布防（docs/01 §6.1 防恶意卸载）：
 	// 平台经 CmdAgentControl.ARM_UNINSTALL 下发，15 分钟内有效，卸载命令一次性消费
@@ -70,13 +74,30 @@ func CertsExist(workDir string) bool {
 
 // saveCerts 注册成功后持久化证书
 func saveCerts(workDir string, certPEM, keyPEM, caPEM []byte) error {
+	return saveCertsAtomic(workDir, certPEM, keyPEM, caPEM)
+}
+
+// saveCertsAtomic 先校验证书/私钥配对与 CA 解析，再以 0600 临时文件原子替换落盘。
+func saveCertsAtomic(workDir string, certPEM, keyPEM, caPEM []byte) error {
+	if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
+		return fmt.Errorf("客户端证书与私钥不匹配: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return errors.New("CA 证书 PEM 无效")
+	}
 	dir := filepath.Join(workDir, "certs")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	c, k, a := certPaths(workDir)
-	for f, b := range map[string][]byte{c: certPEM, k: keyPEM, a: []byte(caPEM)} {
-		if err := os.WriteFile(f, b, 0600); err != nil {
+	for f, b := range map[string][]byte{k: keyPEM, c: certPEM, a: caPEM} {
+		tmp := f + ".tmp"
+		if err := os.WriteFile(tmp, b, 0600); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, f); err != nil {
+			_ = os.Remove(tmp)
 			return err
 		}
 	}

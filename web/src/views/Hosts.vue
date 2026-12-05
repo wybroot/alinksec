@@ -74,6 +74,15 @@
         <el-descriptions-item label="隔离保护">{{ curHost.isolationContract === 1 ? '管理通道失联 10 秒后自动解除' : '当前 Agent 不支持安全隔离，请升级并使用原生服务' }}</el-descriptions-item>
         <el-descriptions-item v-if="curHost.isolationError" label="隔离说明">{{ curHost.isolationError }}</el-descriptions-item>
         <el-descriptions-item label="状态">连接 {{ hostStatusLabel(curHost.connectionStatus) }} · 隔离 {{ hostStatusLabel(curHost.isolationStatus) }} · 心跳 {{ curHost.hb }}</el-descriptions-item>
+        <el-descriptions-item label="身份与证书">
+          <div style="font-size:12px;line-height:1.7">
+            <div>序列号：<span class="mono">{{ hostIdentity?.cert_serial || curHost.certSerial || '未记录' }}</span></div>
+            <div v-if="hostIdentity?.pending_cert_serial">待激活序列号：<span class="mono">{{ hostIdentity.pending_cert_serial }}</span></div>
+            <div>有效期至：{{ formatCertExpiry(hostIdentity?.cert_expires_at) }}</div>
+            <div>在线换证能力：{{ canRotateHostCert(hostIdentity || { identity_contract: curHost.identityContract, status: curHost.rawStatus }) ? '支持（CSR 在线轮换）' : '不支持（需升级或使用恢复注册码）' }}</div>
+            <div v-if="hostIdentity?.revoke_reason" style="color:#dc2626">吊销/变更原因：{{ hostIdentity.revoke_reason }}</div>
+          </div>
+        </el-descriptions-item>
       </el-descriptions>
       <div class="panel" style="margin-top:14px;box-shadow:none;border:1px solid #eef2f7">
         <h4>近 1h CPU / 内存</h4><div ref="miniEl" style="height:180px"></div>
@@ -84,10 +93,13 @@
           待处置安全告警 {{ curHost.alertCount || 0 }} 条<br />
           最近事件：{{ curHost.lastEvt || '无' }}</p>
       </div>
-      <div style="display:flex;gap:10px;margin-top:14px">
+      <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:14px">
         <el-button size="small" :loading="busyAction === 'collect'" @click="doCollect">立即采集</el-button>
         <el-button size="small" :loading="busyAction === 'scan'" @click="doQuickScan">病毒快扫</el-button>
         <el-button v-if="getUser()?.role==='admin'" size="small" @click="maintenance(curHost)">计划维护</el-button>
+        <el-button v-if="getUser()?.role==='admin' && canRotateHostCert(hostIdentity || { identity_contract: curHost.identityContract, status: curHost.rawStatus })" size="small" type="primary" plain :loading="busyAction === 'rotate'" @click="doRotateCert(curHost)">轮换证书</el-button>
+        <el-button v-if="getUser()?.role==='admin'" size="small" type="warning" plain :loading="busyAction === 'recovery'" @click="doRecoveryToken(curHost)">恢复注册码</el-button>
+        <el-button v-if="getUser()?.role==='admin'" size="small" type="danger" plain :loading="busyAction === 'revoke'" @click="doRevokeHost(curHost)">吊销身份</el-button>
         <el-button size="small" type="danger" v-if="canIsolate(curHost)" :loading="busyIsolation === curHost.agentId" @click="isolate(curHost, true)">隔离主机</el-button>
         <el-button size="small" type="success" v-if="canRestore(curHost)" :loading="busyIsolation === curHost.agentId" @click="isolate(curHost, false)">解除隔离</el-button>
       </div>
@@ -191,7 +203,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import * as echarts from 'echarts'
 import AssetCollectionStatus from '../components/AssetCollectionStatus.vue'
 import { collectionEmptyLabel, formatAssetBytes } from '../utils/asset-collection'
-import { getUser, setHostMaintenance, fetchHosts, fetchHostState, fetchGroups, fetchHostDetail, fetchHostMetrics, armUninstallToken, createEnrollToken, collectNow, isolateHost, createVirusTask } from '../api'
+import { canRotateHostCert, formatCertExpiry } from '../utils/hostIdentity'
+import { getUser, setHostMaintenance, fetchHosts, fetchHostState, fetchGroups, fetchHostDetail, fetchHostIdentity, rotateHostCert, revokeHostIdentity, createRecoveryEnrollToken, fetchHostMetrics, armUninstallToken, createEnrollToken, collectNow, isolateHost, createVirusTask } from '../api'
 async function maintenance(host){
  try{const {value}=await ElMessageBox.prompt('维护期间抑制离线告警，最长86400秒；输入0结束维护。','计划维护',{inputValue:'3600',inputPattern:/^\d{1,5}$/,inputErrorMessage:'请输入0到86400秒'});await setHostMaintenance(host.agentId,Number(value));ElMessage.success('维护窗口已更新')}catch(e){if(e?.message)ElMessage.error(e.message)}
 }
@@ -219,6 +232,7 @@ const assetError = ref('')
 const riskyAccounts = ref([])
 const software = ref([])
 const softwareInventory = ref({})
+const hostIdentity = ref(null)
 const emptyAssets = (category, label) => collectionEmptyLabel((softwareInventory.value.collections || []).find(state => state.category === category), label)
 const inventoryStatusLabel = computed(() => {
   const inventory = softwareInventory.value
@@ -344,6 +358,7 @@ const openHost = async row => {
   riskyAccounts.value = []
   software.value = []
   softwareInventory.value = {}
+  hostIdentity.value = null
   drawer.value = true
   renderMiniChart()
   try {
@@ -360,6 +375,12 @@ const openHost = async row => {
     if (version !== detailVersion) return
     assetError.value = '主机资产加载失败；当前空白不代表主机没有资产'
     ElMessage({ message: e?.message || '主机资产加载失败', type: 'error' })
+  }
+  try {
+    const idInfo = await fetchHostIdentity(row.agentId)
+    if (version === detailVersion && curHost.agentId === row.agentId) hostIdentity.value = idInfo
+  } catch (e) {
+    console.warn('主机身份信息加载失败', e)
   }
   try {
     const metrics = await fetchHostMetrics(row.agentId)
@@ -403,6 +424,59 @@ const doCollect = async () => {
     msg('采集指令已下发，结果稍后在资产明细中更新')
   } catch (e) {
     ElMessage({ message: e?.message || '下发失败', type: 'error' })
+  } finally {
+    busyAction.value = ''
+  }
+}
+
+// 在线换证 / 身份吊销 / 恢复注册码
+const doRotateCert = async row => {
+  try {
+    await ElMessageBox.confirm(`确认为 ${row.host} 下发在线换证指令？Agent 将本地生成新密钥并自动重连切换证书。`, '在线换证', { type: 'info' })
+  } catch { return }
+  busyAction.value = 'rotate'
+  try {
+    const r = await rotateHostCert(row.agentId, { validMinutes: 60, reason: 'console_manual_rotation' })
+    msg(`换证指令已下发（rotationId: ${r.rotationId}）`)
+    const idInfo = await fetchHostIdentity(row.agentId)
+    if (curHost.agentId === row.agentId) hostIdentity.value = idInfo
+  } catch (e) {
+    ElMessage({ message: e?.message || '换证下发失败', type: 'error' })
+  } finally {
+    busyAction.value = ''
+  }
+}
+
+const doRevokeHost = async row => {
+  try {
+    await ElMessageBox.confirm(`确认立即吊销 ${row.host} 的身份与证书？活动通道将被踢断且拒绝重连，后续需使用恢复注册码重新接入。`, '吊销主机身份', { type: 'warning' })
+  } catch { return }
+  busyAction.value = 'revoke'
+  try {
+    await revokeHostIdentity(row.agentId, { reason: 'console_manual_revoke' })
+    msg('主机身份与证书已吊销')
+    await loadHosts()
+    const idInfo = await fetchHostIdentity(row.agentId)
+    if (curHost.agentId === row.agentId) hostIdentity.value = idInfo
+  } catch (e) {
+    ElMessage({ message: e?.message || '吊销失败', type: 'error' })
+  } finally {
+    busyAction.value = ''
+  }
+}
+
+const doRecoveryToken = async row => {
+  busyAction.value = 'recovery'
+  try {
+    const r = await createRecoveryEnrollToken(row.agentId, { validHours: 24, reason: 'console_recovery' })
+    const safeUsage = String(r.usage || '').replace(/[<>&"]/g, '')
+    ElMessageBox.alert(
+      `<p>已为 <b>${String(row.host || '').replace(/[<>&"]/g, '')}</b> 生成单次恢复注册码（<b>${r.validHours}</b> 小时内有效）：</p>
+       <p style="font-family:monospace;background:#0f172a;color:#4ade80;padding:8px;border-radius:4px;word-break:break-all">${safeUsage}</p>
+       <p style="color:#94a3b8;font-size:12px">请先停止目标主机 Agent 服务后执行上述命令以保留原 agent_id 恢复连接</p>`,
+      '恢复注册码', { dangerouslyUseHTMLString: true, confirmButtonText: '我已知晓' })
+  } catch (e) {
+    ElMessage({ message: e?.message || '生成恢复注册码失败', type: 'error' })
   } finally {
     busyAction.value = ''
   }

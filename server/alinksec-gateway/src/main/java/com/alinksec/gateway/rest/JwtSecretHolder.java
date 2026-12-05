@@ -20,10 +20,14 @@ public class JwtSecretHolder {
     @Value("${ALINKSEC_JWT_SECRET:}")
     private String fromEnv;
 
+    @Value("${ALINKSEC_JWT_PREVIOUS_SECRET:}")
+    private String previousFromEnv;
+
     @Value("${alinksec.server.cert-dir:./data/certs}")
     private String dataDir;
 
     private String secret;
+    private String previousSecret;
     @Value("${alinksec.cluster.enabled:false}")
     private boolean clusterEnabled;
 
@@ -32,6 +36,7 @@ public class JwtSecretHolder {
         if (fromEnv != null && !fromEnv.isBlank()) {
             if (clusterEnabled && fromEnv.length() < 32) throw new IllegalStateException("cluster_jwt_secret_too_short");
             secret = fromEnv;
+            loadPreviousSecret(null);
             return;
         }
         Path parent = Path.of(dataDir).toAbsolutePath().getParent();
@@ -41,6 +46,7 @@ public class JwtSecretHolder {
             secret = Files.readString(keyFile).trim();
             if (secret.isEmpty()) throw new IllegalStateException("jwt_secret_empty");
             if (clusterEnabled && secret.length() < 32) throw new IllegalStateException("cluster_jwt_secret_too_short");
+            loadPreviousSecret(parent);
             return;
         }
         if (clusterEnabled) throw new IllegalStateException("cluster_requires_initialized_shared_jwt");
@@ -51,9 +57,56 @@ public class JwtSecretHolder {
         try {Files.createFile(keyFile,java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")));}
         catch(UnsupportedOperationException ignored) {Files.createFile(keyFile);}
         Files.writeString(keyFile, secret);
+        loadPreviousSecret(parent);
+    }
+
+    private void loadPreviousSecret(Path parent) throws IOException {
+        if (previousFromEnv != null && !previousFromEnv.isBlank()) {
+            String trimmed = previousFromEnv.trim();
+            if (trimmed.length() > 4096 || (clusterEnabled && trimmed.length() < 32)) {
+                throw new IllegalStateException("cluster_jwt_previous_secret_invalid");
+            }
+            previousSecret = trimmed.equals(secret) ? null : trimmed;
+            return;
+        }
+        Path base = parent;
+        if (base == null) {
+            base = Path.of(dataDir).toAbsolutePath().getParent();
+        }
+        if (base == null) {
+            previousSecret = null;
+            return;
+        }
+        Path prevFile = base.resolve("jwt.secret.previous");
+        if (!Files.exists(prevFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            previousSecret = null;
+            return;
+        }
+        if (!Files.isRegularFile(prevFile, java.nio.file.LinkOption.NOFOLLOW_LINKS) || Files.size(prevFile) > 4096) {
+            throw new IllegalStateException("jwt_previous_secret_invalid");
+        }
+        String candidate = Files.readString(prevFile).trim();
+        if (candidate.isEmpty()) {
+            throw new IllegalStateException("jwt_previous_secret_empty");
+        }
+        if (clusterEnabled && candidate.length() < 32) {
+            throw new IllegalStateException("cluster_jwt_previous_secret_too_short");
+        }
+        previousSecret = candidate.equals(secret) ? null : candidate;
     }
 
     public String secret() {
         return secret;
+    }
+
+    public java.util.List<String> verifySecrets() {
+        if (previousSecret != null && !previousSecret.isBlank()) {
+            return java.util.List.of(secret, previousSecret);
+        }
+        return java.util.List.of(secret);
+    }
+
+    public boolean hasPreviousSecret() {
+        return previousSecret != null && !previousSecret.isBlank();
     }
 }

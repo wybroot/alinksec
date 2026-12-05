@@ -2,8 +2,9 @@
 package identity
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
-	"math/rand/v2"
 	"net"
 	"runtime"
 	"time"
@@ -95,7 +96,11 @@ func netAddrs() (ips, macs []string) {
 	return
 }
 
-// Nonce 生成注册防重放随机数（毫秒时间戳 + 随机后缀足够 M1 使用）
+// Nonce 生成密码学强随机防重放随机数（纳秒时间戳 + 128 位 CSPRNG 随机后缀）
 func Nonce() string {
-	return fmt.Sprintf("%d-%08x", time.Now().UnixNano(), rand.Uint32())
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Sprintf("%d-fallback", time.Now().UnixNano())
+	}
+	return fmt.Sprintf("%d-%s", time.Now().UnixNano(), hex.EncodeToString(buf[:]))
 }

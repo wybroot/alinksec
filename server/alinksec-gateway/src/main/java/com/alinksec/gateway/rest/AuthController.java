@@ -3,8 +3,10 @@ package com.alinksec.gateway.rest;
 import com.alinksec.common.util.JwtUtil;
 import com.alinksec.common.web.ApiResult;
 import com.alinksec.gateway.AuditContext;
+import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.user.UserService;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -24,11 +26,17 @@ public class AuthController {
     private final UserService userService;
     private final JwtSecretHolder secretHolder;
     private final LoginAttemptLimiter loginAttempts;
+    private volatile AuditService auditService;
 
     public AuthController(UserService userService, JwtSecretHolder secretHolder, LoginAttemptLimiter loginAttempts) {
         this.userService = userService;
         this.secretHolder = secretHolder;
         this.loginAttempts = loginAttempts;
+    }
+
+    @Autowired(required = false)
+    public void setAuditService(AuditService auditService) {
+        this.auditService = auditService;
     }
 
     @PostMapping("/login")
@@ -77,6 +85,18 @@ public class AuthController {
         AuditContext.setAction(request, "password_changed", "user", String.valueOf(uid), true);
         AuditContext.markRecorded(request);
         return ApiResult.ok();
+    }
+
+    @PostMapping("/sessions/revoke-all")
+    public ApiResult<Map<String, Object>> revokeAllSessions(HttpServletRequest request) {
+        String detail = "previousSecretActive=" + secretHolder.hasPreviousSecret();
+        int revoked = AuditContext.runCritical(auditService, request,
+                "jwt_sessions_revoke_all", "auth", "all", detail,
+                userService::revokeAllSessions,
+                null, null, null);
+        return ApiResult.ok(Map.of(
+                "revokedSessions", revoked,
+                "previousSecretActive", secretHolder.hasPreviousSecret()));
     }
 
     private static String clientIp(HttpServletRequest request) {

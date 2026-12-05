@@ -39,6 +39,8 @@ message HostInfo {
 service EnrollService {
   // 首次安装调用；成功后 Agent 持久化证书，改走 mTLS 主通道
   rpc Enroll(EnrollRequest) returns (EnrollResponse);
+  // 已注册 Agent 在线换证（mTLS 通道内提交本地生成的 EC P-256 CSR，私钥不出主机）
+  rpc RenewCert(RenewCertRequest) returns (RenewCertResponse);
 }
 
 message EnrollRequest {
@@ -51,7 +53,24 @@ message EnrollResponse {
   string agent_id     = 1;    // 平台分配的 UUID
   bytes  client_cert  = 2;    // PEM，CN=agent_id
   bytes  client_key   = 3;    // PEM 私钥
-  string ca_cert      = 4;    // 平台 CA（PEM）
+  string ca_cert      = 4;    // 平台 CA（PEM，含轮换过渡 CA 链）
+  string cert_serial  = 5;    // 当前签发客户端证书序列号（小写十六进制）
+  int64  expires_at_ms = 6;   // 证书到期时间（Unix 毫秒）
+}
+
+message RenewCertRequest {
+  string agent_id     = 1;
+  string rotation_id  = 2;
+  bytes  csr_pem      = 3;    // PKCS#10 CSR（PEM）
+  string nonce        = 4;    // 防重放随机数
+}
+
+message RenewCertResponse {
+  string agent_id     = 1;
+  bytes  client_cert  = 2;
+  string ca_cert      = 3;
+  string cert_serial  = 4;
+  int64  expires_at_ms = 5;
 }
 
 /* ==================== 主通道（双向流） ==================== */
@@ -199,9 +218,12 @@ message CmdAgentControl {
     PAUSE_COLLECT  = 2;   // 疑似资源冲突时暂停采集（防护不暂停）
     RESUME_COLLECT = 3;
     ARM_UNINSTALL  = 4;   // 布防卸载口令（docs/01 §6.1 防恶意卸载；15min 有效一次性）
+    ROTATE_CERT    = 5;   // 在线换证：Agent 生成新密钥对 + CSR 并调用 EnrollService.RenewCert
   }
   Action action = 1;
   string uninstall_token = 2;  // ARM_UNINSTALL 携带的动态口令
+  string rotation_id = 3;      // ROTATE_CERT 轮换标识
+  int64  dispatch_deadline_unix_ms = 4; // 换证截止时间（epoch ms）
 }
 
 message CmdVirusScan {
@@ -316,6 +338,7 @@ message RptHeartbeat {
   uint32 protection_status_contract = 27; // 1: authenticated per-engine applied policy/action/dependency/coverage report
   string protection_status = 28; // bounded JSON (<= 8192 bytes); policy save or protect_enabled never substitutes for runtime status
   uint32 process_action_contract = 29;  // 1: Agent verifies process instance identity and deadline before KILL_PROCESS
+  uint32 identity_contract = 30;        // 1: Agent supports online CSR cert rotation, serial binding & non-replay nonce
 }
 
 message RptIsolationState {

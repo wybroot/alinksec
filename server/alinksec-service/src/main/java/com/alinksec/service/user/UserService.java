@@ -91,6 +91,12 @@ public class UserService {
         return new UserProfile(uid,(String)r.get("username"),(String)r.get("real_name"),role,"",((Number)r.get("auth_version")).longValue());
     }
     public void logout(String sid,long uid){jdbc.update("DELETE FROM t_user_session WHERE session_id=? AND user_id=?",sid,uid);}
+
+    @org.springframework.transaction.annotation.Transactional
+    public int revokeAllSessions() {
+        jdbc.update("UPDATE t_user SET auth_version = auth_version + 1");
+        return jdbc.update("DELETE FROM t_user_session");
+    }
     @org.springframework.transaction.annotation.Transactional
     public void changePassword(long uid,String oldPassword,String password) {
         requirePassword(password);

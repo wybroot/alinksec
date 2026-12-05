@@ -407,6 +407,30 @@ export async function createEnrollToken(maxUses = 10, validDays = 7) {
   return post(`/api/hosts/enroll-token?maxUses=${maxUses}&validDays=${validDays}`, {})
 }
 
+export async function fetchEnrollTokens() {
+  return get('/api/hosts/enroll-tokens')
+}
+
+export async function revokeEnrollToken(id) {
+  return post(`/api/hosts/enroll-tokens/${encodeURIComponent(id)}/revoke`, {})
+}
+
+export async function fetchHostIdentity(agentId) {
+  return get(`/api/hosts/${encodeURIComponent(agentId)}/identity`)
+}
+
+export async function rotateHostCert(agentId, payload = {}) {
+  return post(`/api/hosts/${encodeURIComponent(agentId)}/cert/rotate`, payload)
+}
+
+export async function revokeHostIdentity(agentId, payload = {}) {
+  return post(`/api/hosts/${encodeURIComponent(agentId)}/revoke`, payload)
+}
+
+export async function createRecoveryEnrollToken(agentId, payload = {}) {
+  return post(`/api/hosts/${encodeURIComponent(agentId)}/re-enroll-token`, payload)
+}
+
 /** 立即采集（CmdCollectNow） */
 export async function collectNow(agentId) {
   return post(`/api/hosts/${agentId}/collect`, {})
@@ -432,6 +456,9 @@ export async function fetchHosts({ keyword = '', status = '', page = 1, size = 2
     return {
       agentId: h.agent_id,
       virusExecutionContract: Number(h.virus_execution_contract || 0),
+      identityContract: Number(h.identity_contract || 0),
+      certSerial: h.cert_serial || '',
+      rawStatus: Number(h.status ?? 0),
       host: h.hostname,
       ip: h.ip || '—',
       os: OS[h.os_type]?.(h.os_version) || h.os_version || '—',

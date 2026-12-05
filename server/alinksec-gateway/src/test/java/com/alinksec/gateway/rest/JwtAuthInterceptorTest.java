@@ -194,6 +194,29 @@ class JwtAuthInterceptorTest {
             }
         }
     }
+
+    @Test
+    void agentIdentityLifecycleAndSessionRevocationRequireAdministrator() throws Exception {
+        for (String role : new String[]{"admin", "operator", "viewer"}) {
+            for (var spec : java.util.List.of(
+                    new String[]{"GET", "/api/hosts/enroll-tokens"},
+                    new String[]{"POST", "/api/hosts/enroll-tokens/1/revoke"},
+                    new String[]{"POST", "/api/hosts/agent-1/cert/rotate"},
+                    new String[]{"POST", "/api/hosts/agent-1/revoke"},
+                    new String[]{"POST", "/api/hosts/agent-1/re-enroll-token"},
+                    new String[]{"POST", "/api/auth/sessions/revoke-all"})) {
+                var req = request(role);
+                req.setMethod(spec[0]);
+                req.setRequestURI(spec[1]);
+                var resp = new MockHttpServletResponse();
+                assertEquals("admin".equals(role), interceptor().preHandle(req, resp, new Object()),
+                        role + " on " + spec[0] + " " + spec[1]);
+                if (!"admin".equals(role)) {
+                    assertEquals(403, resp.getStatus());
+                }
+            }
+        }
+    }
     private static JwtAuthInterceptor interceptor() {
         JwtSecretHolder secret = mock(JwtSecretHolder.class);
         when(secret.secret()).thenReturn("test-signing-secret");
