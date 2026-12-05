@@ -32,7 +32,7 @@ func TestHeartbeatAndDiagnosticReportProtectionStatusAndApplyFailure(t *testing.
 	}
 	client.grd = guard.New(&cfg.Decoy, nil, workDir, logger, nil)
 
-	goodPolicy := `{"decoy":{"enabled":true,"response":"alert_only","dirs":["` + strings.ReplaceAll(t.TempDir(), `\`, `\\`) + `"],"count_per_dir":1},"process_rules":[{"id":"PR-0001","name":"miner","enabled":true,"severity":4,"match":{"exe_regex":"xmrig"},"actions":["kill","alert"]}],"file_rules":[{"id":"PR-0002","enabled":true,"match":{"platforms":["` + runtime.GOOS + `"],"paths":["` + strings.ReplaceAll(filepath.Join(workDir, "target.conf"), `\`, `\\`) + `"]},"actions":["restore"]}]}`
+	goodPolicy := `{"decoy":{"enabled":true,"response":"alert_only","dirs":["` + strings.ReplaceAll(t.TempDir(), `\`, `\\`) + `"],"count_per_dir":1},"process_rules":[{"id":"PR-0001","name":"miner","enabled":true,"severity":4,"match":{"exe_regex":"xmrig"},"actions":["kill","alert"]},{"id":"PR-0004","name":"shell-alert","enabled":true,"severity":2,"match":{"exe_regex":"bash"},"actions":["alert"]}],"file_rules":[{"id":"PR-0002","enabled":true,"match":{"platforms":["` + runtime.GOOS + `"],"paths":["` + strings.ReplaceAll(filepath.Join(workDir, "target.conf"), `\`, `\\`) + `"]},"actions":["restore"]}]}`
 	acks := client.executeCommand(&pb.Command{
 		CmdId: "cmd-good-policy",
 		Payload: &pb.Command_PolicySync{PolicySync: &pb.CmdPolicySync{
@@ -57,6 +57,11 @@ func TestHeartbeatAndDiagnosticReportProtectionStatusAndApplyFailure(t *testing.
 	}
 	if snap.PolicyVersion != "v7" || snap.ApplyState != "applied" || snap.ApplyVersion != "v7" || snap.ApplyError != "" {
 		t.Fatalf("unexpected applied snapshot: %+v", snap)
+	}
+	if snap.Engines["process"].Action != "kill" ||
+		snap.Engines["process"].RuleActions["PR-0001"] != "kill" ||
+		snap.Engines["process"].RuleActions["PR-0004"] != "alert_only" {
+		t.Fatalf("expected independent process rule_actions in heartbeat, got %+v", snap.Engines["process"])
 	}
 	if snap.Engines["file_tamper"].State != "ready" || snap.Engines["file_tamper"].Action != "restore" {
 		t.Fatalf("expected file_tamper ready/restore, got %+v", snap.Engines["file_tamper"])
@@ -119,4 +124,54 @@ func TestHeartbeatAndDiagnosticReportProtectionStatusAndApplyFailure(t *testing.
 		return
 	}
 	t.Fatal("runtime.json missing from diagnosticZIP")
+}
+
+func TestProtectionStatusJSONTrimsOversizedRuleMapsCleanly(t *testing.T) {
+	workDir := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	enabled := true
+	cfg := &config.Config{
+		ServerAddr: "127.0.0.1:0",
+		Decoy:      config.DecoyConfig{Enabled: &enabled, Response: "alert_only", Dirs: []string{t.TempDir()}, CountPerDir: 1},
+	}
+	cfg.Decoy.Normalize()
+	client, err := NewProtected(cfg, workDir, logger, nil)
+	if err != nil {
+		t.Fatalf("NewProtected failed: %v", err)
+	}
+	procRules := make([]config.ProcessRule, 0, 120)
+	for i := range 120 {
+		act := "alert"
+		if i%2 == 0 {
+			act = "kill"
+		}
+		procRules = append(procRules, config.ProcessRule{
+			ID:       "PR-" + strings.Repeat("X", 55) + string(rune('A'+i/26)) + string(rune('A'+i%26)),
+			Enabled:  true,
+			Severity: 3,
+			Match:    config.ProcessMatch{ExeRegex: "proc"},
+			Actions:  []string{act},
+		})
+	}
+	client.grd = guard.New(&cfg.Decoy, procRules, workDir, logger, nil)
+	fullRaw, err := json.Marshal(client.grd.ProtectionStatus())
+	if err != nil {
+		t.Fatalf("marshal full protection status failed: %v", err)
+	}
+	if len(fullRaw) <= 8192 {
+		t.Fatalf("test fixture expected oversized full payload > 8192 bytes, got %d", len(fullRaw))
+	}
+
+	raw := client.protectionStatusJSON()
+	if raw == "{}" || len(raw) > 8192 {
+		t.Fatalf("expected trimmed non-empty protectionStatus JSON <= 8192, len=%d raw=%s", len(raw), raw)
+	}
+	var snap guard.ProtectionStatusSnapshot
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		t.Fatalf("invalid trimmed protectionStatus JSON: %v", err)
+	}
+	proc := snap.Engines["process"]
+	if proc.Action != "kill" || len(proc.ActiveRuleIDs) != 8 || len(proc.RuleActions) != 8 {
+		t.Fatalf("expected aligned 8 trimmed ActiveRuleIDs and RuleActions, got %+v", proc)
+	}
 }

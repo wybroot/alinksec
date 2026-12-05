@@ -47,6 +47,11 @@ type loginState struct {
 	Blocks  map[string]loginBlock   `json:"blocks"`
 }
 
+type loginSourceStatus struct {
+	Status     string
+	ObservedAt int64
+}
+
 type loginMonitor struct {
 	mu         sync.Mutex
 	path       string
@@ -55,6 +60,7 @@ type loginMonitor struct {
 	totalRules int
 	state      loginState
 	applied    map[string]bool
+	sources    map[string]loginSourceStatus
 	apply      func(loginBlock, bool) error
 	now        func() time.Time
 	reset      func() error
@@ -67,12 +73,15 @@ type loginMonitorSnapshot struct {
 	BlockAction   bool
 	NeedsReset    bool
 	ActiveRuleIDs []string
+	RuleActions   map[string]string
+	SourceReady   bool
+	SourceIssue   string
 }
 
 func newLoginMonitor(workDir string, log *slog.Logger, apply func(loginBlock, bool) error) *loginMonitor {
 	m := &loginMonitor{path: filepath.Join(workDir, "login-protection.json"), log: log,
 		rules: map[string]config.LoginRule{}, state: loginState{Buckets: map[string]*loginBucket{}, Blocks: map[string]loginBlock{}},
-		applied: map[string]bool{}, apply: apply, now: time.Now, reset: func() error { return nil }}
+		applied: map[string]bool{}, sources: map[string]loginSourceStatus{}, apply: apply, now: time.Now, reset: func() error { return nil }}
 	if _, err := os.Stat(m.path); err == nil {
 		m.needsReset = true
 		if data, err := readPrivateLimited(m.path, 4<<20); err == nil {
@@ -144,27 +153,88 @@ func (m *loginMonitor) update(rules []config.LoginRule) {
 	m.reconcile(m.now())
 }
 
+func (m *loginMonitor) observeSourceStatus(path, status string) {
+	if path == "" || status == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sources == nil {
+		m.sources = map[string]loginSourceStatus{}
+	}
+	m.sources[path] = loginSourceStatus{
+		Status:     status,
+		ObservedAt: m.now().UnixMilli(),
+	}
+}
+
+func (m *loginMonitor) sourceReadinessLocked() (bool, string) {
+	if len(m.sources) == 0 {
+		return false, "auth_log_unavailable"
+	}
+	hasCursorInvalid := false
+	hasUnreadable := false
+	hasNotRegular := false
+	for _, st := range m.sources {
+		switch st.Status {
+		case "reading":
+			return true, ""
+		case "cursor_invalid":
+			hasCursorInvalid = true
+		case "unreadable":
+			hasUnreadable = true
+		case "not_regular":
+			hasNotRegular = true
+		}
+	}
+	switch {
+	case hasCursorInvalid:
+		return false, "auth_log_cursor_invalid"
+	case hasUnreadable:
+		return false, "auth_log_unreadable"
+	case hasNotRegular:
+		return false, "auth_log_not_regular"
+	default:
+		return false, "auth_log_missing"
+	}
+}
+
 func (m *loginMonitor) snapshot() loginMonitorSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ids := make([]string, 0, len(m.rules))
+	allActions := map[string]string{}
 	block := false
 	for id, rule := range m.rules {
 		ids = append(ids, id)
+		ruleAction := "alert_only"
 		if hasAction(rule.Actions, "block_ip") {
 			block = true
+			ruleAction = "block_ip"
 		}
+		allActions[id] = ruleAction
 	}
 	sort.Strings(ids)
 	if len(ids) > 64 {
 		ids = ids[:64]
 	}
+	ruleActions := map[string]string{}
+	if len(ids) > 0 {
+		ruleActions = make(map[string]string, len(ids))
+		for _, id := range ids {
+			ruleActions[id] = allActions[id]
+		}
+	}
+	sourceReady, sourceIssue := m.sourceReadinessLocked()
 	return loginMonitorSnapshot{
 		TotalRules:    m.totalRules,
 		EnabledRules:  len(m.rules),
 		BlockAction:   block,
 		NeedsReset:    m.needsReset,
 		ActiveRuleIDs: ids,
+		RuleActions:   ruleActions,
+		SourceReady:   sourceReady,
+		SourceIssue:   sourceIssue,
 	}
 }
 
@@ -225,10 +295,24 @@ func (m *loginMonitor) observe(source string, lines []*pb.LogLine) []*pb.RptSecu
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.sources == nil {
+		m.sources = map[string]loginSourceStatus{}
+	}
 	now := m.now()
 	var events []*pb.RptSecurityEvent
 	changed := false
 	for _, line := range lines {
+		if fields := line.GetFields(); fields["record_kind"] == "collection_status" {
+			path := fields["path"]
+			st := fields["status"]
+			if path != "" && st != "" && st != "rotation_gap_possible" {
+				m.sources[path] = loginSourceStatus{
+					Status:     st,
+					ObservedAt: now.UnixMilli(),
+				}
+			}
+			continue
+		}
 		attempt, ok := parseSSHAttempt(line)
 		if !ok {
 			continue

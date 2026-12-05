@@ -1567,6 +1567,11 @@ func (c *Client) logLoop(ctx context.Context) {
 		c.grd.ObserveLoginLogs(source, lines)
 		return true
 	})
+	lc.SetStatusHandler(func(source, path, status string) {
+		if c.grd != nil {
+			c.grd.ObserveLoginSourceStatus(source, path, status)
+		}
+	})
 	lc.Run(ctx)
 }
 
@@ -1735,6 +1740,8 @@ func (c *Client) protectionStatusJSON() string {
 	for k, rep := range snap.Engines {
 		if len(rep.ActiveRuleIDs) > 8 {
 			rep.ActiveRuleIDs = rep.ActiveRuleIDs[:8]
+			rep.RuleActions = filterRuleMap(rep.RuleActions, rep.ActiveRuleIDs)
+			rep.RuleStates = filterRuleMap(rep.RuleStates, rep.ActiveRuleIDs)
 			snap.Engines[k] = rep
 		}
 	}
@@ -1743,10 +1750,28 @@ func (c *Client) protectionStatusJSON() string {
 	}
 	for k, rep := range snap.Engines {
 		rep.ActiveRuleIDs = []string{}
+		rep.RuleActions = nil
+		rep.RuleStates = nil
 		snap.Engines[k] = rep
 	}
 	if trimmed, err := json.Marshal(snap); err == nil && len(trimmed) <= 8192 {
 		return string(trimmed)
 	}
 	return "{}"
+}
+
+func filterRuleMap(src map[string]string, keepIDs []string) map[string]string {
+	if len(src) == 0 || len(keepIDs) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(keepIDs))
+	for _, id := range keepIDs {
+		if v, ok := src[id]; ok {
+			out[id] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

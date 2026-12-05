@@ -59,6 +59,7 @@ type fileMonitorSnapshot struct {
 	WatchedFiles  int
 	RestoreAction bool
 	ActiveRuleIDs []string
+	RuleActions   map[string]string
 }
 
 func newFileMonitor(workDir string, log *slog.Logger) *fileMonitor {
@@ -117,23 +118,34 @@ func (m *fileMonitor) update(rules []config.FileRule) {
 func (m *fileMonitor) snapshot() fileMonitorSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	seenIDs := map[string]struct{}{}
+	allActions := map[string]string{}
 	restore := false
 	for _, watch := range m.files {
-		if watch.rule.ID != "" {
-			seenIDs[watch.rule.ID] = struct{}{}
-		}
+		ruleAction := "alert_only"
 		if hasAction(watch.rule.Actions, "restore") {
 			restore = true
+			ruleAction = "restore"
+		}
+		if watch.rule.ID != "" {
+			if ruleAction == "restore" || allActions[watch.rule.ID] == "" {
+				allActions[watch.rule.ID] = ruleAction
+			}
 		}
 	}
-	ids := make([]string, 0, len(seenIDs))
-	for id := range seenIDs {
+	ids := make([]string, 0, len(allActions))
+	for id := range allActions {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	if len(ids) > 64 {
 		ids = ids[:64]
+	}
+	ruleActions := map[string]string{}
+	if len(ids) > 0 {
+		ruleActions = make(map[string]string, len(ids))
+		for _, id := range ids {
+			ruleActions[id] = allActions[id]
+		}
 	}
 	return fileMonitorSnapshot{
 		TotalRules:    m.totalRules,
@@ -141,6 +153,7 @@ func (m *fileMonitor) snapshot() fileMonitorSnapshot {
 		WatchedFiles:  len(m.files),
 		RestoreAction: restore,
 		ActiveRuleIDs: ids,
+		RuleActions:   ruleActions,
 	}
 }
 

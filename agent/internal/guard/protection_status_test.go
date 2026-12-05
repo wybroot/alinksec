@@ -20,14 +20,20 @@ func TestProtectionStatusProcessStatesAndRuleActions(t *testing.T) {
 		t.Fatalf("unexpected disabled process report: %+v", rep)
 	}
 
-	rules = append(rules, config.ProcessRule{ID: "PR-0005", Name: "miner", Enabled: true, Actions: []string{"kill", "alert"}})
+	rules = append(rules,
+		config.ProcessRule{ID: "PR-0005", Name: "miner", Enabled: true, Actions: []string{"kill", "alert"}},
+		config.ProcessRule{ID: "PR-0006", Name: "suspicious-shell", Enabled: true, Actions: []string{"alert"}},
+	)
 	degraded := buildProcessReport(rules, ProcessMonitorStats{Backend: "polling_only", State: "fallback_polling"})
-	if degraded.State != "degraded" || degraded.Issue != "fallback_polling" || degraded.Action != "kill" || degraded.EnabledRules != 1 || !slices.Equal(degraded.ActiveRuleIDs, []string{"PR-0005"}) {
+	if degraded.State != "degraded" || degraded.Issue != "fallback_polling" || degraded.Action != "kill" || degraded.EnabledRules != 2 || !slices.Equal(degraded.ActiveRuleIDs, []string{"PR-0005", "PR-0006"}) {
 		t.Fatalf("unexpected fallback process report: %+v", degraded)
+	}
+	if degraded.RuleActions["PR-0005"] != "kill" || degraded.RuleActions["PR-0006"] != "alert_only" {
+		t.Fatalf("mixed process rule actions must remain independent: %+v", degraded.RuleActions)
 	}
 
 	ready := buildProcessReport(rules, ProcessMonitorStats{Backend: "etw_kernel_process", State: "event_active"})
-	if ready.State != "ready" || ready.Issue != "" || ready.Action != "kill" || ready.Dependency != "etw_kernel_process" {
+	if ready.State != "ready" || ready.Issue != "" || ready.Action != "kill" || ready.Dependency != "etw_kernel_process" || ready.RuleActions["PR-0006"] != "alert_only" {
 		t.Fatalf("unexpected active process report: %+v", ready)
 	}
 }
@@ -75,32 +81,98 @@ func TestGuardProtectionStatusIncludesFileAndLoginSnapshots(t *testing.T) {
 	procRules := []config.ProcessRule{{ID: "PR-0001", Enabled: true, Actions: []string{"alert"}}}
 	grd := New(&cfg, procRules, workDir, logger, nil)
 	grd.UpdateProtection(
-		[]config.FileRule{{
-			ID:      "PR-0002",
-			Enabled: true,
-			Match:   config.FileMatch{Platforms: []string{runtime.GOOS}, Paths: []string{filepath.Join(workDir, "watched.txt")}},
-			Actions: []string{"restore"},
-		}},
-		[]config.LoginRule{{
-			ID:      "PR-0003",
-			Enabled: true,
-			Match:   config.LoginMatch{Platforms: []string{runtime.GOOS}, FailureThreshold: 5},
-			Actions: []string{"block_ip"},
-		}},
+		[]config.FileRule{
+			{
+				ID:      "PR-0002",
+				Enabled: true,
+				Match:   config.FileMatch{Platforms: []string{runtime.GOOS}, Paths: []string{filepath.Join(workDir, "watched.txt")}},
+				Actions: []string{"restore"},
+			},
+			{
+				ID:      "PR-0007",
+				Enabled: true,
+				Match:   config.FileMatch{Platforms: []string{runtime.GOOS}, Paths: []string{filepath.Join(workDir, "watched-alert.txt")}},
+				Actions: []string{"alert"},
+			},
+		},
+		[]config.LoginRule{
+			{
+				ID:      "PR-0003",
+				Enabled: true,
+				Match:   config.LoginMatch{Platforms: []string{runtime.GOOS}, FailureThreshold: 5},
+				Actions: []string{"block_ip"},
+			},
+			{
+				ID:      "PR-0008",
+				Enabled: true,
+				Match:   config.LoginMatch{Platforms: []string{runtime.GOOS}, FailureThreshold: 5},
+				Actions: []string{"alert"},
+			},
+		},
 	)
 	snap := grd.ProtectionStatus()
 	ft := snap.Engines["file_tamper"]
-	if ft.State != "ready" || ft.Action != "restore" || ft.CoverageCount != 1 || !slices.Equal(ft.ActiveRuleIDs, []string{"PR-0002"}) {
+	if ft.State != "ready" || ft.Action != "restore" || ft.CoverageCount != 2 ||
+		ft.RuleActions["PR-0002"] != "restore" || ft.RuleActions["PR-0007"] != "alert_only" ||
+		!slices.Equal(ft.ActiveRuleIDs, []string{"PR-0002", "PR-0007"}) {
 		t.Fatalf("unexpected file_tamper report: %+v", ft)
 	}
 	lg := snap.Engines["login"]
 	if runtime.GOOS == "linux" {
-		if lg.State != "ready" || lg.Action != "block_ip" || !slices.Equal(lg.ActiveRuleIDs, []string{"PR-0003"}) {
-			t.Fatalf("unexpected linux login report: %+v", lg)
+		if lg.State != "unavailable" || lg.Action != "none" || lg.Issue != "auth_log_unavailable" || lg.RuleActions != nil {
+			t.Fatalf("unexpected initial linux login report without log sources: %+v", lg)
+		}
+		grd.ObserveLoginSourceStatus("secure", "/var/log/secure", "missing")
+		grd.ObserveLoginSourceStatus("auth.log", "/var/log/auth.log", "missing")
+		lgMissing := grd.ProtectionStatus().Engines["login"]
+		if lgMissing.State != "unavailable" || lgMissing.Issue != "auth_log_missing" {
+			t.Fatalf("expected auth_log_missing, got %+v", lgMissing)
+		}
+		grd.ObserveLoginSourceStatus("auth.log", "/var/log/auth.log", "unreadable")
+		lgUnreadable := grd.ProtectionStatus().Engines["login"]
+		if lgUnreadable.State != "unavailable" || lgUnreadable.Issue != "auth_log_unreadable" {
+			t.Fatalf("expected auth_log_unreadable, got %+v", lgUnreadable)
+		}
+		grd.ObserveLoginSourceStatus("auth.log", "/var/log/auth.log", "reading")
+		lgReady := grd.ProtectionStatus().Engines["login"]
+		if lgReady.State != "ready" || lgReady.Issue != "" || lgReady.Action != "block_ip" ||
+			lgReady.RuleActions["PR-0003"] != "block_ip" || lgReady.RuleActions["PR-0008"] != "alert_only" ||
+			!slices.Equal(lgReady.ActiveRuleIDs, []string{"PR-0003", "PR-0008"}) {
+			t.Fatalf("unexpected ready linux login report with one readable source: %+v", lgReady)
+		}
+		grd.ObserveLoginSourceStatus("auth.log", "/var/log/auth.log", "unreadable")
+		if lgDegraded := grd.ProtectionStatus().Engines["login"]; lgDegraded.State != "unavailable" || lgDegraded.Issue != "auth_log_unreadable" {
+			t.Fatalf("expected return to unavailable when readable source breaks, got %+v", lgDegraded)
+		}
+		grd.ObserveLoginSourceStatus("auth.log", "/var/log/auth.log", "reading")
+		if lgRecovered := grd.ProtectionStatus().Engines["login"]; lgRecovered.State != "ready" || lgRecovered.Issue != "" {
+			t.Fatalf("expected recovery to ready when source returns reading, got %+v", lgRecovered)
 		}
 	} else {
 		if lg.State != "unsupported" || lg.Action != "none" {
 			t.Fatalf("unexpected non-linux login report: %+v", lg)
 		}
+	}
+}
+
+func TestLoginMonitorSourceReadinessTransitions(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	m := newLoginMonitor(t.TempDir(), logger, func(loginBlock, bool) error { return nil })
+	m.update([]config.LoginRule{
+		{ID: "PR-LOGIN-A", Enabled: true, Match: config.LoginMatch{FailureThreshold: 5}, Actions: []string{"alert"}},
+		{ID: "PR-LOGIN-B", Enabled: true, Match: config.LoginMatch{FailureThreshold: 5}, Actions: []string{"block_ip"}},
+	})
+	if snap := m.snapshot(); snap.SourceReady || snap.SourceIssue != "auth_log_unavailable" {
+		t.Fatalf("expected initial unavailable source state, got %+v", snap)
+	}
+	m.observeSourceStatus("/var/log/secure", "missing")
+	m.observeSourceStatus("/var/log/auth.log", "not_regular")
+	if snap := m.snapshot(); snap.SourceReady || snap.SourceIssue != "auth_log_not_regular" {
+		t.Fatalf("expected not_regular issue, got %+v", snap)
+	}
+	m.observeSourceStatus("/var/log/auth.log", "reading")
+	snap := m.snapshot()
+	if !snap.SourceReady || snap.SourceIssue != "" || snap.RuleActions["PR-LOGIN-A"] != "alert_only" || snap.RuleActions["PR-LOGIN-B"] != "block_ip" {
+		t.Fatalf("expected ready source snapshot with mixed rule actions, got %+v", snap)
 	}
 }

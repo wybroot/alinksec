@@ -47,12 +47,13 @@ type stateJSON struct {
 	Files   map[string]fileState `json:"files"`
 }
 type Collector struct {
-	log          *slog.Logger
-	statePath    string
-	mu           sync.Mutex
-	files        map[string]fileState
-	stateInvalid bool
-	send         func(string, []*pb.LogLine) bool
+	log           *slog.Logger
+	statePath     string
+	mu            sync.Mutex
+	files         map[string]fileState
+	stateInvalid  bool
+	send          func(string, []*pb.LogLine) bool
+	statusHandler func(string, string, string)
 }
 
 func New(workDir string, log *slog.Logger, send func(string, []*pb.LogLine) bool) *Collector {
@@ -60,7 +61,18 @@ func New(workDir string, log *slog.Logger, send func(string, []*pb.LogLine) bool
 	c.loadState()
 	return c
 }
+
+// SetStatusHandler registers a callback invoked after each source poll with
+// (source, path, status), where status is "reading", "missing", "unreadable",
+// "not_regular", or "cursor_invalid".
+func (c *Collector) SetStatusHandler(fn func(source, path, status string)) {
+	c.mu.Lock()
+	c.statusHandler = fn
+	c.mu.Unlock()
+}
+
 func (c *Collector) Run(ctx context.Context) {
+	c.pollOnce()
 	tk := time.NewTicker(pollInterval())
 	defer tk.Stop()
 	for {
@@ -102,11 +114,19 @@ func (c *Collector) notice(path, source, issue string, s *fileState) bool {
 // keeps the previous cursor so the same immutable source event is retried.
 func (c *Collector) tailFile(path, source string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	statusFn := c.statusHandler
+	finalStatus := ""
+	defer func() {
+		c.mu.Unlock()
+		if statusFn != nil && finalStatus != "" {
+			statusFn(source, path, finalStatus)
+		}
+	}()
 	current := c.files[path]
 	s := current
 	s.Prefix = append([]byte(nil), s.Prefix...)
 	if c.stateInvalid {
+		finalStatus = "cursor_invalid"
 		if c.notice(path, source, "cursor_invalid", &s) {
 			c.files[path] = s
 		}
@@ -118,6 +138,7 @@ func (c *Collector) tailFile(path, source string) {
 		if os.IsNotExist(err) {
 			issue = "missing"
 		}
+		finalStatus = issue
 		if c.notice(path, source, issue, &s) {
 			c.files[path] = s
 			c.saveState()
@@ -127,6 +148,7 @@ func (c *Collector) tailFile(path, source string) {
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
+		finalStatus = "not_regular"
 		if c.notice(path, source, "not_regular", &s) {
 			c.files[path] = s
 			c.saveState()
@@ -162,12 +184,14 @@ func (c *Collector) tailFile(path, source string) {
 		}
 	}
 	if _, err = f.Seek(s.Offset, io.SeekStart); err != nil {
+		finalStatus = "unreadable"
 		return
 	}
 	reader := bufio.NewReaderSize(f, 4096)
 	var batch []*pb.LogLine
 	readBytes := 0
 	batchBytes := 0
+	readFailed := false
 	for readBytes < maxPollBytes && len(batch) < maxBatchLines && batchBytes < 256<<10 {
 		part, readErr := reader.ReadSlice('\n')
 		if len(part) > 0 {
@@ -228,10 +252,16 @@ func (c *Collector) tailFile(path, source string) {
 		}
 		if readErr != nil && readErr != bufio.ErrBufferFull {
 			if readErr != io.EOF {
+				readFailed = true
 				c.log.Warn("log file read failed", "source", source)
 			}
 			break
 		}
+	}
+	if readFailed {
+		finalStatus = "unreadable"
+	} else {
+		finalStatus = "reading"
 	}
 	if len(batch) > 0 && !c.send(source, batch) {
 		return
