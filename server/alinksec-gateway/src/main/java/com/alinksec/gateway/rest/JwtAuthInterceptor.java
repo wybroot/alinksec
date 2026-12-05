@@ -27,10 +27,10 @@ public class JwtAuthInterceptor implements HandlerInterceptor {
 
     /** 平台管理类写前缀：仅 admin（升级包上传 / 注册码生成） */
     private static final List<String> ADMIN_WRITE_PREFIXES = List.of(
-            "/api/reports/schedules", "/api/upgrade/packages", "/api/hosts/enroll-token", "/api/notify", "/api/libraries/sources", "/api/libraries/selection", "/api/baseline/upstreams", "/api/baseline/packages", "/api/baseline/scap/packages");
+            "/api/reports/schedules", "/api/upgrade/packages", "/api/hosts/enroll-token", "/api/hosts/enroll-tokens", "/api/auth/sessions", "/api/notify", "/api/libraries/sources", "/api/libraries/selection", "/api/baseline/upstreams", "/api/baseline/packages", "/api/baseline/scap/packages");
 
     /** Sensitive configuration, including webhook URLs that may carry bot tokens. */
-    private static final List<String> ADMIN_ONLY_PREFIXES = List.of("/api/users", "/api/notify", "/api/audit", "/api/evidence", "/api/cluster", "/api/logs");
+    private static final List<String> ADMIN_ONLY_PREFIXES = List.of("/api/users", "/api/notify", "/api/audit", "/api/evidence", "/api/cluster", "/api/logs", "/api/hosts/enroll-tokens", "/api/auth/sessions");
 
     /** 自服务写操作：任何已认证角色可执行（登出需落审计，不应被写拦截误伤） */
     private static final Set<String> SELF_WRITE_URIS = Set.of("/api/auth/logout","/api/auth/password");
@@ -58,7 +58,10 @@ public class JwtAuthInterceptor implements HandlerInterceptor {
             return false;
         }
         try {
-            Map<String, Object> claims = JwtUtil.verify(secretHolder.secret(), auth.substring(7));
+            List<String> secrets = secretHolder.verifySecrets();
+            Map<String, Object> claims = (secrets == null || secrets.isEmpty())
+                    ? JwtUtil.verify(secretHolder.secret(), auth.substring(7))
+                    : JwtUtil.verifyAny(secrets, auth.substring(7));
             if(!(claims.get("uid") instanceof Number uid) || !(claims.get("sid") instanceof String sid))throw new IllegalArgumentException("会话已失效，请重新登录");
             var profile=users.authenticate(uid.longValue(),sid);
             String role=profile.roleName();
@@ -108,6 +111,11 @@ public class JwtAuthInterceptor implements HandlerInterceptor {
         }
         if ("operator".equals(role)) {
             if ("DELETE".equalsIgnoreCase(method) && uri.startsWith("/api/reports/snapshots/")) return false;
+            if (uri.startsWith("/api/hosts/") && (uri.endsWith("/cert/rotate")
+                    || uri.endsWith("/revoke")
+                    || uri.endsWith("/re-enroll-token"))) {
+                return false;
+            }
             return ADMIN_WRITE_PREFIXES.stream().noneMatch(uri::startsWith)
                     && ADMIN_WRITE_SUFFIXES.stream().noneMatch(uri::endsWith);
         }

@@ -31,7 +31,9 @@ public class AuditFilter extends OncePerRequestFilter {
     private static final Pattern LOG_DETAIL = Pattern.compile("^/api/logs/([^/]+)$");
     private static final Pattern ADVISORY_RAW = Pattern.compile("^/api/libraries/sources/([^/]+)/advisories/([^/]+)/raw$");
     private static final Pattern PROTECT_RULE = Pattern.compile("^/api/protect/rules/([^/]+)$");
-    private static final Pattern HOST_OP = Pattern.compile("^/api/hosts/([^/]+)/(isolate|unisolate|collect|uninstall-token)$");
+    private static final Pattern HOST_OP = Pattern.compile("^/api/hosts/([^/]+)/(isolate|unisolate|collect|uninstall-token|revoke|re-enroll-token)$");
+    private static final Pattern HOST_CERT_ROTATE = Pattern.compile("^/api/hosts/([^/]+)/cert/rotate$");
+    private static final Pattern ENROLL_TOKEN_REVOKE = Pattern.compile("^/api/hosts/enroll-tokens/([^/]+)/revoke$");
     private static final Pattern ALERT_HANDLE = Pattern.compile("^/api/alerts/([^/]+)/handle$");
     private static final Pattern FIX_TASK_OP = Pattern.compile("^/api/fix/tasks/([^/]+)/(approve|cancel)$");
     private static final Pattern SOURCE_POLICY = Pattern.compile("^/api/libraries/sources/([^/]+)/(retire|policy|tier)$");
@@ -205,12 +207,23 @@ public class AuditFilter extends OncePerRequestFilter {
         if ("POST".equals(method) && "/api/protect/actions".equals(uri)) {
             return new Inferred("protect_action", "agent", null, true);
         }
+        if ("POST".equals(method) && "/api/auth/sessions/revoke-all".equals(uri)) {
+            return new Inferred("jwt_sessions_revoke_all", "auth", "all", true);
+        }
+        if ("POST".equals(method) && (m = ENROLL_TOKEN_REVOKE.matcher(uri)).matches()) {
+            return new Inferred("enroll_token_revoke", "enroll_token", m.group(1), true);
+        }
+        if ("POST".equals(method) && (m = HOST_CERT_ROTATE.matcher(uri)).matches()) {
+            return new Inferred("agent_cert_rotate", "agent", m.group(1), true);
+        }
         if ("POST".equals(method) && (m = HOST_OP.matcher(uri)).matches()) {
             String op = m.group(2);
             String action = switch (op) {
                 case "isolate" -> "host_isolate";
                 case "unisolate" -> "host_unisolate";
                 case "uninstall-token" -> "uninstall_token_arm";
+                case "revoke" -> "agent_identity_revoke";
+                case "re-enroll-token" -> "agent_recovery_token_create";
                 default -> "host_collect_now";
             };
             return new Inferred(action, "agent", m.group(1), !"collect".equals(op));

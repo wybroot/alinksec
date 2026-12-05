@@ -27,6 +27,27 @@ public final class JwtUtil {
         return signingInput + "." + b64(hmac(secret, signingInput));
     }
 
+    /** 使用主密钥或过渡旧密钥列表验证 JWT（支持平滑密钥轮换） */
+    public static Map<String, Object> verifyAny(java.util.List<String> secrets, String token) {
+        if (secrets == null || secrets.isEmpty()) {
+            throw new IllegalArgumentException("JWT 密钥未初始化");
+        }
+        IllegalArgumentException primaryFailure = null;
+        for (String secret : secrets) {
+            if (secret == null || secret.isBlank()) {
+                continue;
+            }
+            try {
+                return verify(secret, token);
+            } catch (IllegalArgumentException failure) {
+                if (primaryFailure == null) {
+                    primaryFailure = failure;
+                }
+            }
+        }
+        throw primaryFailure != null ? primaryFailure : new IllegalArgumentException("token 签名无效");
+    }
+
     /** 校验签名与有效期，失败抛 IllegalArgumentException */
     @SuppressWarnings("unchecked")
     public static Map<String, Object> verify(String secret, String token) {

@@ -34,6 +34,8 @@ func main() {
 		err = cmdRun(os.Args[2:])
 	case "install":
 		err = cmdInstall(os.Args[2:])
+	case "re-enroll":
+		err = cmdReEnroll(os.Args[2:])
 	case "uninstall":
 		err = cmdUninstall(os.Args[2:])
 	case "config":
@@ -74,6 +76,8 @@ func usage() {
   alinksec-agent run       --config <path>  --workdir <dir>   前台运行（开发/容器）
 	  alinksec-agent install   --server <addr> --token <code> --ca-file <ca.pem> [--workdir <dir>]
                                                           写入配置并完成注册
+  alinksec-agent re-enroll --token <code> [--ca-file <ca.pem>] [--workdir <dir>] [--config <path>]
+                                                          停止服务后使用恢复注册码重新签发证书
   alinksec-agent uninstall --token <口令>  [--workdir <dir>]
                                                           需平台先布防口令（15min 有效一次性）
   alinksec-agent config apply --from <path> [--workdir <dir>] [--config <path>]
@@ -163,6 +167,38 @@ func cmdInstall(args []string) error {
 		return fmt.Errorf("注册已完成但清除注册码失败，请重试 run: %w", err)
 	}
 	fmt.Printf("安装完成：agent_id=%s\n配置: %s\n启动服务或运行 alinksec-agent run\n", client.AgentID(), cfgPath)
+	return nil
+}
+
+func cmdReEnroll(args []string) error {
+	fs := flag.NewFlagSet("re-enroll", flag.ExitOnError)
+	token := fs.String("token", "", "平台生成的恢复注册码（必填）")
+	caFile := fs.String("ca-file", "", "可选：新平台 CA PEM 文件路径")
+	workDir := fs.String("workdir", defaultWorkDir(), "工作目录")
+	cfgPath := fs.String("config", "", "配置文件路径（默认 <workdir>/agent.yml）")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *token == "" {
+		return fmt.Errorf("--token 必填")
+	}
+	if *cfgPath == "" {
+		*cfgPath = *workDir + string(os.PathSeparator) + "agent.yml"
+	}
+	log := newLogger()
+	store, cfg, err := configguard.Open(*workDir, *cfgPath)
+	if err != nil {
+		return fmt.Errorf("无法锁定配置，请先停止 Agent 服务: %w", err)
+	}
+	defer store.Close()
+	client, err := comm.NewProtected(cfg, *workDir, log, store)
+	if err != nil {
+		return err
+	}
+	if err := client.ReEnroll(context.Background(), *token, *caFile); err != nil {
+		return fmt.Errorf("恢复注册失败: %w", err)
+	}
+	fmt.Printf("重新注册完成：agent_id=%s\n请重新启动 Agent 服务\n", client.AgentID())
 	return nil
 }
 

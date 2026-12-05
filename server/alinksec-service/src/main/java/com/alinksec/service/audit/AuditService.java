@@ -30,9 +30,10 @@ public class AuditService {
     private static final Logger log = LoggerFactory.getLogger(AuditService.class);
 
     private static final Set<String> CRITICAL_ACTIONS = Set.of(
-            "user_create", "user_update", "user_created", "user_updated", "password_changed",
+            "user_create", "user_update", "user_created", "user_updated", "password_changed", "jwt_sessions_revoke_all",
             "protect_rule_update", "protect_action", "host_isolate", "host_unisolate",
-            "uninstall_token_arm", "enroll_token_create",
+            "uninstall_token_arm", "enroll_token_create", "enroll_token_revoke",
+            "agent_cert_rotate", "agent_identity_revoke", "agent_recovery_token_create",
             "upgrade_upload", "upgrade_dispatch",
             "virus_action", "fix_task_create", "fix_task_approve", "fix_task_cancel",
             "evidence_create", "evidence_download", "evidence_delete",

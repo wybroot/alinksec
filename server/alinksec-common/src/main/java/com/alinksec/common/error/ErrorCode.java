@@ -21,6 +21,9 @@ public enum ErrorCode {
     AGENT_DISABLED(20006, "Agent 已被禁用"),
     AGENT_NOT_FOUND(20007, "Agent 不存在"),
     AGENT_OFFLINE(20008, "Agent 不在线"),
+    ENROLL_NONCE_INVALID(20009, "注册 nonce 缺失或已重放"),
+    CERT_REVOKED(20010, "客户端证书已吊销或已失效"),
+    CERT_ROTATION_INVALID(20011, "换证请求无效或已过期"),
 
     // 3xxxx 业务
     COMMAND_NOT_FOUND(30001, "指令不存在"),

@@ -183,7 +183,7 @@ func (x CmdProtectAction_Action) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CmdProtectAction_Action.Descriptor instead.
 func (CmdProtectAction_Action) EnumDescriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{10, 0}
+	return file_agent_proto_rawDescGZIP(), []int{12, 0}
 }
 
 type CmdAgentControl_Action int32
@@ -194,6 +194,7 @@ const (
 	CmdAgentControl_PAUSE_COLLECT  CmdAgentControl_Action = 2 // 疑似资源冲突时暂停采集（防护不暂停）
 	CmdAgentControl_RESUME_COLLECT CmdAgentControl_Action = 3
 	CmdAgentControl_ARM_UNINSTALL  CmdAgentControl_Action = 4 // 布防卸载口令（docs/01 §6.1 防恶意卸载；15min 有效一次性）
+	CmdAgentControl_ROTATE_CERT    CmdAgentControl_Action = 5 // 在线换证：Agent 生成新密钥对 + CSR 并调用 EnrollService.RenewCert
 )
 
 // Enum value maps for CmdAgentControl_Action.
@@ -204,6 +205,7 @@ var (
 		2: "PAUSE_COLLECT",
 		3: "RESUME_COLLECT",
 		4: "ARM_UNINSTALL",
+		5: "ROTATE_CERT",
 	}
 	CmdAgentControl_Action_value = map[string]int32{
 		"UNKNOWN":        0,
@@ -211,6 +213,7 @@ var (
 		"PAUSE_COLLECT":  2,
 		"RESUME_COLLECT": 3,
 		"ARM_UNINSTALL":  4,
+		"ROTATE_CERT":    5,
 	}
 )
 
@@ -238,7 +241,7 @@ func (x CmdAgentControl_Action) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CmdAgentControl_Action.Descriptor instead.
 func (CmdAgentControl_Action) EnumDescriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{17, 0}
+	return file_agent_proto_rawDescGZIP(), []int{19, 0}
 }
 
 type CmdVirusScan_Mode int32
@@ -287,7 +290,7 @@ func (x CmdVirusScan_Mode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CmdVirusScan_Mode.Descriptor instead.
 func (CmdVirusScan_Mode) EnumDescriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{18, 0}
+	return file_agent_proto_rawDescGZIP(), []int{20, 0}
 }
 
 type CmdVirusAction_Action int32
@@ -342,7 +345,7 @@ func (x CmdVirusAction_Action) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CmdVirusAction_Action.Descriptor instead.
 func (CmdVirusAction_Action) EnumDescriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{19, 0}
+	return file_agent_proto_rawDescGZIP(), []int{21, 0}
 }
 
 type FixItem_FixType int32
@@ -391,7 +394,7 @@ func (x FixItem_FixType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use FixItem_FixType.Descriptor instead.
 func (FixItem_FixType) EnumDescriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{23, 0}
+	return file_agent_proto_rawDescGZIP(), []int{25, 0}
 }
 
 type AssetCollection_Status int32
@@ -446,7 +449,7 @@ func (x AssetCollection_Status) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AssetCollection_Status.Descriptor instead.
 func (AssetCollection_Status) EnumDescriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{30, 0}
+	return file_agent_proto_rawDescGZIP(), []int{32, 0}
 }
 
 type SoftwareInventory_Status int32
@@ -498,7 +501,7 @@ func (x SoftwareInventory_Status) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SoftwareInventory_Status.Descriptor instead.
 func (SoftwareInventory_Status) EnumDescriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{31, 0}
+	return file_agent_proto_rawDescGZIP(), []int{33, 0}
 }
 
 type RptAck_Stage int32
@@ -550,7 +553,7 @@ func (x RptAck_Stage) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use RptAck_Stage.Descriptor instead.
 func (RptAck_Stage) EnumDescriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{49, 0}
+	return file_agent_proto_rawDescGZIP(), []int{51, 0}
 }
 
 type RptVirusResult_Mode int32
@@ -602,7 +605,7 @@ func (x RptVirusResult_Mode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use RptVirusResult_Mode.Descriptor instead.
 func (RptVirusResult_Mode) EnumDescriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{52, 0}
+	return file_agent_proto_rawDescGZIP(), []int{54, 0}
 }
 
 type RptVirusResult_Status int32
@@ -654,7 +657,7 @@ func (x RptVirusResult_Status) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use RptVirusResult_Status.Descriptor instead.
 func (RptVirusResult_Status) EnumDescriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{52, 1}
+	return file_agent_proto_rawDescGZIP(), []int{54, 1}
 }
 
 type HostInfo struct {
@@ -827,10 +830,12 @@ func (x *EnrollRequest) GetNonce() string {
 
 type EnrollResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`          // 平台分配的 UUID
-	ClientCert    []byte                 `protobuf:"bytes,2,opt,name=client_cert,json=clientCert,proto3" json:"client_cert,omitempty"` // PEM，CN=agent_id
-	ClientKey     []byte                 `protobuf:"bytes,3,opt,name=client_key,json=clientKey,proto3" json:"client_key,omitempty"`    // PEM 私钥
-	CaCert        string                 `protobuf:"bytes,4,opt,name=ca_cert,json=caCert,proto3" json:"ca_cert,omitempty"`             // 平台 CA（PEM）
+	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`                // 平台分配的 UUID
+	ClientCert    []byte                 `protobuf:"bytes,2,opt,name=client_cert,json=clientCert,proto3" json:"client_cert,omitempty"`       // PEM，CN=agent_id
+	ClientKey     []byte                 `protobuf:"bytes,3,opt,name=client_key,json=clientKey,proto3" json:"client_key,omitempty"`          // PEM 私钥
+	CaCert        string                 `protobuf:"bytes,4,opt,name=ca_cert,json=caCert,proto3" json:"ca_cert,omitempty"`                   // 平台 CA（PEM，含轮换过渡 CA 链）
+	CertSerial    string                 `protobuf:"bytes,5,opt,name=cert_serial,json=certSerial,proto3" json:"cert_serial,omitempty"`       // 当前签发客户端证书序列号（小写十六进制）
+	ExpiresAtMs   int64                  `protobuf:"varint,6,opt,name=expires_at_ms,json=expiresAtMs,proto3" json:"expires_at_ms,omitempty"` // 证书到期时间（Unix 毫秒）
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -893,6 +898,164 @@ func (x *EnrollResponse) GetCaCert() string {
 	return ""
 }
 
+func (x *EnrollResponse) GetCertSerial() string {
+	if x != nil {
+		return x.CertSerial
+	}
+	return ""
+}
+
+func (x *EnrollResponse) GetExpiresAtMs() int64 {
+	if x != nil {
+		return x.ExpiresAtMs
+	}
+	return 0
+}
+
+type RenewCertRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	RotationId    string                 `protobuf:"bytes,2,opt,name=rotation_id,json=rotationId,proto3" json:"rotation_id,omitempty"`
+	CsrPem        []byte                 `protobuf:"bytes,3,opt,name=csr_pem,json=csrPem,proto3" json:"csr_pem,omitempty"` // PKCS#10 CSR（PEM）
+	Nonce         string                 `protobuf:"bytes,4,opt,name=nonce,proto3" json:"nonce,omitempty"`                 // 防重放随机数
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RenewCertRequest) Reset() {
+	*x = RenewCertRequest{}
+	mi := &file_agent_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RenewCertRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RenewCertRequest) ProtoMessage() {}
+
+func (x *RenewCertRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RenewCertRequest.ProtoReflect.Descriptor instead.
+func (*RenewCertRequest) Descriptor() ([]byte, []int) {
+	return file_agent_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *RenewCertRequest) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *RenewCertRequest) GetRotationId() string {
+	if x != nil {
+		return x.RotationId
+	}
+	return ""
+}
+
+func (x *RenewCertRequest) GetCsrPem() []byte {
+	if x != nil {
+		return x.CsrPem
+	}
+	return nil
+}
+
+func (x *RenewCertRequest) GetNonce() string {
+	if x != nil {
+		return x.Nonce
+	}
+	return ""
+}
+
+type RenewCertResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	ClientCert    []byte                 `protobuf:"bytes,2,opt,name=client_cert,json=clientCert,proto3" json:"client_cert,omitempty"`
+	CaCert        string                 `protobuf:"bytes,3,opt,name=ca_cert,json=caCert,proto3" json:"ca_cert,omitempty"`
+	CertSerial    string                 `protobuf:"bytes,4,opt,name=cert_serial,json=certSerial,proto3" json:"cert_serial,omitempty"`
+	ExpiresAtMs   int64                  `protobuf:"varint,5,opt,name=expires_at_ms,json=expiresAtMs,proto3" json:"expires_at_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RenewCertResponse) Reset() {
+	*x = RenewCertResponse{}
+	mi := &file_agent_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RenewCertResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RenewCertResponse) ProtoMessage() {}
+
+func (x *RenewCertResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RenewCertResponse.ProtoReflect.Descriptor instead.
+func (*RenewCertResponse) Descriptor() ([]byte, []int) {
+	return file_agent_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *RenewCertResponse) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *RenewCertResponse) GetClientCert() []byte {
+	if x != nil {
+		return x.ClientCert
+	}
+	return nil
+}
+
+func (x *RenewCertResponse) GetCaCert() string {
+	if x != nil {
+		return x.CaCert
+	}
+	return ""
+}
+
+func (x *RenewCertResponse) GetCertSerial() string {
+	if x != nil {
+		return x.CertSerial
+	}
+	return ""
+}
+
+func (x *RenewCertResponse) GetExpiresAtMs() int64 {
+	if x != nil {
+		return x.ExpiresAtMs
+	}
+	return 0
+}
+
 type Command struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	CmdId    string                 `protobuf:"bytes,1,opt,name=cmd_id,json=cmdId,proto3" json:"cmd_id,omitempty"`           // 指令唯一 ID（UUID），ACK/幂等依据
@@ -925,7 +1088,7 @@ type Command struct {
 
 func (x *Command) Reset() {
 	*x = Command{}
-	mi := &file_agent_proto_msgTypes[3]
+	mi := &file_agent_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -937,7 +1100,7 @@ func (x *Command) String() string {
 func (*Command) ProtoMessage() {}
 
 func (x *Command) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[3]
+	mi := &file_agent_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -950,7 +1113,7 @@ func (x *Command) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Command.ProtoReflect.Descriptor instead.
 func (*Command) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{3}
+	return file_agent_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Command) GetCmdId() string {
@@ -1272,7 +1435,7 @@ type CmdReportReceipt struct {
 
 func (x *CmdReportReceipt) Reset() {
 	*x = CmdReportReceipt{}
-	mi := &file_agent_proto_msgTypes[4]
+	mi := &file_agent_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1284,7 +1447,7 @@ func (x *CmdReportReceipt) String() string {
 func (*CmdReportReceipt) ProtoMessage() {}
 
 func (x *CmdReportReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[4]
+	mi := &file_agent_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1297,7 +1460,7 @@ func (x *CmdReportReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdReportReceipt.ProtoReflect.Descriptor instead.
 func (*CmdReportReceipt) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{4}
+	return file_agent_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *CmdReportReceipt) GetReportId() string {
@@ -1318,7 +1481,7 @@ type CmdBaselineCheck struct {
 
 func (x *CmdBaselineCheck) Reset() {
 	*x = CmdBaselineCheck{}
-	mi := &file_agent_proto_msgTypes[5]
+	mi := &file_agent_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1330,7 +1493,7 @@ func (x *CmdBaselineCheck) String() string {
 func (*CmdBaselineCheck) ProtoMessage() {}
 
 func (x *CmdBaselineCheck) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[5]
+	mi := &file_agent_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1343,7 +1506,7 @@ func (x *CmdBaselineCheck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdBaselineCheck.ProtoReflect.Descriptor instead.
 func (*CmdBaselineCheck) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{5}
+	return file_agent_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *CmdBaselineCheck) GetTaskId() string {
@@ -1377,7 +1540,7 @@ type BaselineCheckSpec struct {
 
 func (x *BaselineCheckSpec) Reset() {
 	*x = BaselineCheckSpec{}
-	mi := &file_agent_proto_msgTypes[6]
+	mi := &file_agent_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1389,7 +1552,7 @@ func (x *BaselineCheckSpec) String() string {
 func (*BaselineCheckSpec) ProtoMessage() {}
 
 func (x *BaselineCheckSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[6]
+	mi := &file_agent_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1402,7 +1565,7 @@ func (x *BaselineCheckSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BaselineCheckSpec.ProtoReflect.Descriptor instead.
 func (*BaselineCheckSpec) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{6}
+	return file_agent_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *BaselineCheckSpec) GetItemId() string {
@@ -1436,7 +1599,7 @@ type CmdScapScan struct {
 
 func (x *CmdScapScan) Reset() {
 	*x = CmdScapScan{}
-	mi := &file_agent_proto_msgTypes[7]
+	mi := &file_agent_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1448,7 +1611,7 @@ func (x *CmdScapScan) String() string {
 func (*CmdScapScan) ProtoMessage() {}
 
 func (x *CmdScapScan) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[7]
+	mi := &file_agent_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1461,7 +1624,7 @@ func (x *CmdScapScan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdScapScan.ProtoReflect.Descriptor instead.
 func (*CmdScapScan) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{7}
+	return file_agent_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *CmdScapScan) GetTaskId() string {
@@ -1526,7 +1689,7 @@ type CmdVulnScan struct {
 
 func (x *CmdVulnScan) Reset() {
 	*x = CmdVulnScan{}
-	mi := &file_agent_proto_msgTypes[8]
+	mi := &file_agent_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1538,7 +1701,7 @@ func (x *CmdVulnScan) String() string {
 func (*CmdVulnScan) ProtoMessage() {}
 
 func (x *CmdVulnScan) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[8]
+	mi := &file_agent_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1551,7 +1714,7 @@ func (x *CmdVulnScan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdVulnScan.ProtoReflect.Descriptor instead.
 func (*CmdVulnScan) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{8}
+	return file_agent_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *CmdVulnScan) GetTaskId() string {
@@ -1599,7 +1762,7 @@ type CmdPolicySync struct {
 
 func (x *CmdPolicySync) Reset() {
 	*x = CmdPolicySync{}
-	mi := &file_agent_proto_msgTypes[9]
+	mi := &file_agent_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1611,7 +1774,7 @@ func (x *CmdPolicySync) String() string {
 func (*CmdPolicySync) ProtoMessage() {}
 
 func (x *CmdPolicySync) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[9]
+	mi := &file_agent_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1624,7 +1787,7 @@ func (x *CmdPolicySync) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdPolicySync.ProtoReflect.Descriptor instead.
 func (*CmdPolicySync) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{9}
+	return file_agent_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *CmdPolicySync) GetPolicyVersion() string {
@@ -1658,7 +1821,7 @@ type CmdProtectAction struct {
 
 func (x *CmdProtectAction) Reset() {
 	*x = CmdProtectAction{}
-	mi := &file_agent_proto_msgTypes[10]
+	mi := &file_agent_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1670,7 +1833,7 @@ func (x *CmdProtectAction) String() string {
 func (*CmdProtectAction) ProtoMessage() {}
 
 func (x *CmdProtectAction) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[10]
+	mi := &file_agent_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1683,7 +1846,7 @@ func (x *CmdProtectAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdProtectAction.ProtoReflect.Descriptor instead.
 func (*CmdProtectAction) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{10}
+	return file_agent_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *CmdProtectAction) GetAction() CmdProtectAction_Action {
@@ -1759,7 +1922,7 @@ type CmdIsolationConfirm struct {
 
 func (x *CmdIsolationConfirm) Reset() {
 	*x = CmdIsolationConfirm{}
-	mi := &file_agent_proto_msgTypes[11]
+	mi := &file_agent_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1771,7 +1934,7 @@ func (x *CmdIsolationConfirm) String() string {
 func (*CmdIsolationConfirm) ProtoMessage() {}
 
 func (x *CmdIsolationConfirm) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[11]
+	mi := &file_agent_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1784,7 +1947,7 @@ func (x *CmdIsolationConfirm) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdIsolationConfirm.ProtoReflect.Descriptor instead.
 func (*CmdIsolationConfirm) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{11}
+	return file_agent_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *CmdIsolationConfirm) GetLeaseId() string {
@@ -1813,7 +1976,7 @@ type CmdAgentUpgrade struct {
 
 func (x *CmdAgentUpgrade) Reset() {
 	*x = CmdAgentUpgrade{}
-	mi := &file_agent_proto_msgTypes[12]
+	mi := &file_agent_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1825,7 +1988,7 @@ func (x *CmdAgentUpgrade) String() string {
 func (*CmdAgentUpgrade) ProtoMessage() {}
 
 func (x *CmdAgentUpgrade) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[12]
+	mi := &file_agent_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1838,7 +2001,7 @@ func (x *CmdAgentUpgrade) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdAgentUpgrade.ProtoReflect.Descriptor instead.
 func (*CmdAgentUpgrade) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{12}
+	return file_agent_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *CmdAgentUpgrade) GetVersion() string {
@@ -1878,7 +2041,7 @@ type CmdCollectNow struct {
 
 func (x *CmdCollectNow) Reset() {
 	*x = CmdCollectNow{}
-	mi := &file_agent_proto_msgTypes[13]
+	mi := &file_agent_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1890,7 +2053,7 @@ func (x *CmdCollectNow) String() string {
 func (*CmdCollectNow) ProtoMessage() {}
 
 func (x *CmdCollectNow) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[13]
+	mi := &file_agent_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1903,7 +2066,7 @@ func (x *CmdCollectNow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdCollectNow.ProtoReflect.Descriptor instead.
 func (*CmdCollectNow) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{13}
+	return file_agent_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *CmdCollectNow) GetCollectorNames() []string {
@@ -1930,7 +2093,7 @@ type CmdEvidenceCollect struct {
 
 func (x *CmdEvidenceCollect) Reset() {
 	*x = CmdEvidenceCollect{}
-	mi := &file_agent_proto_msgTypes[14]
+	mi := &file_agent_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1942,7 +2105,7 @@ func (x *CmdEvidenceCollect) String() string {
 func (*CmdEvidenceCollect) ProtoMessage() {}
 
 func (x *CmdEvidenceCollect) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[14]
+	mi := &file_agent_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1955,7 +2118,7 @@ func (x *CmdEvidenceCollect) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdEvidenceCollect.ProtoReflect.Descriptor instead.
 func (*CmdEvidenceCollect) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{14}
+	return file_agent_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *CmdEvidenceCollect) GetRequestId() string {
@@ -2023,7 +2186,7 @@ type RptEvidence struct {
 
 func (x *RptEvidence) Reset() {
 	*x = RptEvidence{}
-	mi := &file_agent_proto_msgTypes[15]
+	mi := &file_agent_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2035,7 +2198,7 @@ func (x *RptEvidence) String() string {
 func (*RptEvidence) ProtoMessage() {}
 
 func (x *RptEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[15]
+	mi := &file_agent_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2048,7 +2211,7 @@ func (x *RptEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RptEvidence.ProtoReflect.Descriptor instead.
 func (*RptEvidence) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{15}
+	return file_agent_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *RptEvidence) GetRequestId() string {
@@ -2118,7 +2281,7 @@ type CmdEvidenceReceipt struct {
 
 func (x *CmdEvidenceReceipt) Reset() {
 	*x = CmdEvidenceReceipt{}
-	mi := &file_agent_proto_msgTypes[16]
+	mi := &file_agent_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2130,7 +2293,7 @@ func (x *CmdEvidenceReceipt) String() string {
 func (*CmdEvidenceReceipt) ProtoMessage() {}
 
 func (x *CmdEvidenceReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[16]
+	mi := &file_agent_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2143,7 +2306,7 @@ func (x *CmdEvidenceReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdEvidenceReceipt.ProtoReflect.Descriptor instead.
 func (*CmdEvidenceReceipt) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{16}
+	return file_agent_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *CmdEvidenceReceipt) GetRequestId() string {
@@ -2168,16 +2331,18 @@ func (x *CmdEvidenceReceipt) GetContentSha256() string {
 }
 
 type CmdAgentControl struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Action         CmdAgentControl_Action `protobuf:"varint,1,opt,name=action,proto3,enum=alinksec.v1.CmdAgentControl_Action" json:"action,omitempty"`
-	UninstallToken string                 `protobuf:"bytes,2,opt,name=uninstall_token,json=uninstallToken,proto3" json:"uninstall_token,omitempty"` // ARM_UNINSTALL 携带的动态口令
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	Action                 CmdAgentControl_Action `protobuf:"varint,1,opt,name=action,proto3,enum=alinksec.v1.CmdAgentControl_Action" json:"action,omitempty"`
+	UninstallToken         string                 `protobuf:"bytes,2,opt,name=uninstall_token,json=uninstallToken,proto3" json:"uninstall_token,omitempty"`                              // ARM_UNINSTALL 携带的动态口令
+	RotationId             string                 `protobuf:"bytes,3,opt,name=rotation_id,json=rotationId,proto3" json:"rotation_id,omitempty"`                                          // ROTATE_CERT 轮换标识
+	DispatchDeadlineUnixMs int64                  `protobuf:"varint,4,opt,name=dispatch_deadline_unix_ms,json=dispatchDeadlineUnixMs,proto3" json:"dispatch_deadline_unix_ms,omitempty"` // 换证截止时间（epoch ms）
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *CmdAgentControl) Reset() {
 	*x = CmdAgentControl{}
-	mi := &file_agent_proto_msgTypes[17]
+	mi := &file_agent_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2189,7 +2354,7 @@ func (x *CmdAgentControl) String() string {
 func (*CmdAgentControl) ProtoMessage() {}
 
 func (x *CmdAgentControl) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[17]
+	mi := &file_agent_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2202,7 +2367,7 @@ func (x *CmdAgentControl) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdAgentControl.ProtoReflect.Descriptor instead.
 func (*CmdAgentControl) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{17}
+	return file_agent_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *CmdAgentControl) GetAction() CmdAgentControl_Action {
@@ -2217,6 +2382,20 @@ func (x *CmdAgentControl) GetUninstallToken() string {
 		return x.UninstallToken
 	}
 	return ""
+}
+
+func (x *CmdAgentControl) GetRotationId() string {
+	if x != nil {
+		return x.RotationId
+	}
+	return ""
+}
+
+func (x *CmdAgentControl) GetDispatchDeadlineUnixMs() int64 {
+	if x != nil {
+		return x.DispatchDeadlineUnixMs
+	}
+	return 0
 }
 
 type CmdVirusScan struct {
@@ -2236,7 +2415,7 @@ type CmdVirusScan struct {
 
 func (x *CmdVirusScan) Reset() {
 	*x = CmdVirusScan{}
-	mi := &file_agent_proto_msgTypes[18]
+	mi := &file_agent_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2248,7 +2427,7 @@ func (x *CmdVirusScan) String() string {
 func (*CmdVirusScan) ProtoMessage() {}
 
 func (x *CmdVirusScan) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[18]
+	mi := &file_agent_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2261,7 +2440,7 @@ func (x *CmdVirusScan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdVirusScan.ProtoReflect.Descriptor instead.
 func (*CmdVirusScan) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{18}
+	return file_agent_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *CmdVirusScan) GetTaskId() string {
@@ -2338,7 +2517,7 @@ type CmdVirusAction struct {
 
 func (x *CmdVirusAction) Reset() {
 	*x = CmdVirusAction{}
-	mi := &file_agent_proto_msgTypes[19]
+	mi := &file_agent_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2350,7 +2529,7 @@ func (x *CmdVirusAction) String() string {
 func (*CmdVirusAction) ProtoMessage() {}
 
 func (x *CmdVirusAction) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[19]
+	mi := &file_agent_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2363,7 +2542,7 @@ func (x *CmdVirusAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdVirusAction.ProtoReflect.Descriptor instead.
 func (*CmdVirusAction) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{19}
+	return file_agent_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *CmdVirusAction) GetAction() CmdVirusAction_Action {
@@ -2399,7 +2578,7 @@ type VirusTarget struct {
 
 func (x *VirusTarget) Reset() {
 	*x = VirusTarget{}
-	mi := &file_agent_proto_msgTypes[20]
+	mi := &file_agent_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2411,7 +2590,7 @@ func (x *VirusTarget) String() string {
 func (*VirusTarget) ProtoMessage() {}
 
 func (x *VirusTarget) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[20]
+	mi := &file_agent_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2424,7 +2603,7 @@ func (x *VirusTarget) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VirusTarget.ProtoReflect.Descriptor instead.
 func (*VirusTarget) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{20}
+	return file_agent_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *VirusTarget) GetPath() string {
@@ -2472,7 +2651,7 @@ type CmdSignatureUpdate struct {
 
 func (x *CmdSignatureUpdate) Reset() {
 	*x = CmdSignatureUpdate{}
-	mi := &file_agent_proto_msgTypes[21]
+	mi := &file_agent_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2484,7 +2663,7 @@ func (x *CmdSignatureUpdate) String() string {
 func (*CmdSignatureUpdate) ProtoMessage() {}
 
 func (x *CmdSignatureUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[21]
+	mi := &file_agent_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2497,7 +2676,7 @@ func (x *CmdSignatureUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdSignatureUpdate.ProtoReflect.Descriptor instead.
 func (*CmdSignatureUpdate) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{21}
+	return file_agent_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *CmdSignatureUpdate) GetDbVersion() string {
@@ -2573,7 +2752,7 @@ type CmdVulnFix struct {
 
 func (x *CmdVulnFix) Reset() {
 	*x = CmdVulnFix{}
-	mi := &file_agent_proto_msgTypes[22]
+	mi := &file_agent_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2585,7 +2764,7 @@ func (x *CmdVulnFix) String() string {
 func (*CmdVulnFix) ProtoMessage() {}
 
 func (x *CmdVulnFix) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[22]
+	mi := &file_agent_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2598,7 +2777,7 @@ func (x *CmdVulnFix) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdVulnFix.ProtoReflect.Descriptor instead.
 func (*CmdVulnFix) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{22}
+	return file_agent_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *CmdVulnFix) GetTaskId() string {
@@ -2626,7 +2805,7 @@ type FixItem struct {
 
 func (x *FixItem) Reset() {
 	*x = FixItem{}
-	mi := &file_agent_proto_msgTypes[23]
+	mi := &file_agent_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2638,7 +2817,7 @@ func (x *FixItem) String() string {
 func (*FixItem) ProtoMessage() {}
 
 func (x *FixItem) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[23]
+	mi := &file_agent_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2651,7 +2830,7 @@ func (x *FixItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FixItem.ProtoReflect.Descriptor instead.
 func (*FixItem) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{23}
+	return file_agent_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *FixItem) GetRefId() string {
@@ -2704,7 +2883,7 @@ type Report struct {
 
 func (x *Report) Reset() {
 	*x = Report{}
-	mi := &file_agent_proto_msgTypes[24]
+	mi := &file_agent_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2716,7 +2895,7 @@ func (x *Report) String() string {
 func (*Report) ProtoMessage() {}
 
 func (x *Report) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[24]
+	mi := &file_agent_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2729,7 +2908,7 @@ func (x *Report) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Report.ProtoReflect.Descriptor instead.
 func (*Report) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{24}
+	return file_agent_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *Report) GetAgentId() string {
@@ -3012,13 +3191,14 @@ type RptHeartbeat struct {
 	ProtectionStatusContract uint32                 `protobuf:"varint,27,opt,name=protection_status_contract,json=protectionStatusContract,proto3" json:"protection_status_contract,omitempty"` // 1: authenticated per-engine applied policy/action/dependency/coverage report
 	ProtectionStatus         string                 `protobuf:"bytes,28,opt,name=protection_status,json=protectionStatus,proto3" json:"protection_status,omitempty"`                            // bounded JSON (<= 8192 bytes); policy save or protect_enabled never substitutes for runtime status
 	ProcessActionContract    uint32                 `protobuf:"varint,29,opt,name=process_action_contract,json=processActionContract,proto3" json:"process_action_contract,omitempty"`          // 1: Agent verifies process instance identity and deadline before KILL_PROCESS
+	IdentityContract         uint32                 `protobuf:"varint,30,opt,name=identity_contract,json=identityContract,proto3" json:"identity_contract,omitempty"`                           // 1: Agent supports online CSR cert rotation, serial binding & non-replay nonce
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
 
 func (x *RptHeartbeat) Reset() {
 	*x = RptHeartbeat{}
-	mi := &file_agent_proto_msgTypes[25]
+	mi := &file_agent_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3030,7 +3210,7 @@ func (x *RptHeartbeat) String() string {
 func (*RptHeartbeat) ProtoMessage() {}
 
 func (x *RptHeartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[25]
+	mi := &file_agent_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3043,7 +3223,7 @@ func (x *RptHeartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RptHeartbeat.ProtoReflect.Descriptor instead.
 func (*RptHeartbeat) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{25}
+	return file_agent_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *RptHeartbeat) GetAgentVersion() string {
@@ -3249,6 +3429,13 @@ func (x *RptHeartbeat) GetProcessActionContract() uint32 {
 	return 0
 }
 
+func (x *RptHeartbeat) GetIdentityContract() uint32 {
+	if x != nil {
+		return x.IdentityContract
+	}
+	return 0
+}
+
 type RptIsolationState struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	LeaseId          string                 `protobuf:"bytes,1,opt,name=lease_id,json=leaseId,proto3" json:"lease_id,omitempty"`
@@ -3268,7 +3455,7 @@ type RptIsolationState struct {
 
 func (x *RptIsolationState) Reset() {
 	*x = RptIsolationState{}
-	mi := &file_agent_proto_msgTypes[26]
+	mi := &file_agent_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3280,7 +3467,7 @@ func (x *RptIsolationState) String() string {
 func (*RptIsolationState) ProtoMessage() {}
 
 func (x *RptIsolationState) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[26]
+	mi := &file_agent_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3293,7 +3480,7 @@ func (x *RptIsolationState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RptIsolationState.ProtoReflect.Descriptor instead.
 func (*RptIsolationState) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{26}
+	return file_agent_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *RptIsolationState) GetLeaseId() string {
@@ -3382,7 +3569,7 @@ type RptMetricsBatch struct {
 
 func (x *RptMetricsBatch) Reset() {
 	*x = RptMetricsBatch{}
-	mi := &file_agent_proto_msgTypes[27]
+	mi := &file_agent_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3394,7 +3581,7 @@ func (x *RptMetricsBatch) String() string {
 func (*RptMetricsBatch) ProtoMessage() {}
 
 func (x *RptMetricsBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[27]
+	mi := &file_agent_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3407,7 +3594,7 @@ func (x *RptMetricsBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RptMetricsBatch.ProtoReflect.Descriptor instead.
 func (*RptMetricsBatch) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{27}
+	return file_agent_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *RptMetricsBatch) GetSamples() []*MetricSample {
@@ -3429,7 +3616,7 @@ type MetricSample struct {
 
 func (x *MetricSample) Reset() {
 	*x = MetricSample{}
-	mi := &file_agent_proto_msgTypes[28]
+	mi := &file_agent_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3441,7 +3628,7 @@ func (x *MetricSample) String() string {
 func (*MetricSample) ProtoMessage() {}
 
 func (x *MetricSample) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[28]
+	mi := &file_agent_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3454,7 +3641,7 @@ func (x *MetricSample) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MetricSample.ProtoReflect.Descriptor instead.
 func (*MetricSample) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{28}
+	return file_agent_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *MetricSample) GetName() string {
@@ -3506,7 +3693,7 @@ type RptAssetSnapshot struct {
 
 func (x *RptAssetSnapshot) Reset() {
 	*x = RptAssetSnapshot{}
-	mi := &file_agent_proto_msgTypes[29]
+	mi := &file_agent_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3518,7 +3705,7 @@ func (x *RptAssetSnapshot) String() string {
 func (*RptAssetSnapshot) ProtoMessage() {}
 
 func (x *RptAssetSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[29]
+	mi := &file_agent_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3531,7 +3718,7 @@ func (x *RptAssetSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RptAssetSnapshot.ProtoReflect.Descriptor instead.
 func (*RptAssetSnapshot) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{29}
+	return file_agent_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *RptAssetSnapshot) GetSoftware() []*SoftwareInfo {
@@ -3623,7 +3810,7 @@ type AssetCollection struct {
 
 func (x *AssetCollection) Reset() {
 	*x = AssetCollection{}
-	mi := &file_agent_proto_msgTypes[30]
+	mi := &file_agent_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3635,7 +3822,7 @@ func (x *AssetCollection) String() string {
 func (*AssetCollection) ProtoMessage() {}
 
 func (x *AssetCollection) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[30]
+	mi := &file_agent_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3648,7 +3835,7 @@ func (x *AssetCollection) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssetCollection.ProtoReflect.Descriptor instead.
 func (*AssetCollection) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{30}
+	return file_agent_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *AssetCollection) GetCategory() string {
@@ -3696,7 +3883,7 @@ type SoftwareInventory struct {
 
 func (x *SoftwareInventory) Reset() {
 	*x = SoftwareInventory{}
-	mi := &file_agent_proto_msgTypes[31]
+	mi := &file_agent_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3708,7 +3895,7 @@ func (x *SoftwareInventory) String() string {
 func (*SoftwareInventory) ProtoMessage() {}
 
 func (x *SoftwareInventory) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[31]
+	mi := &file_agent_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3721,7 +3908,7 @@ func (x *SoftwareInventory) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SoftwareInventory.ProtoReflect.Descriptor instead.
 func (*SoftwareInventory) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{31}
+	return file_agent_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *SoftwareInventory) GetStatus() SoftwareInventory_Status {
@@ -3794,7 +3981,7 @@ type ContainerInfo struct {
 
 func (x *ContainerInfo) Reset() {
 	*x = ContainerInfo{}
-	mi := &file_agent_proto_msgTypes[32]
+	mi := &file_agent_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3806,7 +3993,7 @@ func (x *ContainerInfo) String() string {
 func (*ContainerInfo) ProtoMessage() {}
 
 func (x *ContainerInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[32]
+	mi := &file_agent_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3819,7 +4006,7 @@ func (x *ContainerInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContainerInfo.ProtoReflect.Descriptor instead.
 func (*ContainerInfo) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{32}
+	return file_agent_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *ContainerInfo) GetContainerId() string {
@@ -3927,7 +4114,7 @@ type SoftwareInfo struct {
 
 func (x *SoftwareInfo) Reset() {
 	*x = SoftwareInfo{}
-	mi := &file_agent_proto_msgTypes[33]
+	mi := &file_agent_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3939,7 +4126,7 @@ func (x *SoftwareInfo) String() string {
 func (*SoftwareInfo) ProtoMessage() {}
 
 func (x *SoftwareInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[33]
+	mi := &file_agent_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3952,7 +4139,7 @@ func (x *SoftwareInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SoftwareInfo.ProtoReflect.Descriptor instead.
 func (*SoftwareInfo) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{33}
+	return file_agent_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *SoftwareInfo) GetName() string {
@@ -4009,7 +4196,7 @@ type PortInfo struct {
 
 func (x *PortInfo) Reset() {
 	*x = PortInfo{}
-	mi := &file_agent_proto_msgTypes[34]
+	mi := &file_agent_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4021,7 +4208,7 @@ func (x *PortInfo) String() string {
 func (*PortInfo) ProtoMessage() {}
 
 func (x *PortInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[34]
+	mi := &file_agent_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4034,7 +4221,7 @@ func (x *PortInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PortInfo.ProtoReflect.Descriptor instead.
 func (*PortInfo) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{34}
+	return file_agent_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *PortInfo) GetPort() uint32 {
@@ -4080,7 +4267,7 @@ type ProcessInfo struct {
 
 func (x *ProcessInfo) Reset() {
 	*x = ProcessInfo{}
-	mi := &file_agent_proto_msgTypes[35]
+	mi := &file_agent_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4092,7 +4279,7 @@ func (x *ProcessInfo) String() string {
 func (*ProcessInfo) ProtoMessage() {}
 
 func (x *ProcessInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[35]
+	mi := &file_agent_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4105,7 +4292,7 @@ func (x *ProcessInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessInfo.ProtoReflect.Descriptor instead.
 func (*ProcessInfo) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{35}
+	return file_agent_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ProcessInfo) GetPid() int32 {
@@ -4173,7 +4360,7 @@ type AccountInfo struct {
 
 func (x *AccountInfo) Reset() {
 	*x = AccountInfo{}
-	mi := &file_agent_proto_msgTypes[36]
+	mi := &file_agent_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4185,7 +4372,7 @@ func (x *AccountInfo) String() string {
 func (*AccountInfo) ProtoMessage() {}
 
 func (x *AccountInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[36]
+	mi := &file_agent_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4198,7 +4385,7 @@ func (x *AccountInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountInfo.ProtoReflect.Descriptor instead.
 func (*AccountInfo) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{36}
+	return file_agent_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *AccountInfo) GetName() string {
@@ -4269,7 +4456,7 @@ type DiskInfo struct {
 
 func (x *DiskInfo) Reset() {
 	*x = DiskInfo{}
-	mi := &file_agent_proto_msgTypes[37]
+	mi := &file_agent_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4281,7 +4468,7 @@ func (x *DiskInfo) String() string {
 func (*DiskInfo) ProtoMessage() {}
 
 func (x *DiskInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[37]
+	mi := &file_agent_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4294,7 +4481,7 @@ func (x *DiskInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiskInfo.ProtoReflect.Descriptor instead.
 func (*DiskInfo) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{37}
+	return file_agent_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *DiskInfo) GetMount() string {
@@ -4335,7 +4522,7 @@ type RptBaselineResult struct {
 
 func (x *RptBaselineResult) Reset() {
 	*x = RptBaselineResult{}
-	mi := &file_agent_proto_msgTypes[38]
+	mi := &file_agent_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4347,7 +4534,7 @@ func (x *RptBaselineResult) String() string {
 func (*RptBaselineResult) ProtoMessage() {}
 
 func (x *RptBaselineResult) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[38]
+	mi := &file_agent_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4360,7 +4547,7 @@ func (x *RptBaselineResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RptBaselineResult.ProtoReflect.Descriptor instead.
 func (*RptBaselineResult) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{38}
+	return file_agent_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *RptBaselineResult) GetTaskId() string {
@@ -4400,7 +4587,7 @@ type RptScapResult struct {
 
 func (x *RptScapResult) Reset() {
 	*x = RptScapResult{}
-	mi := &file_agent_proto_msgTypes[39]
+	mi := &file_agent_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4412,7 +4599,7 @@ func (x *RptScapResult) String() string {
 func (*RptScapResult) ProtoMessage() {}
 
 func (x *RptScapResult) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[39]
+	mi := &file_agent_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4425,7 +4612,7 @@ func (x *RptScapResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RptScapResult.ProtoReflect.Descriptor instead.
 func (*RptScapResult) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{39}
+	return file_agent_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *RptScapResult) GetTaskId() string {
@@ -4546,7 +4733,7 @@ type ScapRuleResult struct {
 
 func (x *ScapRuleResult) Reset() {
 	*x = ScapRuleResult{}
-	mi := &file_agent_proto_msgTypes[40]
+	mi := &file_agent_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4558,7 +4745,7 @@ func (x *ScapRuleResult) String() string {
 func (*ScapRuleResult) ProtoMessage() {}
 
 func (x *ScapRuleResult) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[40]
+	mi := &file_agent_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4571,7 +4758,7 @@ func (x *ScapRuleResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScapRuleResult.ProtoReflect.Descriptor instead.
 func (*ScapRuleResult) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{40}
+	return file_agent_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ScapRuleResult) GetRuleId() string {
@@ -4606,7 +4793,7 @@ type ScapScore struct {
 
 func (x *ScapScore) Reset() {
 	*x = ScapScore{}
-	mi := &file_agent_proto_msgTypes[41]
+	mi := &file_agent_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4618,7 +4805,7 @@ func (x *ScapScore) String() string {
 func (*ScapScore) ProtoMessage() {}
 
 func (x *ScapScore) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[41]
+	mi := &file_agent_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4631,7 +4818,7 @@ func (x *ScapScore) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScapScore.ProtoReflect.Descriptor instead.
 func (*ScapScore) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{41}
+	return file_agent_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ScapScore) GetSystem() string {
@@ -4671,7 +4858,7 @@ type BaselineItemResult struct {
 
 func (x *BaselineItemResult) Reset() {
 	*x = BaselineItemResult{}
-	mi := &file_agent_proto_msgTypes[42]
+	mi := &file_agent_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4683,7 +4870,7 @@ func (x *BaselineItemResult) String() string {
 func (*BaselineItemResult) ProtoMessage() {}
 
 func (x *BaselineItemResult) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[42]
+	mi := &file_agent_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4696,7 +4883,7 @@ func (x *BaselineItemResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BaselineItemResult.ProtoReflect.Descriptor instead.
 func (*BaselineItemResult) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{42}
+	return file_agent_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *BaselineItemResult) GetItemId() string {
@@ -4757,7 +4944,7 @@ type RptScanResult struct {
 
 func (x *RptScanResult) Reset() {
 	*x = RptScanResult{}
-	mi := &file_agent_proto_msgTypes[43]
+	mi := &file_agent_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4769,7 +4956,7 @@ func (x *RptScanResult) String() string {
 func (*RptScanResult) ProtoMessage() {}
 
 func (x *RptScanResult) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[43]
+	mi := &file_agent_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4782,7 +4969,7 @@ func (x *RptScanResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RptScanResult.ProtoReflect.Descriptor instead.
 func (*RptScanResult) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{43}
+	return file_agent_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *RptScanResult) GetTaskId() string {
@@ -4860,7 +5047,7 @@ type WeakPasswordCoverage struct {
 
 func (x *WeakPasswordCoverage) Reset() {
 	*x = WeakPasswordCoverage{}
-	mi := &file_agent_proto_msgTypes[44]
+	mi := &file_agent_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4872,7 +5059,7 @@ func (x *WeakPasswordCoverage) String() string {
 func (*WeakPasswordCoverage) ProtoMessage() {}
 
 func (x *WeakPasswordCoverage) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[44]
+	mi := &file_agent_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4885,7 +5072,7 @@ func (x *WeakPasswordCoverage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WeakPasswordCoverage.ProtoReflect.Descriptor instead.
 func (*WeakPasswordCoverage) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{44}
+	return file_agent_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *WeakPasswordCoverage) GetStatus() string {
@@ -4979,7 +5166,7 @@ type VulnFinding struct {
 
 func (x *VulnFinding) Reset() {
 	*x = VulnFinding{}
-	mi := &file_agent_proto_msgTypes[45]
+	mi := &file_agent_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4991,7 +5178,7 @@ func (x *VulnFinding) String() string {
 func (*VulnFinding) ProtoMessage() {}
 
 func (x *VulnFinding) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[45]
+	mi := &file_agent_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5004,7 +5191,7 @@ func (x *VulnFinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VulnFinding.ProtoReflect.Descriptor instead.
 func (*VulnFinding) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{45}
+	return file_agent_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *VulnFinding) GetCveId() string {
@@ -5061,7 +5248,7 @@ type WeakPwdFinding struct {
 
 func (x *WeakPwdFinding) Reset() {
 	*x = WeakPwdFinding{}
-	mi := &file_agent_proto_msgTypes[46]
+	mi := &file_agent_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5073,7 +5260,7 @@ func (x *WeakPwdFinding) String() string {
 func (*WeakPwdFinding) ProtoMessage() {}
 
 func (x *WeakPwdFinding) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[46]
+	mi := &file_agent_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5086,7 +5273,7 @@ func (x *WeakPwdFinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WeakPwdFinding.ProtoReflect.Descriptor instead.
 func (*WeakPwdFinding) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{46}
+	return file_agent_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *WeakPwdFinding) GetAccount() string {
@@ -5125,7 +5312,7 @@ type PortServiceFinding struct {
 
 func (x *PortServiceFinding) Reset() {
 	*x = PortServiceFinding{}
-	mi := &file_agent_proto_msgTypes[47]
+	mi := &file_agent_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5137,7 +5324,7 @@ func (x *PortServiceFinding) String() string {
 func (*PortServiceFinding) ProtoMessage() {}
 
 func (x *PortServiceFinding) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[47]
+	mi := &file_agent_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5150,7 +5337,7 @@ func (x *PortServiceFinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PortServiceFinding.ProtoReflect.Descriptor instead.
 func (*PortServiceFinding) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{47}
+	return file_agent_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *PortServiceFinding) GetPort() uint32 {
@@ -5211,7 +5398,7 @@ type RptSecurityEvent struct {
 
 func (x *RptSecurityEvent) Reset() {
 	*x = RptSecurityEvent{}
-	mi := &file_agent_proto_msgTypes[48]
+	mi := &file_agent_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5223,7 +5410,7 @@ func (x *RptSecurityEvent) String() string {
 func (*RptSecurityEvent) ProtoMessage() {}
 
 func (x *RptSecurityEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[48]
+	mi := &file_agent_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5236,7 +5423,7 @@ func (x *RptSecurityEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RptSecurityEvent.ProtoReflect.Descriptor instead.
 func (*RptSecurityEvent) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{48}
+	return file_agent_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *RptSecurityEvent) GetRuleId() string {
@@ -5307,7 +5494,7 @@ type RptAck struct {
 
 func (x *RptAck) Reset() {
 	*x = RptAck{}
-	mi := &file_agent_proto_msgTypes[49]
+	mi := &file_agent_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5319,7 +5506,7 @@ func (x *RptAck) String() string {
 func (*RptAck) ProtoMessage() {}
 
 func (x *RptAck) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[49]
+	mi := &file_agent_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5332,7 +5519,7 @@ func (x *RptAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RptAck.ProtoReflect.Descriptor instead.
 func (*RptAck) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{49}
+	return file_agent_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *RptAck) GetCmdId() string {
@@ -5373,7 +5560,7 @@ type RptLogBatch struct {
 
 func (x *RptLogBatch) Reset() {
 	*x = RptLogBatch{}
-	mi := &file_agent_proto_msgTypes[50]
+	mi := &file_agent_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5385,7 +5572,7 @@ func (x *RptLogBatch) String() string {
 func (*RptLogBatch) ProtoMessage() {}
 
 func (x *RptLogBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[50]
+	mi := &file_agent_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5398,7 +5585,7 @@ func (x *RptLogBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RptLogBatch.ProtoReflect.Descriptor instead.
 func (*RptLogBatch) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{50}
+	return file_agent_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *RptLogBatch) GetSource() string {
@@ -5426,7 +5613,7 @@ type LogLine struct {
 
 func (x *LogLine) Reset() {
 	*x = LogLine{}
-	mi := &file_agent_proto_msgTypes[51]
+	mi := &file_agent_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5438,7 +5625,7 @@ func (x *LogLine) String() string {
 func (*LogLine) ProtoMessage() {}
 
 func (x *LogLine) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[51]
+	mi := &file_agent_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5451,7 +5638,7 @@ func (x *LogLine) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogLine.ProtoReflect.Descriptor instead.
 func (*LogLine) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{51}
+	return file_agent_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *LogLine) GetTs() int64 {
@@ -5499,7 +5686,7 @@ type RptVirusResult struct {
 
 func (x *RptVirusResult) Reset() {
 	*x = RptVirusResult{}
-	mi := &file_agent_proto_msgTypes[52]
+	mi := &file_agent_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5511,7 +5698,7 @@ func (x *RptVirusResult) String() string {
 func (*RptVirusResult) ProtoMessage() {}
 
 func (x *RptVirusResult) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[52]
+	mi := &file_agent_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5524,7 +5711,7 @@ func (x *RptVirusResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RptVirusResult.ProtoReflect.Descriptor instead.
 func (*RptVirusResult) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{52}
+	return file_agent_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *RptVirusResult) GetTaskId() string {
@@ -5649,7 +5836,7 @@ type VirusScanIssue struct {
 
 func (x *VirusScanIssue) Reset() {
 	*x = VirusScanIssue{}
-	mi := &file_agent_proto_msgTypes[53]
+	mi := &file_agent_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5661,7 +5848,7 @@ func (x *VirusScanIssue) String() string {
 func (*VirusScanIssue) ProtoMessage() {}
 
 func (x *VirusScanIssue) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[53]
+	mi := &file_agent_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5674,7 +5861,7 @@ func (x *VirusScanIssue) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VirusScanIssue.ProtoReflect.Descriptor instead.
 func (*VirusScanIssue) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{53}
+	return file_agent_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *VirusScanIssue) GetPath() string {
@@ -5710,7 +5897,7 @@ type VirusFinding struct {
 
 func (x *VirusFinding) Reset() {
 	*x = VirusFinding{}
-	mi := &file_agent_proto_msgTypes[54]
+	mi := &file_agent_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5722,7 +5909,7 @@ func (x *VirusFinding) String() string {
 func (*VirusFinding) ProtoMessage() {}
 
 func (x *VirusFinding) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[54]
+	mi := &file_agent_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5735,7 +5922,7 @@ func (x *VirusFinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VirusFinding.ProtoReflect.Descriptor instead.
 func (*VirusFinding) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{54}
+	return file_agent_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *VirusFinding) GetPath() string {
@@ -5825,7 +6012,7 @@ type RptFixResult struct {
 
 func (x *RptFixResult) Reset() {
 	*x = RptFixResult{}
-	mi := &file_agent_proto_msgTypes[55]
+	mi := &file_agent_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5837,7 +6024,7 @@ func (x *RptFixResult) String() string {
 func (*RptFixResult) ProtoMessage() {}
 
 func (x *RptFixResult) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[55]
+	mi := &file_agent_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5850,7 +6037,7 @@ func (x *RptFixResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RptFixResult.ProtoReflect.Descriptor instead.
 func (*RptFixResult) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{55}
+	return file_agent_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *RptFixResult) GetTaskId() string {
@@ -5882,7 +6069,7 @@ type FixResultItem struct {
 
 func (x *FixResultItem) Reset() {
 	*x = FixResultItem{}
-	mi := &file_agent_proto_msgTypes[56]
+	mi := &file_agent_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5894,7 +6081,7 @@ func (x *FixResultItem) String() string {
 func (*FixResultItem) ProtoMessage() {}
 
 func (x *FixResultItem) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[56]
+	mi := &file_agent_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5907,7 +6094,7 @@ func (x *FixResultItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FixResultItem.ProtoReflect.Descriptor instead.
 func (*FixResultItem) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{56}
+	return file_agent_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *FixResultItem) GetRefId() string {
@@ -5969,7 +6156,7 @@ type CmdWindowsUpdateScan struct {
 
 func (x *CmdWindowsUpdateScan) Reset() {
 	*x = CmdWindowsUpdateScan{}
-	mi := &file_agent_proto_msgTypes[57]
+	mi := &file_agent_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5981,7 +6168,7 @@ func (x *CmdWindowsUpdateScan) String() string {
 func (*CmdWindowsUpdateScan) ProtoMessage() {}
 
 func (x *CmdWindowsUpdateScan) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[57]
+	mi := &file_agent_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5994,7 +6181,7 @@ func (x *CmdWindowsUpdateScan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdWindowsUpdateScan.ProtoReflect.Descriptor instead.
 func (*CmdWindowsUpdateScan) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{57}
+	return file_agent_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *CmdWindowsUpdateScan) GetScanId() string {
@@ -6021,7 +6208,7 @@ type RptWindowsUpdate struct {
 
 func (x *RptWindowsUpdate) Reset() {
 	*x = RptWindowsUpdate{}
-	mi := &file_agent_proto_msgTypes[58]
+	mi := &file_agent_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6033,7 +6220,7 @@ func (x *RptWindowsUpdate) String() string {
 func (*RptWindowsUpdate) ProtoMessage() {}
 
 func (x *RptWindowsUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[58]
+	mi := &file_agent_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6046,7 +6233,7 @@ func (x *RptWindowsUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RptWindowsUpdate.ProtoReflect.Descriptor instead.
 func (*RptWindowsUpdate) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{58}
+	return file_agent_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *RptWindowsUpdate) GetScanId() string {
@@ -6072,7 +6259,7 @@ type CmdWindowsUpdateReceipt struct {
 
 func (x *CmdWindowsUpdateReceipt) Reset() {
 	*x = CmdWindowsUpdateReceipt{}
-	mi := &file_agent_proto_msgTypes[59]
+	mi := &file_agent_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6084,7 +6271,7 @@ func (x *CmdWindowsUpdateReceipt) String() string {
 func (*CmdWindowsUpdateReceipt) ProtoMessage() {}
 
 func (x *CmdWindowsUpdateReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[59]
+	mi := &file_agent_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6097,7 +6284,7 @@ func (x *CmdWindowsUpdateReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdWindowsUpdateReceipt.ProtoReflect.Descriptor instead.
 func (*CmdWindowsUpdateReceipt) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{59}
+	return file_agent_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *CmdWindowsUpdateReceipt) GetRecords() []string {
@@ -6116,7 +6303,7 @@ type CmdWindowsLoginReceipt struct {
 
 func (x *CmdWindowsLoginReceipt) Reset() {
 	*x = CmdWindowsLoginReceipt{}
-	mi := &file_agent_proto_msgTypes[60]
+	mi := &file_agent_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6128,7 +6315,7 @@ func (x *CmdWindowsLoginReceipt) String() string {
 func (*CmdWindowsLoginReceipt) ProtoMessage() {}
 
 func (x *CmdWindowsLoginReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[60]
+	mi := &file_agent_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6141,7 +6328,7 @@ func (x *CmdWindowsLoginReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CmdWindowsLoginReceipt.ProtoReflect.Descriptor instead.
 func (*CmdWindowsLoginReceipt) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{60}
+	return file_agent_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *CmdWindowsLoginReceipt) GetEventIds() []string {
@@ -6171,14 +6358,31 @@ const file_agent_proto_rawDesc = "" +
 	"\rEnrollRequest\x12!\n" +
 	"\fenroll_token\x18\x01 \x01(\tR\venrollToken\x12)\n" +
 	"\x04host\x18\x02 \x01(\v2\x15.alinksec.v1.HostInfoR\x04host\x12\x14\n" +
-	"\x05nonce\x18\x03 \x01(\tR\x05nonce\"\x84\x01\n" +
+	"\x05nonce\x18\x03 \x01(\tR\x05nonce\"\xc9\x01\n" +
 	"\x0eEnrollResponse\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x1f\n" +
 	"\vclient_cert\x18\x02 \x01(\fR\n" +
 	"clientCert\x12\x1d\n" +
 	"\n" +
 	"client_key\x18\x03 \x01(\fR\tclientKey\x12\x17\n" +
-	"\aca_cert\x18\x04 \x01(\tR\x06caCert\"\x97\v\n" +
+	"\aca_cert\x18\x04 \x01(\tR\x06caCert\x12\x1f\n" +
+	"\vcert_serial\x18\x05 \x01(\tR\n" +
+	"certSerial\x12\"\n" +
+	"\rexpires_at_ms\x18\x06 \x01(\x03R\vexpiresAtMs\"}\n" +
+	"\x10RenewCertRequest\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x1f\n" +
+	"\vrotation_id\x18\x02 \x01(\tR\n" +
+	"rotationId\x12\x17\n" +
+	"\acsr_pem\x18\x03 \x01(\fR\x06csrPem\x12\x14\n" +
+	"\x05nonce\x18\x04 \x01(\tR\x05nonce\"\xad\x01\n" +
+	"\x11RenewCertResponse\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x1f\n" +
+	"\vclient_cert\x18\x02 \x01(\fR\n" +
+	"clientCert\x12\x17\n" +
+	"\aca_cert\x18\x03 \x01(\tR\x06caCert\x12\x1f\n" +
+	"\vcert_serial\x18\x04 \x01(\tR\n" +
+	"certSerial\x12\"\n" +
+	"\rexpires_at_ms\x18\x05 \x01(\x03R\vexpiresAtMs\"\x97\v\n" +
 	"\aCommand\x12\x15\n" +
 	"\x06cmd_id\x18\x01 \x01(\tR\x05cmdId\x12\x1b\n" +
 	"\tissued_at\x18\x02 \x01(\x03R\bissuedAt\x12F\n" +
@@ -6290,16 +6494,20 @@ const file_agent_proto_rawDesc = "" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x02 \x01(\tR\tcommandId\x12%\n" +
-	"\x0econtent_sha256\x18\x03 \x01(\tR\rcontentSha256\"\xd5\x01\n" +
+	"\x0econtent_sha256\x18\x03 \x01(\tR\rcontentSha256\"\xc2\x02\n" +
 	"\x0fCmdAgentControl\x12;\n" +
 	"\x06action\x18\x01 \x01(\x0e2#.alinksec.v1.CmdAgentControl.ActionR\x06action\x12'\n" +
-	"\x0funinstall_token\x18\x02 \x01(\tR\x0euninstallToken\"\\\n" +
+	"\x0funinstall_token\x18\x02 \x01(\tR\x0euninstallToken\x12\x1f\n" +
+	"\vrotation_id\x18\x03 \x01(\tR\n" +
+	"rotationId\x129\n" +
+	"\x19dispatch_deadline_unix_ms\x18\x04 \x01(\x03R\x16dispatchDeadlineUnixMs\"m\n" +
 	"\x06Action\x12\v\n" +
 	"\aUNKNOWN\x10\x00\x12\v\n" +
 	"\aRESTART\x10\x01\x12\x11\n" +
 	"\rPAUSE_COLLECT\x10\x02\x12\x12\n" +
 	"\x0eRESUME_COLLECT\x10\x03\x12\x11\n" +
-	"\rARM_UNINSTALL\x10\x04\"\xfc\x02\n" +
+	"\rARM_UNINSTALL\x10\x04\x12\x0f\n" +
+	"\vROTATE_CERT\x10\x05\"\xfc\x02\n" +
 	"\fCmdVirusScan\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x122\n" +
 	"\x04mode\x18\x02 \x01(\x0e2\x1e.alinksec.v1.CmdVirusScan.ModeR\x04mode\x12\x14\n" +
@@ -6380,7 +6588,8 @@ const file_agent_proto_rawDesc = "" +
 	"\vscap_result\x18\x16 \x01(\v2\x1a.alinksec.v1.RptScapResultH\x00R\n" +
 	"scapResult\x126\n" +
 	"\bevidence\x18\x17 \x01(\v2\x18.alinksec.v1.RptEvidenceH\x00R\bevidenceB\t\n" +
-	"\apayload\"\xfe\t\n" +
+	"\apayload\"\xab\n" +
+	"\n" +
 	"\fRptHeartbeat\x12#\n" +
 	"\ragent_version\x18\x01 \x01(\tR\fagentVersion\x12\x1b\n" +
 	"\tcpu_usage\x18\x02 \x01(\x02R\bcpuUsage\x12\x1b\n" +
@@ -6415,7 +6624,8 @@ const file_agent_proto_rawDesc = "" +
 	"\x17report_receipt_contract\x18\x1a \x01(\rR\x15reportReceiptContract\x12<\n" +
 	"\x1aprotection_status_contract\x18\x1b \x01(\rR\x18protectionStatusContract\x12+\n" +
 	"\x11protection_status\x18\x1c \x01(\tR\x10protectionStatus\x126\n" +
-	"\x17process_action_contract\x18\x1d \x01(\rR\x15processActionContract\"\xd5\x02\n" +
+	"\x17process_action_contract\x18\x1d \x01(\rR\x15processActionContract\x12+\n" +
+	"\x11identity_contract\x18\x1e \x01(\rR\x10identityContract\"\xd5\x02\n" +
 	"\x11RptIsolationState\x12\x19\n" +
 	"\blease_id\x18\x01 \x01(\tR\aleaseId\x12\x1e\n" +
 	"\n" +
@@ -6738,9 +6948,10 @@ const file_agent_proto_rawDesc = "" +
 	"\n" +
 	"SEV_MEDIUM\x10\x03\x12\f\n" +
 	"\bSEV_HIGH\x10\x04\x12\x10\n" +
-	"\fSEV_CRITICAL\x10\x052R\n" +
+	"\fSEV_CRITICAL\x10\x052\x9e\x01\n" +
 	"\rEnrollService\x12A\n" +
-	"\x06Enroll\x12\x1a.alinksec.v1.EnrollRequest\x1a\x1b.alinksec.v1.EnrollResponse2H\n" +
+	"\x06Enroll\x12\x1a.alinksec.v1.EnrollRequest\x1a\x1b.alinksec.v1.EnrollResponse\x12J\n" +
+	"\tRenewCert\x12\x1d.alinksec.v1.RenewCertRequest\x1a\x1e.alinksec.v1.RenewCertResponse2H\n" +
 	"\fAgentChannel\x128\n" +
 	"\aChannel\x12\x13.alinksec.v1.Report\x1a\x14.alinksec.v1.Command(\x010\x01BO\n" +
 	"\x12com.alinksec.protoP\x01Z7github.com/alinksec/alinksec-agent/internal/proto;protob\x06proto3"
@@ -6758,7 +6969,7 @@ func file_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 12)
-var file_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 64)
+var file_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 66)
 var file_agent_proto_goTypes = []any{
 	(OsType)(0),                     // 0: alinksec.v1.OsType
 	(Severity)(0),                   // 1: alinksec.v1.Severity
@@ -6775,149 +6986,153 @@ var file_agent_proto_goTypes = []any{
 	(*HostInfo)(nil),                // 12: alinksec.v1.HostInfo
 	(*EnrollRequest)(nil),           // 13: alinksec.v1.EnrollRequest
 	(*EnrollResponse)(nil),          // 14: alinksec.v1.EnrollResponse
-	(*Command)(nil),                 // 15: alinksec.v1.Command
-	(*CmdReportReceipt)(nil),        // 16: alinksec.v1.CmdReportReceipt
-	(*CmdBaselineCheck)(nil),        // 17: alinksec.v1.CmdBaselineCheck
-	(*BaselineCheckSpec)(nil),       // 18: alinksec.v1.BaselineCheckSpec
-	(*CmdScapScan)(nil),             // 19: alinksec.v1.CmdScapScan
-	(*CmdVulnScan)(nil),             // 20: alinksec.v1.CmdVulnScan
-	(*CmdPolicySync)(nil),           // 21: alinksec.v1.CmdPolicySync
-	(*CmdProtectAction)(nil),        // 22: alinksec.v1.CmdProtectAction
-	(*CmdIsolationConfirm)(nil),     // 23: alinksec.v1.CmdIsolationConfirm
-	(*CmdAgentUpgrade)(nil),         // 24: alinksec.v1.CmdAgentUpgrade
-	(*CmdCollectNow)(nil),           // 25: alinksec.v1.CmdCollectNow
-	(*CmdEvidenceCollect)(nil),      // 26: alinksec.v1.CmdEvidenceCollect
-	(*RptEvidence)(nil),             // 27: alinksec.v1.RptEvidence
-	(*CmdEvidenceReceipt)(nil),      // 28: alinksec.v1.CmdEvidenceReceipt
-	(*CmdAgentControl)(nil),         // 29: alinksec.v1.CmdAgentControl
-	(*CmdVirusScan)(nil),            // 30: alinksec.v1.CmdVirusScan
-	(*CmdVirusAction)(nil),          // 31: alinksec.v1.CmdVirusAction
-	(*VirusTarget)(nil),             // 32: alinksec.v1.VirusTarget
-	(*CmdSignatureUpdate)(nil),      // 33: alinksec.v1.CmdSignatureUpdate
-	(*CmdVulnFix)(nil),              // 34: alinksec.v1.CmdVulnFix
-	(*FixItem)(nil),                 // 35: alinksec.v1.FixItem
-	(*Report)(nil),                  // 36: alinksec.v1.Report
-	(*RptHeartbeat)(nil),            // 37: alinksec.v1.RptHeartbeat
-	(*RptIsolationState)(nil),       // 38: alinksec.v1.RptIsolationState
-	(*RptMetricsBatch)(nil),         // 39: alinksec.v1.RptMetricsBatch
-	(*MetricSample)(nil),            // 40: alinksec.v1.MetricSample
-	(*RptAssetSnapshot)(nil),        // 41: alinksec.v1.RptAssetSnapshot
-	(*AssetCollection)(nil),         // 42: alinksec.v1.AssetCollection
-	(*SoftwareInventory)(nil),       // 43: alinksec.v1.SoftwareInventory
-	(*ContainerInfo)(nil),           // 44: alinksec.v1.ContainerInfo
-	(*SoftwareInfo)(nil),            // 45: alinksec.v1.SoftwareInfo
-	(*PortInfo)(nil),                // 46: alinksec.v1.PortInfo
-	(*ProcessInfo)(nil),             // 47: alinksec.v1.ProcessInfo
-	(*AccountInfo)(nil),             // 48: alinksec.v1.AccountInfo
-	(*DiskInfo)(nil),                // 49: alinksec.v1.DiskInfo
-	(*RptBaselineResult)(nil),       // 50: alinksec.v1.RptBaselineResult
-	(*RptScapResult)(nil),           // 51: alinksec.v1.RptScapResult
-	(*ScapRuleResult)(nil),          // 52: alinksec.v1.ScapRuleResult
-	(*ScapScore)(nil),               // 53: alinksec.v1.ScapScore
-	(*BaselineItemResult)(nil),      // 54: alinksec.v1.BaselineItemResult
-	(*RptScanResult)(nil),           // 55: alinksec.v1.RptScanResult
-	(*WeakPasswordCoverage)(nil),    // 56: alinksec.v1.WeakPasswordCoverage
-	(*VulnFinding)(nil),             // 57: alinksec.v1.VulnFinding
-	(*WeakPwdFinding)(nil),          // 58: alinksec.v1.WeakPwdFinding
-	(*PortServiceFinding)(nil),      // 59: alinksec.v1.PortServiceFinding
-	(*RptSecurityEvent)(nil),        // 60: alinksec.v1.RptSecurityEvent
-	(*RptAck)(nil),                  // 61: alinksec.v1.RptAck
-	(*RptLogBatch)(nil),             // 62: alinksec.v1.RptLogBatch
-	(*LogLine)(nil),                 // 63: alinksec.v1.LogLine
-	(*RptVirusResult)(nil),          // 64: alinksec.v1.RptVirusResult
-	(*VirusScanIssue)(nil),          // 65: alinksec.v1.VirusScanIssue
-	(*VirusFinding)(nil),            // 66: alinksec.v1.VirusFinding
-	(*RptFixResult)(nil),            // 67: alinksec.v1.RptFixResult
-	(*FixResultItem)(nil),           // 68: alinksec.v1.FixResultItem
-	(*CmdWindowsUpdateScan)(nil),    // 69: alinksec.v1.CmdWindowsUpdateScan
-	(*RptWindowsUpdate)(nil),        // 70: alinksec.v1.RptWindowsUpdate
-	(*CmdWindowsUpdateReceipt)(nil), // 71: alinksec.v1.CmdWindowsUpdateReceipt
-	(*CmdWindowsLoginReceipt)(nil),  // 72: alinksec.v1.CmdWindowsLoginReceipt
-	nil,                             // 73: alinksec.v1.MetricSample.LabelsEntry
-	nil,                             // 74: alinksec.v1.ContainerInfo.LabelsEntry
-	nil,                             // 75: alinksec.v1.LogLine.FieldsEntry
+	(*RenewCertRequest)(nil),        // 15: alinksec.v1.RenewCertRequest
+	(*RenewCertResponse)(nil),       // 16: alinksec.v1.RenewCertResponse
+	(*Command)(nil),                 // 17: alinksec.v1.Command
+	(*CmdReportReceipt)(nil),        // 18: alinksec.v1.CmdReportReceipt
+	(*CmdBaselineCheck)(nil),        // 19: alinksec.v1.CmdBaselineCheck
+	(*BaselineCheckSpec)(nil),       // 20: alinksec.v1.BaselineCheckSpec
+	(*CmdScapScan)(nil),             // 21: alinksec.v1.CmdScapScan
+	(*CmdVulnScan)(nil),             // 22: alinksec.v1.CmdVulnScan
+	(*CmdPolicySync)(nil),           // 23: alinksec.v1.CmdPolicySync
+	(*CmdProtectAction)(nil),        // 24: alinksec.v1.CmdProtectAction
+	(*CmdIsolationConfirm)(nil),     // 25: alinksec.v1.CmdIsolationConfirm
+	(*CmdAgentUpgrade)(nil),         // 26: alinksec.v1.CmdAgentUpgrade
+	(*CmdCollectNow)(nil),           // 27: alinksec.v1.CmdCollectNow
+	(*CmdEvidenceCollect)(nil),      // 28: alinksec.v1.CmdEvidenceCollect
+	(*RptEvidence)(nil),             // 29: alinksec.v1.RptEvidence
+	(*CmdEvidenceReceipt)(nil),      // 30: alinksec.v1.CmdEvidenceReceipt
+	(*CmdAgentControl)(nil),         // 31: alinksec.v1.CmdAgentControl
+	(*CmdVirusScan)(nil),            // 32: alinksec.v1.CmdVirusScan
+	(*CmdVirusAction)(nil),          // 33: alinksec.v1.CmdVirusAction
+	(*VirusTarget)(nil),             // 34: alinksec.v1.VirusTarget
+	(*CmdSignatureUpdate)(nil),      // 35: alinksec.v1.CmdSignatureUpdate
+	(*CmdVulnFix)(nil),              // 36: alinksec.v1.CmdVulnFix
+	(*FixItem)(nil),                 // 37: alinksec.v1.FixItem
+	(*Report)(nil),                  // 38: alinksec.v1.Report
+	(*RptHeartbeat)(nil),            // 39: alinksec.v1.RptHeartbeat
+	(*RptIsolationState)(nil),       // 40: alinksec.v1.RptIsolationState
+	(*RptMetricsBatch)(nil),         // 41: alinksec.v1.RptMetricsBatch
+	(*MetricSample)(nil),            // 42: alinksec.v1.MetricSample
+	(*RptAssetSnapshot)(nil),        // 43: alinksec.v1.RptAssetSnapshot
+	(*AssetCollection)(nil),         // 44: alinksec.v1.AssetCollection
+	(*SoftwareInventory)(nil),       // 45: alinksec.v1.SoftwareInventory
+	(*ContainerInfo)(nil),           // 46: alinksec.v1.ContainerInfo
+	(*SoftwareInfo)(nil),            // 47: alinksec.v1.SoftwareInfo
+	(*PortInfo)(nil),                // 48: alinksec.v1.PortInfo
+	(*ProcessInfo)(nil),             // 49: alinksec.v1.ProcessInfo
+	(*AccountInfo)(nil),             // 50: alinksec.v1.AccountInfo
+	(*DiskInfo)(nil),                // 51: alinksec.v1.DiskInfo
+	(*RptBaselineResult)(nil),       // 52: alinksec.v1.RptBaselineResult
+	(*RptScapResult)(nil),           // 53: alinksec.v1.RptScapResult
+	(*ScapRuleResult)(nil),          // 54: alinksec.v1.ScapRuleResult
+	(*ScapScore)(nil),               // 55: alinksec.v1.ScapScore
+	(*BaselineItemResult)(nil),      // 56: alinksec.v1.BaselineItemResult
+	(*RptScanResult)(nil),           // 57: alinksec.v1.RptScanResult
+	(*WeakPasswordCoverage)(nil),    // 58: alinksec.v1.WeakPasswordCoverage
+	(*VulnFinding)(nil),             // 59: alinksec.v1.VulnFinding
+	(*WeakPwdFinding)(nil),          // 60: alinksec.v1.WeakPwdFinding
+	(*PortServiceFinding)(nil),      // 61: alinksec.v1.PortServiceFinding
+	(*RptSecurityEvent)(nil),        // 62: alinksec.v1.RptSecurityEvent
+	(*RptAck)(nil),                  // 63: alinksec.v1.RptAck
+	(*RptLogBatch)(nil),             // 64: alinksec.v1.RptLogBatch
+	(*LogLine)(nil),                 // 65: alinksec.v1.LogLine
+	(*RptVirusResult)(nil),          // 66: alinksec.v1.RptVirusResult
+	(*VirusScanIssue)(nil),          // 67: alinksec.v1.VirusScanIssue
+	(*VirusFinding)(nil),            // 68: alinksec.v1.VirusFinding
+	(*RptFixResult)(nil),            // 69: alinksec.v1.RptFixResult
+	(*FixResultItem)(nil),           // 70: alinksec.v1.FixResultItem
+	(*CmdWindowsUpdateScan)(nil),    // 71: alinksec.v1.CmdWindowsUpdateScan
+	(*RptWindowsUpdate)(nil),        // 72: alinksec.v1.RptWindowsUpdate
+	(*CmdWindowsUpdateReceipt)(nil), // 73: alinksec.v1.CmdWindowsUpdateReceipt
+	(*CmdWindowsLoginReceipt)(nil),  // 74: alinksec.v1.CmdWindowsLoginReceipt
+	nil,                             // 75: alinksec.v1.MetricSample.LabelsEntry
+	nil,                             // 76: alinksec.v1.ContainerInfo.LabelsEntry
+	nil,                             // 77: alinksec.v1.LogLine.FieldsEntry
 }
 var file_agent_proto_depIdxs = []int32{
 	0,  // 0: alinksec.v1.HostInfo.os_type:type_name -> alinksec.v1.OsType
 	12, // 1: alinksec.v1.EnrollRequest.host:type_name -> alinksec.v1.HostInfo
-	17, // 2: alinksec.v1.Command.baseline_check:type_name -> alinksec.v1.CmdBaselineCheck
-	20, // 3: alinksec.v1.Command.vuln_scan:type_name -> alinksec.v1.CmdVulnScan
-	21, // 4: alinksec.v1.Command.policy_sync:type_name -> alinksec.v1.CmdPolicySync
-	22, // 5: alinksec.v1.Command.protect_action:type_name -> alinksec.v1.CmdProtectAction
-	24, // 6: alinksec.v1.Command.agent_upgrade:type_name -> alinksec.v1.CmdAgentUpgrade
-	25, // 7: alinksec.v1.Command.collect_now:type_name -> alinksec.v1.CmdCollectNow
-	29, // 8: alinksec.v1.Command.agent_control:type_name -> alinksec.v1.CmdAgentControl
-	30, // 9: alinksec.v1.Command.virus_scan:type_name -> alinksec.v1.CmdVirusScan
-	31, // 10: alinksec.v1.Command.virus_action:type_name -> alinksec.v1.CmdVirusAction
-	33, // 11: alinksec.v1.Command.signature_update:type_name -> alinksec.v1.CmdSignatureUpdate
-	34, // 12: alinksec.v1.Command.vuln_fix:type_name -> alinksec.v1.CmdVulnFix
-	23, // 13: alinksec.v1.Command.isolation_confirm:type_name -> alinksec.v1.CmdIsolationConfirm
-	72, // 14: alinksec.v1.Command.windows_login_receipt:type_name -> alinksec.v1.CmdWindowsLoginReceipt
-	69, // 15: alinksec.v1.Command.windows_update_scan:type_name -> alinksec.v1.CmdWindowsUpdateScan
-	71, // 16: alinksec.v1.Command.windows_update_receipt:type_name -> alinksec.v1.CmdWindowsUpdateReceipt
-	19, // 17: alinksec.v1.Command.scap_scan:type_name -> alinksec.v1.CmdScapScan
-	26, // 18: alinksec.v1.Command.evidence_collect:type_name -> alinksec.v1.CmdEvidenceCollect
-	16, // 19: alinksec.v1.Command.report_receipt:type_name -> alinksec.v1.CmdReportReceipt
-	28, // 20: alinksec.v1.Command.evidence_receipt:type_name -> alinksec.v1.CmdEvidenceReceipt
-	18, // 21: alinksec.v1.CmdBaselineCheck.items:type_name -> alinksec.v1.BaselineCheckSpec
+	19, // 2: alinksec.v1.Command.baseline_check:type_name -> alinksec.v1.CmdBaselineCheck
+	22, // 3: alinksec.v1.Command.vuln_scan:type_name -> alinksec.v1.CmdVulnScan
+	23, // 4: alinksec.v1.Command.policy_sync:type_name -> alinksec.v1.CmdPolicySync
+	24, // 5: alinksec.v1.Command.protect_action:type_name -> alinksec.v1.CmdProtectAction
+	26, // 6: alinksec.v1.Command.agent_upgrade:type_name -> alinksec.v1.CmdAgentUpgrade
+	27, // 7: alinksec.v1.Command.collect_now:type_name -> alinksec.v1.CmdCollectNow
+	31, // 8: alinksec.v1.Command.agent_control:type_name -> alinksec.v1.CmdAgentControl
+	32, // 9: alinksec.v1.Command.virus_scan:type_name -> alinksec.v1.CmdVirusScan
+	33, // 10: alinksec.v1.Command.virus_action:type_name -> alinksec.v1.CmdVirusAction
+	35, // 11: alinksec.v1.Command.signature_update:type_name -> alinksec.v1.CmdSignatureUpdate
+	36, // 12: alinksec.v1.Command.vuln_fix:type_name -> alinksec.v1.CmdVulnFix
+	25, // 13: alinksec.v1.Command.isolation_confirm:type_name -> alinksec.v1.CmdIsolationConfirm
+	74, // 14: alinksec.v1.Command.windows_login_receipt:type_name -> alinksec.v1.CmdWindowsLoginReceipt
+	71, // 15: alinksec.v1.Command.windows_update_scan:type_name -> alinksec.v1.CmdWindowsUpdateScan
+	73, // 16: alinksec.v1.Command.windows_update_receipt:type_name -> alinksec.v1.CmdWindowsUpdateReceipt
+	21, // 17: alinksec.v1.Command.scap_scan:type_name -> alinksec.v1.CmdScapScan
+	28, // 18: alinksec.v1.Command.evidence_collect:type_name -> alinksec.v1.CmdEvidenceCollect
+	18, // 19: alinksec.v1.Command.report_receipt:type_name -> alinksec.v1.CmdReportReceipt
+	30, // 20: alinksec.v1.Command.evidence_receipt:type_name -> alinksec.v1.CmdEvidenceReceipt
+	20, // 21: alinksec.v1.CmdBaselineCheck.items:type_name -> alinksec.v1.BaselineCheckSpec
 	2,  // 22: alinksec.v1.CmdProtectAction.action:type_name -> alinksec.v1.CmdProtectAction.Action
 	3,  // 23: alinksec.v1.CmdAgentControl.action:type_name -> alinksec.v1.CmdAgentControl.Action
 	4,  // 24: alinksec.v1.CmdVirusScan.mode:type_name -> alinksec.v1.CmdVirusScan.Mode
 	5,  // 25: alinksec.v1.CmdVirusAction.action:type_name -> alinksec.v1.CmdVirusAction.Action
-	32, // 26: alinksec.v1.CmdVirusAction.targets:type_name -> alinksec.v1.VirusTarget
-	35, // 27: alinksec.v1.CmdVulnFix.fixes:type_name -> alinksec.v1.FixItem
+	34, // 26: alinksec.v1.CmdVirusAction.targets:type_name -> alinksec.v1.VirusTarget
+	37, // 27: alinksec.v1.CmdVulnFix.fixes:type_name -> alinksec.v1.FixItem
 	6,  // 28: alinksec.v1.FixItem.type:type_name -> alinksec.v1.FixItem.FixType
-	37, // 29: alinksec.v1.Report.heartbeat:type_name -> alinksec.v1.RptHeartbeat
-	39, // 30: alinksec.v1.Report.metrics:type_name -> alinksec.v1.RptMetricsBatch
-	41, // 31: alinksec.v1.Report.asset:type_name -> alinksec.v1.RptAssetSnapshot
-	50, // 32: alinksec.v1.Report.baseline_result:type_name -> alinksec.v1.RptBaselineResult
-	55, // 33: alinksec.v1.Report.scan_result:type_name -> alinksec.v1.RptScanResult
-	60, // 34: alinksec.v1.Report.security_event:type_name -> alinksec.v1.RptSecurityEvent
-	61, // 35: alinksec.v1.Report.ack:type_name -> alinksec.v1.RptAck
-	62, // 36: alinksec.v1.Report.log_batch:type_name -> alinksec.v1.RptLogBatch
-	64, // 37: alinksec.v1.Report.virus_result:type_name -> alinksec.v1.RptVirusResult
-	67, // 38: alinksec.v1.Report.fix_result:type_name -> alinksec.v1.RptFixResult
-	38, // 39: alinksec.v1.Report.isolation_state:type_name -> alinksec.v1.RptIsolationState
-	70, // 40: alinksec.v1.Report.windows_update:type_name -> alinksec.v1.RptWindowsUpdate
-	51, // 41: alinksec.v1.Report.scap_result:type_name -> alinksec.v1.RptScapResult
-	27, // 42: alinksec.v1.Report.evidence:type_name -> alinksec.v1.RptEvidence
-	40, // 43: alinksec.v1.RptMetricsBatch.samples:type_name -> alinksec.v1.MetricSample
-	73, // 44: alinksec.v1.MetricSample.labels:type_name -> alinksec.v1.MetricSample.LabelsEntry
-	45, // 45: alinksec.v1.RptAssetSnapshot.software:type_name -> alinksec.v1.SoftwareInfo
-	46, // 46: alinksec.v1.RptAssetSnapshot.ports:type_name -> alinksec.v1.PortInfo
-	47, // 47: alinksec.v1.RptAssetSnapshot.processes:type_name -> alinksec.v1.ProcessInfo
-	48, // 48: alinksec.v1.RptAssetSnapshot.accounts:type_name -> alinksec.v1.AccountInfo
-	49, // 49: alinksec.v1.RptAssetSnapshot.disks:type_name -> alinksec.v1.DiskInfo
-	44, // 50: alinksec.v1.RptAssetSnapshot.containers:type_name -> alinksec.v1.ContainerInfo
-	43, // 51: alinksec.v1.RptAssetSnapshot.software_inventory:type_name -> alinksec.v1.SoftwareInventory
-	42, // 52: alinksec.v1.RptAssetSnapshot.collections:type_name -> alinksec.v1.AssetCollection
+	39, // 29: alinksec.v1.Report.heartbeat:type_name -> alinksec.v1.RptHeartbeat
+	41, // 30: alinksec.v1.Report.metrics:type_name -> alinksec.v1.RptMetricsBatch
+	43, // 31: alinksec.v1.Report.asset:type_name -> alinksec.v1.RptAssetSnapshot
+	52, // 32: alinksec.v1.Report.baseline_result:type_name -> alinksec.v1.RptBaselineResult
+	57, // 33: alinksec.v1.Report.scan_result:type_name -> alinksec.v1.RptScanResult
+	62, // 34: alinksec.v1.Report.security_event:type_name -> alinksec.v1.RptSecurityEvent
+	63, // 35: alinksec.v1.Report.ack:type_name -> alinksec.v1.RptAck
+	64, // 36: alinksec.v1.Report.log_batch:type_name -> alinksec.v1.RptLogBatch
+	66, // 37: alinksec.v1.Report.virus_result:type_name -> alinksec.v1.RptVirusResult
+	69, // 38: alinksec.v1.Report.fix_result:type_name -> alinksec.v1.RptFixResult
+	40, // 39: alinksec.v1.Report.isolation_state:type_name -> alinksec.v1.RptIsolationState
+	72, // 40: alinksec.v1.Report.windows_update:type_name -> alinksec.v1.RptWindowsUpdate
+	53, // 41: alinksec.v1.Report.scap_result:type_name -> alinksec.v1.RptScapResult
+	29, // 42: alinksec.v1.Report.evidence:type_name -> alinksec.v1.RptEvidence
+	42, // 43: alinksec.v1.RptMetricsBatch.samples:type_name -> alinksec.v1.MetricSample
+	75, // 44: alinksec.v1.MetricSample.labels:type_name -> alinksec.v1.MetricSample.LabelsEntry
+	47, // 45: alinksec.v1.RptAssetSnapshot.software:type_name -> alinksec.v1.SoftwareInfo
+	48, // 46: alinksec.v1.RptAssetSnapshot.ports:type_name -> alinksec.v1.PortInfo
+	49, // 47: alinksec.v1.RptAssetSnapshot.processes:type_name -> alinksec.v1.ProcessInfo
+	50, // 48: alinksec.v1.RptAssetSnapshot.accounts:type_name -> alinksec.v1.AccountInfo
+	51, // 49: alinksec.v1.RptAssetSnapshot.disks:type_name -> alinksec.v1.DiskInfo
+	46, // 50: alinksec.v1.RptAssetSnapshot.containers:type_name -> alinksec.v1.ContainerInfo
+	45, // 51: alinksec.v1.RptAssetSnapshot.software_inventory:type_name -> alinksec.v1.SoftwareInventory
+	44, // 52: alinksec.v1.RptAssetSnapshot.collections:type_name -> alinksec.v1.AssetCollection
 	7,  // 53: alinksec.v1.AssetCollection.status:type_name -> alinksec.v1.AssetCollection.Status
 	8,  // 54: alinksec.v1.SoftwareInventory.status:type_name -> alinksec.v1.SoftwareInventory.Status
-	74, // 55: alinksec.v1.ContainerInfo.labels:type_name -> alinksec.v1.ContainerInfo.LabelsEntry
-	54, // 56: alinksec.v1.RptBaselineResult.items:type_name -> alinksec.v1.BaselineItemResult
-	52, // 57: alinksec.v1.RptScapResult.rules:type_name -> alinksec.v1.ScapRuleResult
-	53, // 58: alinksec.v1.RptScapResult.scores:type_name -> alinksec.v1.ScapScore
-	57, // 59: alinksec.v1.RptScanResult.vulns:type_name -> alinksec.v1.VulnFinding
-	58, // 60: alinksec.v1.RptScanResult.weak_passwords:type_name -> alinksec.v1.WeakPwdFinding
-	59, // 61: alinksec.v1.RptScanResult.port_services:type_name -> alinksec.v1.PortServiceFinding
-	56, // 62: alinksec.v1.RptScanResult.weak_password_coverage:type_name -> alinksec.v1.WeakPasswordCoverage
+	76, // 55: alinksec.v1.ContainerInfo.labels:type_name -> alinksec.v1.ContainerInfo.LabelsEntry
+	56, // 56: alinksec.v1.RptBaselineResult.items:type_name -> alinksec.v1.BaselineItemResult
+	54, // 57: alinksec.v1.RptScapResult.rules:type_name -> alinksec.v1.ScapRuleResult
+	55, // 58: alinksec.v1.RptScapResult.scores:type_name -> alinksec.v1.ScapScore
+	59, // 59: alinksec.v1.RptScanResult.vulns:type_name -> alinksec.v1.VulnFinding
+	60, // 60: alinksec.v1.RptScanResult.weak_passwords:type_name -> alinksec.v1.WeakPwdFinding
+	61, // 61: alinksec.v1.RptScanResult.port_services:type_name -> alinksec.v1.PortServiceFinding
+	58, // 62: alinksec.v1.RptScanResult.weak_password_coverage:type_name -> alinksec.v1.WeakPasswordCoverage
 	1,  // 63: alinksec.v1.VulnFinding.severity:type_name -> alinksec.v1.Severity
 	1,  // 64: alinksec.v1.RptSecurityEvent.severity:type_name -> alinksec.v1.Severity
 	9,  // 65: alinksec.v1.RptAck.stage:type_name -> alinksec.v1.RptAck.Stage
-	63, // 66: alinksec.v1.RptLogBatch.lines:type_name -> alinksec.v1.LogLine
-	75, // 67: alinksec.v1.LogLine.fields:type_name -> alinksec.v1.LogLine.FieldsEntry
+	65, // 66: alinksec.v1.RptLogBatch.lines:type_name -> alinksec.v1.LogLine
+	77, // 67: alinksec.v1.LogLine.fields:type_name -> alinksec.v1.LogLine.FieldsEntry
 	10, // 68: alinksec.v1.RptVirusResult.mode:type_name -> alinksec.v1.RptVirusResult.Mode
-	66, // 69: alinksec.v1.RptVirusResult.findings:type_name -> alinksec.v1.VirusFinding
+	68, // 69: alinksec.v1.RptVirusResult.findings:type_name -> alinksec.v1.VirusFinding
 	11, // 70: alinksec.v1.RptVirusResult.status:type_name -> alinksec.v1.RptVirusResult.Status
-	65, // 71: alinksec.v1.RptVirusResult.issues:type_name -> alinksec.v1.VirusScanIssue
+	67, // 71: alinksec.v1.RptVirusResult.issues:type_name -> alinksec.v1.VirusScanIssue
 	1,  // 72: alinksec.v1.VirusFinding.severity:type_name -> alinksec.v1.Severity
-	68, // 73: alinksec.v1.RptFixResult.results:type_name -> alinksec.v1.FixResultItem
+	70, // 73: alinksec.v1.RptFixResult.results:type_name -> alinksec.v1.FixResultItem
 	13, // 74: alinksec.v1.EnrollService.Enroll:input_type -> alinksec.v1.EnrollRequest
-	36, // 75: alinksec.v1.AgentChannel.Channel:input_type -> alinksec.v1.Report
-	14, // 76: alinksec.v1.EnrollService.Enroll:output_type -> alinksec.v1.EnrollResponse
-	15, // 77: alinksec.v1.AgentChannel.Channel:output_type -> alinksec.v1.Command
-	76, // [76:78] is the sub-list for method output_type
-	74, // [74:76] is the sub-list for method input_type
+	15, // 75: alinksec.v1.EnrollService.RenewCert:input_type -> alinksec.v1.RenewCertRequest
+	38, // 76: alinksec.v1.AgentChannel.Channel:input_type -> alinksec.v1.Report
+	14, // 77: alinksec.v1.EnrollService.Enroll:output_type -> alinksec.v1.EnrollResponse
+	16, // 78: alinksec.v1.EnrollService.RenewCert:output_type -> alinksec.v1.RenewCertResponse
+	17, // 79: alinksec.v1.AgentChannel.Channel:output_type -> alinksec.v1.Command
+	77, // [77:80] is the sub-list for method output_type
+	74, // [74:77] is the sub-list for method input_type
 	74, // [74:74] is the sub-list for extension type_name
 	74, // [74:74] is the sub-list for extension extendee
 	0,  // [0:74] is the sub-list for field type_name
@@ -6928,7 +7143,7 @@ func file_agent_proto_init() {
 	if File_agent_proto != nil {
 		return
 	}
-	file_agent_proto_msgTypes[3].OneofWrappers = []any{
+	file_agent_proto_msgTypes[5].OneofWrappers = []any{
 		(*Command_BaselineCheck)(nil),
 		(*Command_VulnScan)(nil),
 		(*Command_PolicySync)(nil),
@@ -6949,7 +7164,7 @@ func file_agent_proto_init() {
 		(*Command_ReportReceipt)(nil),
 		(*Command_EvidenceReceipt)(nil),
 	}
-	file_agent_proto_msgTypes[24].OneofWrappers = []any{
+	file_agent_proto_msgTypes[26].OneofWrappers = []any{
 		(*Report_Heartbeat)(nil),
 		(*Report_Metrics)(nil),
 		(*Report_Asset)(nil),
@@ -6971,7 +7186,7 @@ func file_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_proto_rawDesc), len(file_agent_proto_rawDesc)),
 			NumEnums:      12,
-			NumMessages:   64,
+			NumMessages:   66,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

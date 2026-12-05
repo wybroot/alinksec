@@ -2,9 +2,11 @@ package com.alinksec.gateway.rest;
 
 import com.alinksec.common.web.ApiResult;
 import com.alinksec.gateway.AuditContext;
+import com.alinksec.gateway.channel.ConnectionRegistry;
 import com.alinksec.proto.CmdAgentControl;
 import com.alinksec.proto.CmdCollectNow;
 import com.alinksec.proto.Command;
+import com.alinksec.service.agent.AgentIdentityService;
 import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.command.CommandService;
 import com.alinksec.service.enroll.EnrollTokenService;
@@ -14,6 +16,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -37,6 +40,8 @@ public class HostsController {
     private final ProtectRuleService protectRuleService;
     private final EnrollTokenService enrollTokenService;
     private volatile AuditService auditService;
+    private volatile AgentIdentityService identityService;
+    private volatile ConnectionRegistry connectionRegistry;
 
     public HostsController(HostQueryService query, CommandService commandService,
                            ProtectRuleService protectRuleService, EnrollTokenService enrollTokenService) {
@@ -49,6 +54,16 @@ public class HostsController {
     @Autowired(required = false)
     public void setAuditService(AuditService auditService) {
         this.auditService = auditService;
+    }
+
+    @Autowired(required = false)
+    public void setIdentityService(AgentIdentityService identityService) {
+        this.identityService = identityService;
+    }
+
+    @Autowired(required = false)
+    public void setConnectionRegistry(ConnectionRegistry connectionRegistry) {
+        this.connectionRegistry = connectionRegistry;
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -174,6 +189,126 @@ public class HostsController {
                 "maxUses", maxUses,
                 "validDays", validDays,
                 "usage", "alinksec-agent install --server <服务端地址> --token " + token));
+    }
+
+    @GetMapping("/enroll-tokens")
+    public ApiResult<List<Map<String, Object>>> listEnrollTokens() {
+        return ApiResult.ok(enrollTokenService.listTokens());
+    }
+
+    @PostMapping("/enroll-tokens/{id}/revoke")
+    public ApiResult<Map<String, Object>> revokeEnrollToken(@PathVariable long id,
+                                                            jakarta.servlet.http.HttpServletRequest request) {
+        Long uid = AuditContext.actorUid(request);
+        AuditContext.runCritical(auditService, request,
+                "enroll_token_revoke", "enroll_token", String.valueOf(id), "tokenId=" + id,
+                () -> {
+                    enrollTokenService.revokeToken(id, uid);
+                    return Boolean.TRUE;
+                },
+                null, null, null);
+        return ApiResult.ok(Map.of("revoked", true, "id", id));
+    }
+
+    @GetMapping("/{agentId}/identity")
+    public ApiResult<Map<String, Object>> identity(@PathVariable String agentId) {
+        if (identityService == null) {
+            return ApiResult.error(50000, "身份服务未初始化");
+        }
+        Map<String, Object> detail = identityService.identityDetail(agentId);
+        if (detail == null) {
+            return ApiResult.error(20007, "Agent 不存在");
+        }
+        return ApiResult.ok(detail);
+    }
+
+    @PostMapping("/{agentId}/cert/rotate")
+    public ApiResult<Map<String, Object>> rotateCert(@PathVariable String agentId,
+                                                     @RequestBody(required = false) Map<String, Object> body,
+                                                     jakarta.servlet.http.HttpServletRequest request) {
+        if (identityService == null) {
+            return ApiResult.error(50000, "身份服务未初始化");
+        }
+        int validMinutes = 60;
+        String reason = "";
+        if (body != null) {
+            Object vm = body.get("validMinutes");
+            if (vm instanceof Number n) {
+                validMinutes = n.intValue();
+            }
+            Object r = body.get("reason");
+            if (r != null) {
+                reason = String.valueOf(r);
+            }
+        }
+        final int minutes = validMinutes;
+        final String cleanReason = reason;
+        Long uid = AuditContext.actorUid(request);
+        String summary = "validMinutes=" + minutes;
+        AgentIdentityService.RotationReceipt receipt = AuditContext.runCritical(auditService, request,
+                "agent_cert_rotate", "agent", agentId, summary,
+                () -> identityService.requestCertRotation(agentId, uid, minutes, cleanReason),
+                null, AgentIdentityService.RotationReceipt::commandId, null);
+        return ApiResult.ok(Map.of(
+                "rotationId", receipt.rotationId(),
+                "commandId", receipt.commandId(),
+                "deadlineMs", receipt.deadlineMs()));
+    }
+
+    @PostMapping("/{agentId}/revoke")
+    public ApiResult<Map<String, Object>> revokeIdentity(@PathVariable String agentId,
+                                                         @RequestBody(required = false) Map<String, Object> body,
+                                                         jakarta.servlet.http.HttpServletRequest request) {
+        if (identityService == null) {
+            return ApiResult.error(50000, "身份服务未初始化");
+        }
+        String reason = body != null && body.get("reason") != null ? String.valueOf(body.get("reason")) : "manual_revoked";
+        Long uid = AuditContext.actorUid(request);
+        AuditContext.runCritical(auditService, request,
+                "agent_identity_revoke", "agent", agentId, "revoked=true",
+                () -> {
+                    identityService.revokeAgent(agentId, uid, reason, () -> {
+                        if (connectionRegistry != null) {
+                            connectionRegistry.kick(agentId, "agent_identity_revoked");
+                        }
+                    });
+                    return Boolean.TRUE;
+                },
+                null, null, null);
+        return ApiResult.ok(Map.of("revoked", true, "agentId", agentId));
+    }
+
+    @PostMapping("/{agentId}/re-enroll-token")
+    public ApiResult<Map<String, Object>> createRecoveryToken(@PathVariable String agentId,
+                                                              @RequestBody(required = false) Map<String, Object> body,
+                                                              jakarta.servlet.http.HttpServletRequest request) {
+        if (identityService == null) {
+            return ApiResult.error(50000, "身份服务未初始化");
+        }
+        int validHours = 24;
+        String reason = "";
+        if (body != null) {
+            Object vh = body.get("validHours");
+            if (vh instanceof Number n) {
+                validHours = n.intValue();
+            }
+            Object r = body.get("reason");
+            if (r != null) {
+                reason = String.valueOf(r);
+            }
+        }
+        final int hours = validHours;
+        final String cleanReason = reason;
+        Long uid = AuditContext.actorUid(request);
+        String token = AuditContext.runCritical(auditService, request,
+                "agent_recovery_token_create", "agent", agentId, "validHours=" + hours,
+                () -> identityService.issueRecoveryToken(agentId, uid, hours, cleanReason),
+                null, null, null);
+        return ApiResult.ok(Map.of(
+                "agentId", agentId,
+                "token", token,
+                "validHours", hours,
+                "usage", "alinksec-agent re-enroll --token " + token));
     }
 
     /** 立即采集：CmdCollectNow（Agent 端即时全量/指定采集器） */

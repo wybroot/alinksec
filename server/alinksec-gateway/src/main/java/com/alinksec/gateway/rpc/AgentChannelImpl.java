@@ -31,6 +31,8 @@ public class AgentChannelImpl extends AgentChannelGrpc.AgentChannelImplBase {
     private final IsolationLeaseService isolationLeases;
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private com.alinksec.service.cluster.ClusterReportIngress reportIngress;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.alinksec.service.agent.AgentIdentityService identityService;
 
     public AgentChannelImpl(ReportDispatcher dispatcher, AgentRepository agentRepository,
                              com.alinksec.gateway.channel.ConnectionRegistry registry,
@@ -46,6 +48,7 @@ public class AgentChannelImpl extends AgentChannelGrpc.AgentChannelImplBase {
     public StreamObserver<Report> channel(StreamObserver<Command> responseObserver) {
         return new StreamObserver<>() {
             volatile String authenticatedAgentId;
+            volatile String authenticatedCertSerial;
             volatile boolean authenticated;
             volatile boolean closed;
 
@@ -66,10 +69,16 @@ public class AgentChannelImpl extends AgentChannelGrpc.AgentChannelImplBase {
                     }
                     if(report.getReliable() && !report.getReportId().matches("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}"))throw new IllegalArgumentException("invalid durable report identity");
                     registry.withCurrent(authenticatedAgentId,responseObserver,()-> {
-                        var current=agentRepository.findByAgentId(authenticatedAgentId);
-                        if(current.isEmpty() || current.get().status()==AgentEntity.STATUS_DISABLED
-                                || current.get().status()==AgentEntity.STATUS_DELETED)
-                            throw new SecurityException("agent_disabled_or_deleted");
+                        if (identityService != null) {
+                            if (!identityService.isStreamCertificateStillValid(authenticatedAgentId, authenticatedCertSerial)) {
+                                throw new SecurityException("agent_cert_revoked_or_disabled");
+                            }
+                        } else {
+                            var current=agentRepository.findByAgentId(authenticatedAgentId);
+                            if(current.isEmpty() || current.get().status()==AgentEntity.STATUS_DISABLED
+                                    || current.get().status()==AgentEntity.STATUS_DELETED)
+                                throw new SecurityException("agent_disabled_or_deleted");
+                        }
                         if (report.hasHeartbeat()) {
                             registry.weakPasswordContract(authenticatedAgentId,responseObserver,report.getHeartbeat().getWeakPasswordContract());
                             registry.upgradeContract(authenticatedAgentId,responseObserver,report.getHeartbeat().getUpgradeContract());
@@ -121,7 +130,7 @@ public class AgentChannelImpl extends AgentChannelGrpc.AgentChannelImplBase {
                 }
             }
 
-            /** 首条 Report 完成认证：证书 CN = agent_id，且主机未禁用 */
+            /** 首条 Report 完成认证：证书 CN = agent_id，序列号与主机状态未吊销/禁用 */
             private boolean authenticate(Report report) {
                 if (authenticated) {
                     if (!authenticatedAgentId.equals(report.getAgentId())) {
@@ -132,22 +141,33 @@ public class AgentChannelImpl extends AgentChannelGrpc.AgentChannelImplBase {
                     return true;
                 }
                 String cn = AgentAuthInterceptor.agentId();
+                String certSerial = AgentAuthInterceptor.certSerial();
                 if (cn == null || !cn.equals(report.getAgentId())) {
                     log.warn("身份校验失败: cert_cn={} report_agent={}", cn, report.getAgentId());
                     return false;
                 }
-                var agent = agentRepository.findByAgentId(report.getAgentId());
-                if (agent.isEmpty()) {
-                    log.warn("未知 agent: {}", report.getAgentId());
-                    return false;
-                }
-                if (agent.get().status() == AgentEntity.STATUS_DISABLED
-                        || agent.get().status() == AgentEntity.STATUS_DELETED) {
-                    log.warn("agent 已禁用，拒绝接入: {}", report.getAgentId());
-                    return false;
+                if (identityService != null) {
+                    var decision = identityService.authorizeChannelCertificate(report.getAgentId(), certSerial);
+                    if (decision.decision() == com.alinksec.service.agent.AgentIdentityService.AuthDecision.REJECTED) {
+                        log.warn("证书序列号/身份校验拒绝: agent={} serial={} reason={}",
+                                report.getAgentId(), certSerial, decision.reason());
+                        return false;
+                    }
+                } else {
+                    var agent = agentRepository.findByAgentId(report.getAgentId());
+                    if (agent.isEmpty()) {
+                        log.warn("未知 agent: {}", report.getAgentId());
+                        return false;
+                    }
+                    if (agent.get().status() == AgentEntity.STATUS_DISABLED
+                            || agent.get().status() == AgentEntity.STATUS_DELETED) {
+                        log.warn("agent 已禁用，拒绝接入: {}", report.getAgentId());
+                        return false;
+                    }
                 }
                 registry.register(report.getAgentId(), responseObserver);
                 authenticatedAgentId = report.getAgentId();
+                authenticatedCertSerial = certSerial;
                 authenticated = true;
                 // Capability belongs to this authenticated connection. A
                 // previous, newer Agent may have been downgraded while offline.
@@ -159,6 +179,8 @@ public class AgentChannelImpl extends AgentChannelGrpc.AgentChannelImplBase {
                         report.hasHeartbeat() ? report.getHeartbeat().getUpgradeContract() : 0);
                 agentRepository.isolationContract(authenticatedAgentId,
                         report.hasHeartbeat() ? report.getHeartbeat().getIsolationContract() : 0);
+                agentRepository.identityContract(authenticatedAgentId,
+                        report.hasHeartbeat() ? report.getHeartbeat().getIdentityContract() : 0);
                 if (report.hasHeartbeat()) registry.upgradeContract(authenticatedAgentId,responseObserver,
                         report.getHeartbeat().getUpgradeContract());
                 if (report.hasHeartbeat()) registry.isolationContract(authenticatedAgentId,responseObserver,

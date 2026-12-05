@@ -79,6 +79,8 @@ func classifyCommand(cmd *pb.Command) commandClass {
 			return commandClass{kind: "agent_control_restart", destructive: true}
 		case pb.CmdAgentControl_ARM_UNINSTALL:
 			return commandClass{kind: "agent_control_arm_uninstall", destructive: true}
+		case pb.CmdAgentControl_ROTATE_CERT:
+			return commandClass{kind: "agent_control_rotate_cert", destructive: true}
 		case pb.CmdAgentControl_PAUSE_COLLECT:
 			return commandClass{kind: "agent_control_pause_collect"}
 		case pb.CmdAgentControl_RESUME_COLLECT:

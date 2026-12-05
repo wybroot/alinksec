@@ -122,6 +122,18 @@ public class AgentRepository {
         jdbc.update("UPDATE t_agent SET process_action_contract=? WHERE agent_id=?", contract == 1 ? 1 : 0, agentId);
     }
 
+    public void identityContract(String agentId, int contract) {
+        jdbc.update("UPDATE t_agent SET identity_contract=? WHERE agent_id=?", contract == 1 ? 1 : 0, agentId);
+    }
+
+    public void updateCertificateMetadata(String agentId, String certSerial, Long certExpiresAtMs) {
+        jdbc.update("""
+                UPDATE t_agent
+                SET cert_serial = ?, cert_expires_at = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE agent_id = ?
+                """, certSerial, certExpiresAtMs, agentId);
+    }
+
     public void upgradeContract(String agentId,int contract) {
         jdbc.update("UPDATE t_agent SET upgrade_contract=? WHERE agent_id=?",contract==1?1:0,agentId);
     }

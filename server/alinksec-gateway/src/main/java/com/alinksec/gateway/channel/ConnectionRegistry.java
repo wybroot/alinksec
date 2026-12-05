@@ -92,6 +92,39 @@ public class ConnectionRegistry implements com.alinksec.service.command.CommandS
         log.info("Agent 下线: agent={} online={}", agentId, streams.size());
     }
 
+    /** 立即踢断已吊销或已重新恢复的 Agent 活动长连接。 */
+    public boolean kick(String agentId, String reason) {
+        Connection current = streams.get(agentId);
+        if (current == null) {
+            return false;
+        }
+        boolean removed = false;
+        current.identity.writeLock().lock();
+        try {
+            synchronized (current.output) {
+                if (streams.get(agentId) == current) {
+                    current.closed = true;
+                    removed = streams.remove(agentId, current);
+                }
+            }
+        } finally {
+            current.identity.writeLock().unlock();
+        }
+        if (removed) {
+            release(agentId, current);
+            try {
+                synchronized (current.output) {
+                    current.stream().onError(io.grpc.Status.PERMISSION_DENIED
+                            .withDescription(reason == null ? "agent_identity_revoked" : reason)
+                            .asRuntimeException());
+                }
+            } catch (RuntimeException ignored) {
+            }
+            log.info("已强制断开被吊销/恢复的 Agent 连接: agent={}", agentId);
+        }
+        return removed;
+    }
+
     @Override
     public boolean send(String agentId, Command command) {
         return send(agentId,command,null);

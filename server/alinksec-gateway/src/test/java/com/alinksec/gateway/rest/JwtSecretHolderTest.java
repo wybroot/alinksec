@@ -71,6 +71,38 @@ class JwtSecretHolderTest {
         }
     }
 
+    @Test
+    void supportsPreviousSecretDuringGraceWindowAndEnforcesClusterLength() throws Exception {
+        String oldSecret = "previous-jwt-secret-value-at-least-32-bytes";
+        String newSecret = "current-rotated-jwt-secret-at-least-32-bytes";
+        Files.writeString(temp.resolve("jwt.secret"), newSecret);
+        Files.writeString(temp.resolve("jwt.secret.previous"), oldSecret);
+
+        JwtSecretHolder rotating = holder(temp.resolve("certs").toString(), "", true);
+        rotating.init();
+        assertTrue(rotating.hasPreviousSecret());
+        assertEquals(2, rotating.verifySecrets().size());
+
+        String oldToken = com.alinksec.common.util.JwtUtil.sign(oldSecret, java.util.Map.of("uid", 1L, "sid", "s1"), 600);
+        String newToken = com.alinksec.common.util.JwtUtil.sign(rotating.secret(), java.util.Map.of("uid", 1L, "sid", "s2"), 600);
+        assertEquals("s1", com.alinksec.common.util.JwtUtil.verifyAny(rotating.verifySecrets(), oldToken).get("sid"));
+        assertEquals("s2", com.alinksec.common.util.JwtUtil.verifyAny(rotating.verifySecrets(), newToken).get("sid"));
+
+        // Once previous secret is removed, old tokens are rejected immediately.
+        Files.delete(temp.resolve("jwt.secret.previous"));
+        JwtSecretHolder finished = holder(temp.resolve("certs").toString(), "", true);
+        finished.init();
+        assertFalse(finished.hasPreviousSecret());
+        assertThrows(IllegalArgumentException.class,
+                () -> com.alinksec.common.util.JwtUtil.verifyAny(finished.verifySecrets(), oldToken));
+        assertEquals("s2", com.alinksec.common.util.JwtUtil.verifyAny(finished.verifySecrets(), newToken).get("sid"));
+
+        // Cluster mode rejects short previous secret
+        Files.writeString(temp.resolve("jwt.secret.previous"), "too-short");
+        assertThrows(IllegalStateException.class,
+                () -> holder(temp.resolve("certs").toString(), "", true).init());
+    }
+
     private static JwtSecretHolder holder(String directory, String environment, boolean cluster) throws Exception {
         JwtSecretHolder result = new JwtSecretHolder();
         for (var entry : java.util.Map.of("dataDir", directory, "fromEnv", environment, "clusterEnabled", cluster).entrySet()) {

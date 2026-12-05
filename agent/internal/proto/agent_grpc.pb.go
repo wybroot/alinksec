@@ -19,7 +19,8 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	EnrollService_Enroll_FullMethodName = "/alinksec.v1.EnrollService/Enroll"
+	EnrollService_Enroll_FullMethodName    = "/alinksec.v1.EnrollService/Enroll"
+	EnrollService_RenewCert_FullMethodName = "/alinksec.v1.EnrollService/RenewCert"
 )
 
 // EnrollServiceClient is the client API for EnrollService service.
@@ -28,6 +29,8 @@ const (
 type EnrollServiceClient interface {
 	// 首次安装调用；成功后 Agent 持久化证书，改走 mTLS 主通道
 	Enroll(ctx context.Context, in *EnrollRequest, opts ...grpc.CallOption) (*EnrollResponse, error)
+	// 已注册 Agent 在线换证（mTLS 通道内提交本地生成的 EC P-256 CSR，私钥不出主机）
+	RenewCert(ctx context.Context, in *RenewCertRequest, opts ...grpc.CallOption) (*RenewCertResponse, error)
 }
 
 type enrollServiceClient struct {
@@ -48,12 +51,24 @@ func (c *enrollServiceClient) Enroll(ctx context.Context, in *EnrollRequest, opt
 	return out, nil
 }
 
+func (c *enrollServiceClient) RenewCert(ctx context.Context, in *RenewCertRequest, opts ...grpc.CallOption) (*RenewCertResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RenewCertResponse)
+	err := c.cc.Invoke(ctx, EnrollService_RenewCert_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // EnrollServiceServer is the server API for EnrollService service.
 // All implementations must embed UnimplementedEnrollServiceServer
 // for forward compatibility.
 type EnrollServiceServer interface {
 	// 首次安装调用；成功后 Agent 持久化证书，改走 mTLS 主通道
 	Enroll(context.Context, *EnrollRequest) (*EnrollResponse, error)
+	// 已注册 Agent 在线换证（mTLS 通道内提交本地生成的 EC P-256 CSR，私钥不出主机）
+	RenewCert(context.Context, *RenewCertRequest) (*RenewCertResponse, error)
 	mustEmbedUnimplementedEnrollServiceServer()
 }
 
@@ -66,6 +81,9 @@ type UnimplementedEnrollServiceServer struct{}
 
 func (UnimplementedEnrollServiceServer) Enroll(context.Context, *EnrollRequest) (*EnrollResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Enroll not implemented")
+}
+func (UnimplementedEnrollServiceServer) RenewCert(context.Context, *RenewCertRequest) (*RenewCertResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RenewCert not implemented")
 }
 func (UnimplementedEnrollServiceServer) mustEmbedUnimplementedEnrollServiceServer() {}
 func (UnimplementedEnrollServiceServer) testEmbeddedByValue()                       {}
@@ -106,6 +124,24 @@ func _EnrollService_Enroll_Handler(srv interface{}, ctx context.Context, dec fun
 	return interceptor(ctx, in, info, handler)
 }
 
+func _EnrollService_RenewCert_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RenewCertRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EnrollServiceServer).RenewCert(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EnrollService_RenewCert_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EnrollServiceServer).RenewCert(ctx, req.(*RenewCertRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // EnrollService_ServiceDesc is the grpc.ServiceDesc for EnrollService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -116,6 +152,10 @@ var EnrollService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Enroll",
 			Handler:    _EnrollService_Enroll_Handler,
+		},
+		{
+			MethodName: "RenewCert",
+			Handler:    _EnrollService_RenewCert_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

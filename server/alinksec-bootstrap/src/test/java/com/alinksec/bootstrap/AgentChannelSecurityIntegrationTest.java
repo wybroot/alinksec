@@ -239,7 +239,8 @@ class AgentChannelSecurityIntegrationTest {
         }
         for (String agentId : agentIds) {
             for (String table : List.of("t_command", "t_asset_software", "t_asset_port", "t_asset_account",
-                    "t_asset_process", "t_asset_container", "t_alert", "t_vuln_finding", "t_vuln_coverage", "t_vuln_package_assessment", "t_agent")) {
+                    "t_asset_process", "t_asset_container", "t_alert", "t_vuln_finding", "t_vuln_coverage",
+                    "t_vuln_package_assessment", "t_agent_cert", "t_enroll_nonce", "t_agent")) {
                 jdbc.update("DELETE FROM " + table + " WHERE agent_id = ?", agentId);
             }
         }
@@ -728,9 +729,11 @@ class AgentChannelSecurityIntegrationTest {
     }
 
     private EnrollRequest enrollmentRequest(String token, String machineId) {
-        return EnrollRequest.newBuilder().setEnrollToken(token).setHost(HostInfo.newBuilder()
-                .setHostname("grpc-security-test").setMachineId(machineId).setOsType(OsType.OS_LINUX)
-                .setArch("amd64").setAgentVersion("test")).build();
+        return EnrollRequest.newBuilder().setEnrollToken(token)
+                .setNonce(UUID.randomUUID().toString())
+                .setHost(HostInfo.newBuilder()
+                        .setHostname("grpc-security-test").setMachineId(machineId).setOsType(OsType.OS_LINUX)
+                        .setArch("amd64").setAgentVersion("test")).build();
     }
 
     private EnrollServiceGrpc.EnrollServiceBlockingStub enrollment(ManagedChannel channel) {

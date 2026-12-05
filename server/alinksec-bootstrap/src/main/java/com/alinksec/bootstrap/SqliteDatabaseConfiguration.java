@@ -80,7 +80,8 @@ public class SqliteDatabaseConfiguration {
                 "db/common/V038__asset_observation_history.sql",
                 "db/common/V039__protection_status_coverage.sql",
                 "db/common/V040__audit_enrichment_and_reliability.sql",
-                "db/common/V041__process_instance_binding.sql"
+                "db/common/V041__process_instance_binding.sql",
+                "db/common/V042__agent_identity_lifecycle.sql"
         );
 
         private final AtomicBoolean initialized = new AtomicBoolean();

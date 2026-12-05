@@ -75,6 +75,7 @@ public class HeartbeatService {
         agentRepository.windowsUpdateContract(agentId,hb.getWindowsUpdateContract());
         agentRepository.evidenceContract(agentId,hb.getEvidenceContract());
         agentRepository.processActionContract(agentId, hb.getProcessActionContract());
+        agentRepository.identityContract(agentId, hb.getIdentityContract());
 
         windowsLogin.heartbeat(agentId,hb);
         fileWatch.heartbeat(agentId,hb);

@@ -3,9 +3,13 @@
 package comm
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -70,15 +74,64 @@ func CertsExist(workDir string) bool {
 
 // saveCerts 注册成功后持久化证书
 func saveCerts(workDir string, certPEM, keyPEM, caPEM []byte) error {
+	return saveCertsAtomic(workDir, certPEM, keyPEM, caPEM)
+}
+
+// saveCertsAtomic 先校验证书/私钥配对与 CA 解析，再以 0600 临时文件原子替换落盘。
+func saveCertsAtomic(workDir string, certPEM, keyPEM, caPEM []byte) error {
+	if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
+		return fmt.Errorf("客户端证书与私钥不匹配: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return errors.New("CA 证书 PEM 无效")
+	}
 	dir := filepath.Join(workDir, "certs")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	c, k, a := certPaths(workDir)
-	for f, b := range map[string][]byte{c: certPEM, k: keyPEM, a: []byte(caPEM)} {
-		if err := os.WriteFile(f, b, 0600); err != nil {
+	for f, b := range map[string][]byte{k: keyPEM, c: certPEM, a: caPEM} {
+		tmp := f + ".tmp"
+		if err := os.WriteFile(tmp, b, 0600); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, f); err != nil {
+			_ = os.Remove(tmp)
 			return err
 		}
 	}
 	return nil
+}
+
+func pendingEnrollNoncePath(workDir string) string {
+	return filepath.Join(workDir, "enroll.nonce")
+}
+
+func loadPendingEnrollNonce(workDir string) (string, error) {
+	b, err := os.ReadFile(pendingEnrollNoncePath(workDir))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+func savePendingEnrollNonce(workDir, nonce string) error {
+	path := pendingEnrollNoncePath(workDir)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(nonce), 0600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func clearPendingEnrollNonce(workDir string) {
+	_ = os.Remove(pendingEnrollNoncePath(workDir))
 }

@@ -16,8 +16,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 
-import java.io.File;
-
 /**
  * gRPC 服务器（mTLS，设计文档 §6）：
  * - 服务端证书：CertService 首启生成（SAN 覆盖配置接入地址）；
@@ -51,14 +49,11 @@ public class GrpcServerLifecycle implements SmartLifecycle {
     @Override
     public void start() {
         try {
-            File caFile = new File(props.getServer().getCertDir(), "ca.crt");
             SslContextBuilder sslBuilder = SslContextBuilder.forServer(
                     certService.serverCertFile(), certService.serverKeyFile());
-            // 客户端证书校验：平台 CA 签发 + 强制提供（Enroll 走 token，注册后才有证书，
-            // 因此 Enroll 需要单独的宽松端口/拦截器放行 —— M1 将 Enroll 暴露在同一端口但由
-            // Enroll is TLS server-authenticated with a one-time token; mTLS is required after enrollment.
-            // 故这里使用 OPTIONAL：有证书则校验，无证书放行（Enroll），业务层由拦截器兜底。
-            sslBuilder.trustManager(caFile).clientAuth(ClientAuth.OPTIONAL);
+            // 客户端证书校验：平台 CA（含可选过渡 ca-prev.crt / ca-next.crt）签发 + 强制提供
+            // Enroll 走一次性 token + nonce，RenewCert 与 Channel 均强校验客户端证书与序列号。
+            sslBuilder.trustManager(certService.serverTrustCertificates()).clientAuth(ClientAuth.OPTIONAL);
 
             server = NettyServerBuilder.forPort(props.getServer().getPort())
                     .sslContext(GrpcSslContexts.configure(sslBuilder).build())

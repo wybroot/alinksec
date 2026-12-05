@@ -133,6 +133,13 @@ public class ClusterRuntime {
                 if(name.endsWith(".key"))requirePrivate(file);
                 digest.update(name.getBytes(StandardCharsets.UTF_8));digest.update(Files.readAllBytes(file));
             }
+            for(String optionalCa:List.of("ca-prev.crt","ca-next.crt")) {
+                Path file=certs.resolve(optionalCa);
+                if(Files.exists(file,LinkOption.NOFOLLOW_LINKS)) {
+                    if(!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS) || Files.size(file)>65_536) throw new IllegalStateException();
+                    digest.update(optionalCa.getBytes(StandardCharsets.UTF_8));digest.update(Files.readAllBytes(file));
+                }
+            }
             Path web=Path.of(app.getServer().getWebTlsDir());requirePrivate(web.resolve("server.key"));
             for(String name:List.of("server.crt","server.key"))
                 if(Files.mismatch(certs.resolve(name),web.resolve(name))!=-1)throw new IllegalStateException();
@@ -144,6 +151,19 @@ public class ClusterRuntime {
             }
             if(jwt.length()<32 || jwt.length()>4096) throw new IllegalStateException();
             digest.update(jwt.getBytes(StandardCharsets.UTF_8));
+            String previousJwt=environment.getProperty("ALINKSEC_JWT_PREVIOUS_SECRET","");
+            if(previousJwt.isBlank()) {
+                Path prevFile=certs.getParent().resolve("jwt.secret.previous");
+                if(Files.exists(prevFile,LinkOption.NOFOLLOW_LINKS)) {
+                    if(!Files.isRegularFile(prevFile,LinkOption.NOFOLLOW_LINKS) || Files.size(prevFile)>4096) throw new IllegalStateException();
+                    requirePrivate(prevFile);previousJwt=Files.readString(prevFile).strip();
+                }
+            }
+            if(!previousJwt.isBlank()) {
+                if(previousJwt.length()<32 || previousJwt.length()>4096) throw new IllegalStateException();
+                digest.update("jwt.secret.previous".getBytes(StandardCharsets.UTF_8));
+                digest.update(previousJwt.getBytes(StandardCharsets.UTF_8));
+            }
             return HexFormat.of().formatHex(digest.digest());
         } catch(Exception failure) { throw new ClusterUnavailable("cluster_material_invalid"); }
     }
