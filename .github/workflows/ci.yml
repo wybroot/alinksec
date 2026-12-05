@@ -606,6 +606,7 @@ jobs:
       - name: Check complete maintenance failure, rollback and archive boundaries
         run: |
           python3 -B -W error::ResourceWarning -m unittest discover -s deploy/tests -p test_operations.py -v
+          python3 -B -W error::ResourceWarning -m unittest discover -s deploy/tests -p test_disaster_recovery.py -v
           python3 -B -W error::ResourceWarning -m unittest discover -s deploy/tests -p test_backup_schedule.py -v
       - name: Check security feed and baseline package tools
         run: |
@@ -1281,7 +1282,7 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 35
     env:
       GOARCH: ${{ matrix.arch }}
       COMPOSE_PARALLEL_LIMIT: '1'
@@ -1379,6 +1380,11 @@ jobs:
           python3 -B deploy/tests/review-operations-verdict.py .tmp/operations-native-postgres "$GITHUB_SHA" --maintenance
         env:
           ALINKSEC_SMOKE_ALLOW_FIXTURES: 'true'
+      - name: Check PostgreSQL offline cold restore and new-host disaster recovery
+        timeout-minutes: 10
+        run: python3 -B deploy/tests/disaster-recovery-smoke.py --mode postgres
+        env:
+          ALINKSEC_SMOKE_ALLOW_FIXTURES: 'true'
       - name: Stop production deployment before lightweight smoke test
         working-directory: deploy/docker
         run: docker compose down -v --remove-orphans
@@ -1423,6 +1429,11 @@ jobs:
           python3 -B deploy/tests/review-operations-verdict.py .tmp/operations-native-sqlite "$GITHUB_SHA" --maintenance
         env:
           ALINKSEC_SMOKE_ALLOW_FIXTURES: 'true'
+      - name: Check SQLite offline cold restore and new-host disaster recovery
+        timeout-minutes: 10
+        run: python3 -B deploy/tests/disaster-recovery-smoke.py --mode sqlite
+        env:
+          ALINKSEC_SMOKE_ALLOW_FIXTURES: 'true'
       - name: Retain sanitized complete maintenance evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -1436,6 +1447,8 @@ jobs:
             .tmp/operations-native-sqlite/result.json
             .tmp/operations-native-sqlite/restore-observations.json
             .tmp/operations-native-sqlite/verdict.json
+            .tmp/dr-native-postgres/result.json
+            .tmp/dr-native-sqlite/result.json
             .tmp/baseline-browser-fixtures-postgres.json
           include-hidden-files: true
           if-no-files-found: error
@@ -1475,7 +1488,7 @@ jobs:
           - platform: windows-amd64
             runner: windows-latest
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
