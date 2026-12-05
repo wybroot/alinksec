@@ -234,7 +234,7 @@ class DrFixture(dr.DisasterRecovery):
             self.existing_volumes.clear()
             shutil.rmtree(str(self.data), ignore_errors=True)
             shutil.rmtree(str(self.tls), ignore_errors=True)
-        elif sub == 'create':
+        elif sub == 'up' and '--no-start' in args:
             self._init_containers(running=False)
         elif sub == 'up':
             svc = args[-1]

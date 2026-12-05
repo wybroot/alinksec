@@ -401,7 +401,7 @@ class DisasterRecovery:
                     '--create', '--dbname', 'postgres', source=stream)
 
         self.record(phase='postgres-migrate')
-        self.compose_run('run', '--rm', '--no-deps', 'migrate')
+        self.compose_run('run', '--rm', '-T', '--no-deps', 'migrate')
 
     def wait_for_web_tls(self, server_id):
         deadline = time.monotonic() + self.args.timeout
@@ -519,7 +519,7 @@ class DisasterRecovery:
         meta = self._validate_compatibility(snapshot_path, reissue_server_cert)
         self.stop_app_containers()
         quarantine = self.capture_quarantine(quarantine_dir) if quarantine_dir else None
-        self.compose_run('create', '--no-build', '--no-deps', 'server', 'web')
+        self.compose_run('up', '--no-start', '--no-build', '--no-deps', 'server', 'web')
         self.journal = {
             'format': 1,
             'kind': 'cold-restore',
@@ -542,7 +542,7 @@ class DisasterRecovery:
                     'An interrupted disaster recovery journal exists; run resume --yes first')
         meta = self._validate_compatibility(snapshot_path, reissue_server_cert)
         self._ensure_new_host_empty(force_overwrite)
-        self.compose_run('create', '--no-build', '--no-deps', 'server', 'web')
+        self.compose_run('up', '--no-start', '--no-build', '--no-deps', 'server', 'web')
         self.journal = {
             'format': 1,
             'kind': 'new-host',
@@ -573,7 +573,7 @@ class DisasterRecovery:
                     'Snapshot manifest checksum changed since the interrupted recovery began')
         self.stop_app_containers()
         self.remove_helper()
-        self.compose_run('create', '--no-build', '--no-deps', 'server', 'web')
+        self.compose_run('up', '--no-start', '--no-build', '--no-deps', 'server', 'web')
         return self._execute_recovery(self.journal.get('kind', 'resume'), snapshot_path,
                                       reissue_server_cert, meta, resumed=True)
 
