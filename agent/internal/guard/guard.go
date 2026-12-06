@@ -20,6 +20,7 @@ import (
 	"github.com/alinksec/alinksec-agent/internal/filetrace"
 	"github.com/alinksec/alinksec-agent/internal/filewatch"
 	"github.com/alinksec/alinksec-agent/internal/isolation"
+	"github.com/alinksec/alinksec-agent/internal/linuxtrace"
 	"github.com/alinksec/alinksec-agent/internal/proctrace"
 	"github.com/alinksec/alinksec-agent/internal/proto"
 )
@@ -56,6 +57,7 @@ type Guard struct {
 	files             *fileMonitor
 	login             *loginMonitor
 	fileTrace         *filetrace.Monitor
+	linuxTrace        *linuxtrace.Monitor
 	procTrace         *proctrace.Monitor
 	procMu            sync.Mutex
 	procStats         ProcessMonitorStats
@@ -98,6 +100,7 @@ func New(cfg *config.DecoyConfig, processRules []config.ProcessRule, workDir str
 	g.login = newLoginMonitor(workDir, log, g.applyLoginBlock)
 	g.login.reset = ClearLoginFirewall
 	g.fileTrace = filetrace.New(workDir)
+	g.linuxTrace = linuxtrace.New(workDir)
 	g.procTrace = proctrace.New(workDir)
 	g.watcher = filewatch.New()
 	g.recoverIsolationMarker()
