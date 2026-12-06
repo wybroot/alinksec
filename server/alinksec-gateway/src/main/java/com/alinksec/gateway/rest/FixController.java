@@ -72,8 +72,9 @@ public class FixController {
 
     @GetMapping("/tasks")
     public ApiResult<Map<String, Object>> tasks(@RequestParam(defaultValue = "1") int page,
-                                                @RequestParam(defaultValue = "20") int size) {
-        return ApiResult.ok(query.tasks(page, Math.min(size, 100)));
+                                                @RequestParam(defaultValue = "20") int size,
+                                                @RequestParam(required = false) String taskNoPrefix) {
+        return ApiResult.ok(query.tasks(Math.max(1, page), Math.max(1, Math.min(size, 100)), taskNoPrefix));
     }
 
     @GetMapping("/tasks/{id}/records")

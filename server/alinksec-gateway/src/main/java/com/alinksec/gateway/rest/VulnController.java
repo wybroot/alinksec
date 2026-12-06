@@ -49,7 +49,7 @@ public class VulnController {
     @GetMapping("/tasks")
     public ApiResult<Map<String, Object>> tasks(@RequestParam(defaultValue = "1") int page,
                                                 @RequestParam(defaultValue = "20") int size) {
-        return ApiResult.ok(query.tasks(page, Math.min(size, 100)));
+        return ApiResult.ok(query.tasks(Math.max(1, page), Math.max(1, Math.min(size, 100))));
     }
 
     @GetMapping("/ports")
@@ -58,7 +58,7 @@ public class VulnController {
                                                 @RequestParam(required = false) String keyword,
                                                 @RequestParam(defaultValue = "1") int page,
                                                 @RequestParam(defaultValue = "20") int size) {
-        return ApiResult.ok(query.portFindings(risky, agentId, keyword, page, Math.min(size, 100)));
+        return ApiResult.ok(query.portFindings(risky, agentId, keyword, Math.max(1, page), Math.max(1, Math.min(size, 100))));
     }
 
     @GetMapping("/findings")
@@ -68,13 +68,13 @@ public class VulnController {
                                                    @RequestParam(required = false) String keyword,
                                                    @RequestParam(defaultValue = "1") int page,
                                                    @RequestParam(defaultValue = "20") int size) {
-        return ApiResult.ok(query.findings(status, severity, agentId, keyword, page, Math.min(size, 100)));
+        return ApiResult.ok(query.findings(status, severity, agentId, keyword, Math.max(1, page), Math.max(1, Math.min(size, 100))));
     }
 
     @GetMapping("/weakpwds")
     public ApiResult<Map<String, Object>> weakpwds(@RequestParam(defaultValue = "1") int page,
                                                    @RequestParam(defaultValue = "20") int size) {
-        return ApiResult.ok(query.weakpwdFindings(page, Math.min(size, 100)));
+        return ApiResult.ok(query.weakpwdFindings(Math.max(1, page), Math.max(1, Math.min(size, 100))));
     }
 
     @GetMapping("/scan-coverage")

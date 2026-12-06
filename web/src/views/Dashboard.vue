@@ -1,5 +1,6 @@
 <template>
   <div class="dashboard-shell" v-loading="loading">
+    <el-alert v-if="loadError" type="error" :title="loadError" :closable="false" show-icon style="margin-bottom:12px" />
     <section class="ops-overview">
       <div class="overview-copy">
         <div class="eyebrow"><span class="live-dot"></span>SECURITY OPERATIONS</div>
@@ -41,7 +42,7 @@
     <section class="lower-grid">
       <article class="workspace-panel trend-panel"><header class="panel-heading"><div><span class="section-kicker">7 DAY WINDOW</span><h2>告警处置趋势</h2></div><span class="panel-note">新增与已处置</span></header><div ref="alertEl" class="chart alert-chart"></div></article>
       <article class="workspace-panel event-panel">
-        <header class="panel-heading"><div><span class="section-kicker">LATEST SIGNALS</span><h2>最新安全事件</h2></div><button class="text-action" @click="$router.push('/alerts')">全部事件 <el-icon><ArrowRight /></el-icon></button></header>
+        <header class="panel-heading"><div><span class="section-kicker">LATEST SIGNALS</span><h2>最新安全事件</h2></div><span v-if="d.eventsTotal > d.events.length" class="panel-note">最近 {{ d.events.length }} 条 / 共 {{ d.eventsTotal }} 条</span><button class="text-action" @click="$router.push('/alerts')">全部事件 <el-icon><ArrowRight /></el-icon></button></header>
         <div v-if="d.events.length" class="event-list"><div v-for="e in d.events" :key="e.id" class="event-row"><div class="event-time">{{ e.time }}</div><span class="severity-rail" :class="e.sev"></span><div class="event-main"><div><el-tag size="small" :type="sevType(e.sev)" :effect="e.sev === 'critical' ? 'dark' : 'plain'">{{ sevLabel(e.sev) }}</el-tag><strong>{{ e.text }}</strong></div><span>{{ e.host || '未识别主机' }} · {{ e.action || 'alert_only' }}</span></div></div></div>
         <el-empty v-else description="暂无安全事件" :image-size="50" />
       </article>
@@ -55,8 +56,9 @@ import { fetchDashboard, fetchMetricsRange } from '../api'
 import { sevType, sevLabel, AX } from '../utils/format'
 import { useChart } from '../composables/useChart'
 
-const d = reactive({ stats: {}, events: [], sevDist: [], trend: [], res: { hrs: [], cpu: [], mem: [] } })
+const d = reactive({ stats: {}, events: [], eventsTotal: 0, sevDist: [], trend: [], res: { hrs: [], cpu: [], mem: [] } })
 const loading = ref(false)
+const loadError = ref('')
 const hostCoverage = computed(() => d.stats.hostsTotal ? Math.round((d.stats.hosts || 0) / d.stats.hostsTotal * 100) : 0)
 const severityRows = computed(() => {
   const colors = ['#d94f45', '#d88b1d', '#2d7797', '#71818a', '#547b81', '#8e8195']
@@ -94,8 +96,10 @@ function toSeries(result) { const hrs = [], vals = []; for (const [ts, v] of res
 async function refresh() {
   loading.value = true
   try {
-    Object.assign(d, await fetchDashboard()); riskChart.render(); alertChart.render()
+    Object.assign(d, await fetchDashboard()); loadError.value = ''; riskChart.render(); alertChart.render()
     try { const [cpu, mem] = await Promise.all([fetchMetricsRange('avg(alinksec_cpu_usage)', '1h', 24), fetchMetricsRange('avg(100 * alinksec_mem_used_bytes / alinksec_mem_total_bytes)', '1h', 24)]); const c = toSeries(cpu); d.res = { hrs: c.hrs, cpu: c.vals, mem: toSeries(mem).vals }; resChart.render() } catch (e) { console.warn('指标查询失败', e) }
+  } catch (e) {
+    loadError.value = e?.message || '概览数据加载失败'
   } finally { loading.value = false }
 }
 onMounted(refresh)

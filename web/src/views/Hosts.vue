@@ -106,7 +106,7 @@
       <el-alert v-if="assetError" type="error" :closable="false" :title="assetError" />
       <AssetCollectionStatus :collections="softwareInventory.collections || []" />
       <section class="container-assets">
-        <h4>软件清单</h4>
+        <h4>软件清单 <span v-if="softwareTotalDisplay != null">{{ softwareTotalDisplay }}</span></h4>
         <el-alert :type="softwareInventory.software_collection_status === 'complete' ? 'info' : 'warning'"
           :title="inventoryStatusLabel" :closable="false" />
         <p style="font-size:12px;line-height:1.8">
@@ -114,14 +114,34 @@
           清单来源：{{ softwareInventory.software_inventory_source || '未知' }}<br />
           最近成功采集：{{ softwareInventory.software_succeeded_at || '暂无完整采集记录' }}
         </p>
-        <el-table v-if="software.length" :data="software" size="small" max-height="220">
+        <div v-if="curHost.agentId" style="display:flex;gap:8px;align-items:center;margin:8px 0">
+          <el-input v-model="softwareKeyword" size="small" clearable placeholder="按包名筛选软件" style="max-width:220px" @keyup.enter="searchSoftware" @clear="searchSoftware" />
+          <el-button size="small" :loading="softwareLoading" @click="searchSoftware">筛选</el-button>
+        </div>
+        <el-alert v-if="softwareError" type="error" :closable="false" :title="softwareError" style="margin-bottom:8px" />
+        <el-table v-if="software.length" :data="software" v-loading="softwareLoading" size="small" max-height="220">
           <el-table-column prop="name" label="软件包" min-width="120" show-overflow-tooltip />
           <el-table-column prop="version" label="完整版本" min-width="140" show-overflow-tooltip />
           <el-table-column prop="source" label="来源" width="85" />
           <el-table-column label="包架构" width="100"><template #default="{ row }">{{ row.architecture || '未知' }}</template></el-table-column>
         </el-table>
-        <p v-if="software.length === 500" style="font-size:12px">当前展示前 500 条软件记录。</p>
-        <el-empty v-if="!software.length" :image-size="48"
+        <el-pagination
+          v-if="softwareTotal != null && softwareTotal > softwareSize"
+          v-model:current-page="softwarePage"
+          :page-size="softwareSize"
+          :total="softwareTotal"
+          size="small"
+          layout="total, prev, pager, next"
+          style="margin-top:8px"
+          @current-change="loadSoftwarePage"
+        />
+        <div v-else-if="softwareTotal == null && (softwarePage > 1 || software.length >= softwareSize)" style="display:flex;gap:8px;align-items:center;margin-top:8px;font-size:12px">
+          <el-button size="small" :disabled="softwarePage <= 1 || softwareLoading" @click="loadSoftwarePage(softwarePage - 1)">上一页</el-button>
+          <span>第 {{ softwarePage }} 页</span>
+          <el-button size="small" :disabled="software.length < softwareSize || softwareLoading" @click="loadSoftwarePage(softwarePage + 1)">下一页</el-button>
+        </div>
+        <p v-if="softwareTotal != null && softwareTotal > software.length" style="font-size:12px;color:#64748b">当前第 {{ softwarePage }} 页（每页 {{ softwareSize }} 条，共 {{ softwareTotal }} 条）。</p>
+        <el-empty v-if="!software.length && !softwareError" :image-size="48"
           :description="softwareInventory.software_collection_status === 'complete' ? '完整采集结果为空' : '暂无可用软件清单'" />
       </section>
       <section class="container-assets">
@@ -157,7 +177,7 @@
             </template>
           </el-table-column>
         </el-table>
-        <p v-if="processes.length === 500" style="font-size:12px">当前展示前 500 条进程记录。</p>
+        <p v-if="Number(softwareInventory.process_count || 0) > processes.length || processes.length === 500" style="font-size:12px">当前展示按内存降序前 500 条（共 {{ softwareInventory.process_count || '≥500' }} 条）。</p>
         <el-empty v-else-if="!processes.length" :image-size="48" :description="emptyAssets('processes', '完整采集结果中未发现本机进程')" />
       </section>
       <section class="container-assets">
@@ -204,7 +224,7 @@ import * as echarts from 'echarts'
 import AssetCollectionStatus from '../components/AssetCollectionStatus.vue'
 import { collectionEmptyLabel, formatAssetBytes } from '../utils/asset-collection'
 import { canRotateHostCert, formatCertExpiry } from '../utils/hostIdentity'
-import { getUser, setHostMaintenance, fetchHosts, fetchHostState, fetchGroups, fetchHostDetail, fetchHostIdentity, rotateHostCert, revokeHostIdentity, createRecoveryEnrollToken, fetchHostMetrics, armUninstallToken, createEnrollToken, collectNow, isolateHost, createVirusTask } from '../api'
+import { getUser, setHostMaintenance, fetchHosts, fetchHostState, fetchGroups, fetchHostDetail, fetchHostSoftware, fetchHostIdentity, rotateHostCert, revokeHostIdentity, createRecoveryEnrollToken, fetchHostMetrics, armUninstallToken, createEnrollToken, collectNow, isolateHost, createVirusTask } from '../api'
 async function maintenance(host){
  try{const {value}=await ElMessageBox.prompt('维护期间抑制离线告警，最长86400秒；输入0结束维护。','计划维护',{inputValue:'3600',inputPattern:/^\d{1,5}$/,inputErrorMessage:'请输入0到86400秒'});await setHostMaintenance(host.agentId,Number(value));ElMessage.success('维护窗口已更新')}catch(e){if(e?.message)ElMessage.error(e.message)}
 }
@@ -231,7 +251,18 @@ const disks = ref([])
 const assetError = ref('')
 const riskyAccounts = ref([])
 const software = ref([])
+const softwarePage = ref(1)
+const softwareSize = 100
+const softwareTotal = ref(null)
+const softwareKeyword = ref('')
+const softwareLoading = ref(false)
+const softwareError = ref('')
 const softwareInventory = ref({})
+const softwareTotalDisplay = computed(() => {
+  if (softwareTotal.value != null) return softwareTotal.value
+  if (softwareInventory.value?.software_count != null) return Number(softwareInventory.value.software_count)
+  return software.value.length ? software.value.length : null
+})
 const hostIdentity = ref(null)
 const identityInfo = computed(() => hostIdentity.value || {
   cert_serial: softwareInventory.value.cert_serial || curHost.certSerial || '',
@@ -355,8 +386,31 @@ const armUninstall = async row => {
 }
 
 let detailVersion = 0
+let softwareVersion = 0
+const loadSoftwarePage = async (nextPage = softwarePage.value) => {
+  if (!curHost.agentId) return
+  const agentId = curHost.agentId
+  const reqVer = ++softwareVersion
+  softwarePage.value = nextPage
+  softwareLoading.value = true
+  softwareError.value = ''
+  try {
+    const res = await fetchHostSoftware(agentId, { keyword: softwareKeyword.value, page: nextPage, size: softwareSize })
+    if (reqVer !== softwareVersion || curHost.agentId !== agentId) return
+    software.value = res.list || []
+    if (res.total != null) softwareTotal.value = res.total
+  } catch (e) {
+    if (reqVer !== softwareVersion) return
+    softwareError.value = e?.message || '软件清单加载失败'
+  } finally {
+    if (reqVer === softwareVersion) softwareLoading.value = false
+  }
+}
+const searchSoftware = () => loadSoftwarePage(1)
+
 const openHost = async row => {
   const version = ++detailVersion
+  ++softwareVersion
   Object.assign(curHost, row)
   containers.value = []
   processes.value = []
@@ -365,6 +419,11 @@ const openHost = async row => {
   assetError.value = ''
   riskyAccounts.value = []
   software.value = []
+  softwarePage.value = 1
+  softwareTotal.value = null
+  softwareKeyword.value = ''
+  softwareLoading.value = false
+  softwareError.value = ''
   softwareInventory.value = {}
   hostIdentity.value = null
   drawer.value = true
@@ -378,6 +437,7 @@ const openHost = async row => {
     disks.value = data.disks || []
     riskyAccounts.value = (data.accounts || []).filter(account => account.risky)
     software.value = data.software || []
+    softwareTotal.value = data.softwareTotal
     softwareInventory.value = data.detail || {}
   } catch (e) {
     if (version !== detailVersion) return

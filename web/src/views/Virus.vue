@@ -48,7 +48,7 @@
       <el-tabs v-model="tab" @tab-change="onTabChange">
         <el-tab-pane label="检出处置" name="findings">
           <div class="toolbar">
-            <el-select v-model="statusFilter" placeholder="处置状态" clearable style="width:130px" @change="loadFindings">
+            <el-select v-model="statusFilter" placeholder="处置状态" clearable style="width:130px" @change="onStatusFilterChange">
               <el-option label="待处置" value="0" /><el-option label="已隔离" value="1" /><el-option label="已删除" value="2" /><el-option label="已恢复" value="3" /></el-select>
             <div class="spacer"></div>
             <el-button v-if="canWrite" type="danger" plain :disabled="!canBatch('todo')" @click="act(selIds(), 'quarantine')">批量隔离（{{ selFindings.length }}）</el-button>
@@ -99,6 +99,7 @@
               </template>
             </el-table-column>
           </el-table>
+          <el-pagination v-if="findingsTotal > 0" v-model:current-page="findingsPage" :page-size="findingsSize" :total="findingsTotal" layout="total, prev, pager, next" style="margin-top:12px" @current-change="() => loadFindings(false)" />
         </el-tab-pane>
 
         <el-tab-pane label="扫描任务" name="tasks">
@@ -125,6 +126,7 @@
             <el-table-column prop="createdAt" label="创建时间" width="120" />
             <el-table-column label="覆盖与证据" width="150" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="showEvidence(row)">逐主机证据</el-button><div>{{ row.completeHosts }}/{{ row.totalHosts }} 台完成</div></template></el-table-column>
           </el-table>
+          <el-pagination v-if="tasksTotal > 0" v-model:current-page="tasksPage" :page-size="tasksSize" :total="tasksTotal" layout="total, prev, pager, next" style="margin-top:12px" @current-change="loadTasks" />
         </el-tab-pane>
 
         <el-tab-pane label="白名单" name="whitelist">
@@ -262,9 +264,15 @@ const detail = reactive({ visible: false, kind: '', loading: false, rows: [], er
 const db = reactive({ version: '—', updated: '—', hashCount: '—', ruleCount: '—' })
 const stats = reactive({ findings30d: 0, quarantined: 0, todo: 0 })
 const findings = ref([])
+const findingsPage = ref(1)
+const findingsSize = 20
+const findingsTotal = ref(0)
 const selFindings = ref([])
 const statusFilter = ref('')
 const tasks = ref([])
+const tasksPage = ref(1)
+const tasksSize = 20
+const tasksTotal = ref(0)
 const whitelist = ref([])
 const agents = ref([])
 const engineReady = ref(new Set())
@@ -309,25 +317,40 @@ const fmt = (iso) => iso ? String(iso).replace('T', ' ').slice(0, 16) : '—'
 
 /* ---------- 数据加载 ---------- */
 
+let findingsGen = 0
+let tasksGen = 0
+
 const loadFindings = async (refreshPolicy = true) => {
+  const gen = ++findingsGen
   try {
-  const res = await fetchVirus(statusFilter.value)
+  const res = await fetchVirus(statusFilter.value, { page: findingsPage.value, size: findingsSize })
+  if (gen !== findingsGen) return
   Object.assign(db, res.db)
   if (statusFilter.value === '' || statusFilter.value == null) Object.assign(stats, res.stats)
   findings.value = res.findings
+  findingsTotal.value = Number(res.findingsTotal ?? res.findings.length)
   selFindings.value = []
   if (refreshPolicy === true) {
     realtime.enabled = Number(res.stats.realtime.realtime_enabled) === 1
     realtime.action = res.stats.realtime.realtime_action || 'quarantine'
   }
   loadError.value = ''
-  } catch (e) { loadError.value = e?.message || '读取检测数据失败' }
+  } catch (e) { if (gen === findingsGen) loadError.value = e?.message || '读取检测数据失败' }
+}
+
+const onStatusFilterChange = () => {
+  findingsPage.value = 1
+  loadFindings(false)
 }
 
 const loadTasks = async () => {
+  const gen = ++tasksGen
   try {
-  const data = await fetchVirusTasks()
-  tasks.value = (data?.list || []).map(t => ({
+  const data = await fetchVirusTasks(tasksPage.value, tasksSize)
+  if (gen !== tasksGen) return
+  const list = data?.list || []
+  tasksTotal.value = Number(data?.total ?? list.length)
+  tasks.value = list.map(t => ({
     id: t.id, totalHosts: Number(t.total_hosts || 0), completeHosts: Number(t.complete_hosts || 0),
     taskNo: t.task_no,
     name: t.name,
@@ -337,7 +360,8 @@ const loadTasks = async () => {
     status: Number(t.status),
     createdAt: fmt(t.created_at),
   }))
-  } catch (e) { loadError.value = e?.message || '读取任务失败' }
+  loadError.value = ''
+  } catch (e) { if (gen === tasksGen) loadError.value = e?.message || '读取任务失败' }
 }
 
 const loadWhitelist = async () => {

@@ -80,7 +80,9 @@ public class HostQueryService {
                        identity_contract, cert_serial, pending_cert_serial, cert_expires_at, cert_rotated_at, revoked_at, revoke_reason,
                        isolation_status, isolation_command_id, isolation_error, isolation_updated_at, isolation_contract, isolation_automatic, isolation_lease_deadline,
                        distro_id, distro_version, software_inventory_source, software_identity_error, package_repair_contract,virus_execution_contract,virus_db_version,
-                       software_collection_status, software_collection_error, software_attempted_at, software_succeeded_at
+                       software_collection_status, software_collection_error, software_attempted_at, software_succeeded_at,
+                       (SELECT count(*) FROM t_asset_software s WHERE s.agent_id = t_agent.agent_id) AS software_count,
+                       (SELECT count(*) FROM t_asset_process p WHERE p.agent_id = t_agent.agent_id) AS process_count
                 FROM t_agent WHERE agent_id = ? AND status <> 4
                 """, agentId);
         if (rows.isEmpty()) {
@@ -101,13 +103,25 @@ public class HostQueryService {
     }
 
     public List<Map<String, Object>> software(String agentId, String keyword, int page, int size) {
+        int safePage = Math.max(1, page);
+        int safeSize = Math.max(1, Math.min(size, 500));
         String normalizedKeyword = blankToNull(keyword);
         return jdbc.queryForList("""
                 SELECT name, version, vendor, install_time, source, architecture
                 FROM t_asset_software WHERE agent_id = ?
                   AND (CAST(? AS TEXT) IS NULL OR LOWER(name) LIKE LOWER('%' || ? || '%'))
                 ORDER BY name, source, architecture, version LIMIT ? OFFSET ?
-                """, agentId, normalizedKeyword, normalizedKeyword, size, com.alinksec.common.web.PageBounds.offset(page,size));
+                """, agentId, normalizedKeyword, normalizedKeyword, safeSize, com.alinksec.common.web.PageBounds.offset(safePage, safeSize));
+    }
+
+    public long softwareCount(String agentId, String keyword) {
+        String normalizedKeyword = blankToNull(keyword);
+        Long total = jdbc.queryForObject("""
+                SELECT count(*)
+                FROM t_asset_software WHERE agent_id = ?
+                  AND (CAST(? AS TEXT) IS NULL OR LOWER(name) LIKE LOWER('%' || ? || '%'))
+                """, Long.class, agentId, normalizedKeyword, normalizedKeyword);
+        return total == null ? 0L : total;
     }
 
     public List<Map<String, Object>> ports(String agentId) {
