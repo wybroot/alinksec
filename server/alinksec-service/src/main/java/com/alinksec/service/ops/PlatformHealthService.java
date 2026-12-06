@@ -1,0 +1,811 @@
+package com.alinksec.service.ops;
+
+import com.alinksec.common.util.JsonUtils;
+import com.alinksec.proto.RptSecurityEvent;
+import com.alinksec.proto.Severity;
+import com.alinksec.service.alert.SecurityEventService;
+import com.alinksec.service.audit.AuditService;
+import com.alinksec.service.cluster.BusinessReadiness;
+import com.alinksec.service.cluster.ClusterProperties;
+import com.alinksec.service.cluster.ClusterRuntime;
+import com.alinksec.service.config.AlinkSecProperties;
+import com.alinksec.service.config.DatabaseDialect;
+import com.alinksec.service.library.LibraryProperties;
+import com.alinksec.service.metrics.MetricsForwarder;
+import com.alinksec.service.protect.EngineStatusService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.zaxxer.hikari.HikariDataSource;
+import com.zaxxer.hikari.HikariPoolMXBean;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import javax.sql.DataSource;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileStore;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 平台运维健康巡检、自告警与 Prometheus 指标导出服务（BKL-048）。
+ * 覆盖数据库可用性与连接池、磁盘空间、指令/通知/集群队列积压、关键审计写健康、防护引擎覆盖与宿主机备份状态。
+ */
+@Service
+public class PlatformHealthService {
+
+    private static final Logger log = LoggerFactory.getLogger(PlatformHealthService.class);
+    private static final String PLATFORM_AGENT_ID = "platform";
+    private static final String EVENT_TYPE = "platform_health";
+    private static final Set<String> CORE_ENGINES = Set.of("process", "file_tamper", "login", "decoy");
+    private static final long MAX_BACKUP_STATUS_BYTES = 64L * 1024L;
+
+    @FunctionalInterface
+    public interface DiskProbe {
+        List<DiskStoreUsage> probe(List<Path> paths);
+    }
+
+    public record DiskStoreUsage(
+            String path,
+            String store,
+            long totalBytes,
+            long usableBytes,
+            int usedPercent,
+            long usableMb,
+            String error
+    ) {}
+
+    private final OpsHealthProperties props;
+    private final JdbcTemplate jdbc;
+    private final DataSource dataSource;
+    private final AlinkSecProperties appProps;
+    private final LibraryProperties libraryProps;
+    private final ClusterProperties clusterProps;
+    private final ClusterRuntime clusterRuntime;
+    private final BusinessReadiness businessReadiness;
+    private final DatabaseDialect dialect;
+    private final AuditService auditService;
+    private final EngineStatusService engineStatusService;
+    private final MetricsForwarder metricsForwarder;
+    private final SecurityEventService securityEvents;
+    private final DiskProbe diskProbe;
+    private final Clock clock;
+
+    @Autowired
+    public PlatformHealthService(
+            OpsHealthProperties props,
+            JdbcTemplate jdbc,
+            DataSource dataSource,
+            AlinkSecProperties appProps,
+            LibraryProperties libraryProps,
+            ClusterProperties clusterProps,
+            ClusterRuntime clusterRuntime,
+            BusinessReadiness businessReadiness,
+            DatabaseDialect dialect,
+            AuditService auditService,
+            EngineStatusService engineStatusService,
+            MetricsForwarder metricsForwarder,
+            SecurityEventService securityEvents) {
+        this(props, jdbc, dataSource, appProps, libraryProps, clusterProps, clusterRuntime,
+                businessReadiness, dialect, auditService, engineStatusService, metricsForwarder,
+                securityEvents, PlatformHealthService::defaultDiskProbe, Clock.systemUTC());
+    }
+
+    public PlatformHealthService(
+            OpsHealthProperties props,
+            JdbcTemplate jdbc,
+            DataSource dataSource,
+            AlinkSecProperties appProps,
+            LibraryProperties libraryProps,
+            ClusterProperties clusterProps,
+            ClusterRuntime clusterRuntime,
+            BusinessReadiness businessReadiness,
+            DatabaseDialect dialect,
+            AuditService auditService,
+            EngineStatusService engineStatusService,
+            MetricsForwarder metricsForwarder,
+            SecurityEventService securityEvents,
+            DiskProbe diskProbe,
+            Clock clock) {
+        this.props = props;
+        this.jdbc = jdbc;
+        this.dataSource = dataSource;
+        this.appProps = appProps;
+        this.libraryProps = libraryProps;
+        this.clusterProps = clusterProps;
+        this.clusterRuntime = clusterRuntime;
+        this.businessReadiness = businessReadiness;
+        this.dialect = dialect;
+        this.auditService = auditService;
+        this.engineStatusService = engineStatusService;
+        this.metricsForwarder = metricsForwarder;
+        this.securityEvents = securityEvents;
+        this.diskProbe = diskProbe;
+        this.clock = clock;
+    }
+
+    public Map<String, Object> snapshot() {
+        Map<String, Map<String, Object>> checks = new LinkedHashMap<>();
+        checks.put("database", checkDatabase());
+        checks.put("disk", checkDisk());
+        checks.put("queue", checkQueue());
+        checks.put("audit", checkAudit());
+        checks.put("engines", checkEngines());
+        checks.put("backup", checkBackup());
+
+        String overall = "ok";
+        for (Map<String, Object> check : checks.values()) {
+            String status = String.valueOf(check.get("status"));
+            if ("critical".equals(status)) {
+                overall = "critical";
+                break;
+            }
+            if ("degraded".equals(status)) {
+                overall = "degraded";
+            }
+        }
+
+        Map<String, Object> thresholds = new LinkedHashMap<>();
+        thresholds.put("dbLatencyWarnMs", props.getDbLatencyWarnMs());
+        thresholds.put("dbLatencyCritMs", props.getDbLatencyCritMs());
+        thresholds.put("diskWarnPercent", props.getDiskWarnPercent());
+        thresholds.put("diskCritPercent", props.getDiskCritPercent());
+        thresholds.put("diskWarnMinFreeMb", props.getDiskWarnMinFreeMb());
+        thresholds.put("diskCritMinFreeMb", props.getDiskCritMinFreeMb());
+        thresholds.put("commandBacklogWarn", props.getCommandBacklogWarn());
+        thresholds.put("commandBacklogCrit", props.getCommandBacklogCrit());
+        thresholds.put("commandStaleSeconds", props.getCommandStaleSeconds());
+        thresholds.put("notifyFailedWarn", props.getNotifyFailedWarn());
+        thresholds.put("notifyFailedCrit", props.getNotifyFailedCrit());
+        thresholds.put("clusterDeadCrit", props.getClusterDeadCrit());
+        thresholds.put("clusterPendingWarnPercent", props.getClusterPendingWarnPercent());
+        thresholds.put("clusterPendingCritPercent", props.getClusterPendingCritPercent());
+        thresholds.put("engineUnavailableWarnCount", props.getEngineUnavailableWarnCount());
+        thresholds.put("engineUnavailableCritPercent", props.getEngineUnavailableCritPercent());
+        thresholds.put("backupMaxAgeMinutes", props.getBackupMaxAgeMinutes());
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("checkedAt", clock.instant().toString());
+        result.put("mode", clusterProps.isEnabled() ? "cluster" : "single");
+        result.put("overall", overall);
+        result.put("externalWatchdogRequired", true);
+        result.put("checks", checks);
+        result.put("thresholds", thresholds);
+        return result;
+    }
+
+    @Scheduled(fixedDelayString = "${alinksec.ops-health.poll-interval-ms:60000}", initialDelay = 60_000L)
+    public void scheduledEvaluate() {
+        if (!props.isEnabled() || !props.isAutoAlertEnabled()) {
+            return;
+        }
+        try {
+            evaluateAndNotify();
+        } catch (RuntimeException failure) {
+            log.warn("平台健康定时巡检失败: {}", failure.getMessage());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> evaluateAndNotify() {
+        Map<String, Object> snap = snapshot();
+        Map<String, Map<String, Object>> checks = (Map<String, Map<String, Object>>) snap.get("checks");
+        Map<String, Object> dbCheck = checks.get("database");
+        if (dbCheck != null && "critical".equals(dbCheck.get("status"))) {
+            log.warn("数据库不可用，无法写入平台自检告警；请依赖宿主机独立看门狗 deploy/health_watchdog.py 触发外部告警");
+            return snap;
+        }
+        for (Map.Entry<String, Map<String, Object>> entry : checks.entrySet()) {
+            String key = entry.getKey();
+            Map<String, Object> check = entry.getValue();
+            String status = String.valueOf(check.get("status"));
+            String ruleId = "PLATFORM-HEALTH-" + key.toUpperCase(Locale.ROOT);
+            if ("critical".equals(status) || "degraded".equals(status)) {
+                emitHealthAlert(key, ruleId, status, check);
+            } else if ("ok".equals(status)) {
+                resolveOpenAlerts(ruleId);
+            }
+        }
+        return snap;
+    }
+
+    @SuppressWarnings("unchecked")
+    public String prometheusMetrics() {
+        Map<String, Object> snap = snapshot();
+        Map<String, Map<String, Object>> checks = (Map<String, Map<String, Object>>) snap.get("checks");
+        StringBuilder sb = new StringBuilder();
+
+        sb.append("# HELP alinksec_platform_health_overall Platform overall health (0=ok, 1=degraded, 2=critical)\n");
+        sb.append("# TYPE alinksec_platform_health_overall gauge\n");
+        sb.append("alinksec_platform_health_overall ").append(statusCode(String.valueOf(snap.get("overall")))).append('\n');
+
+        sb.append("# HELP alinksec_platform_health_check_status Check status (0=ok, 1=degraded, 2=critical, -1=external)\n");
+        sb.append("# TYPE alinksec_platform_health_check_status gauge\n");
+        for (Map.Entry<String, Map<String, Object>> entry : checks.entrySet()) {
+            sb.append("alinksec_platform_health_check_status{check=\"").append(entry.getKey()).append("\"} ")
+                    .append(statusCode(String.valueOf(entry.getValue().get("status")))).append('\n');
+        }
+
+        Map<String, Object> db = checks.get("database");
+        sb.append("# HELP alinksec_platform_db_latency_ms Database readiness probe latency in milliseconds\n");
+        sb.append("# TYPE alinksec_platform_db_latency_ms gauge\n");
+        sb.append("alinksec_platform_db_latency_ms ").append(asLong(db.get("latencyMs"))).append('\n');
+
+        Map<String, Object> disk = checks.get("disk");
+        sb.append("# HELP alinksec_platform_disk_max_used_percent Maximum storage filesystem used percent\n");
+        sb.append("# TYPE alinksec_platform_disk_max_used_percent gauge\n");
+        sb.append("alinksec_platform_disk_max_used_percent ").append(asLong(disk.get("maxUsedPercent"))).append('\n');
+        sb.append("# HELP alinksec_platform_disk_min_usable_mb Minimum storage filesystem usable MiB\n");
+        sb.append("# TYPE alinksec_platform_disk_min_usable_mb gauge\n");
+        sb.append("alinksec_platform_disk_min_usable_mb ").append(asLong(disk.get("minUsableMb"))).append('\n');
+
+        Map<String, Object> queue = checks.get("queue");
+        sb.append("# HELP alinksec_platform_command_stale_total Stale pending/sent commands older than threshold\n");
+        sb.append("# TYPE alinksec_platform_command_stale_total gauge\n");
+        sb.append("alinksec_platform_command_stale_total ").append(asLong(queue.get("staleCommands"))).append('\n');
+        sb.append("# HELP alinksec_platform_notify_exhausted_total Exhausted webhook notification deliveries\n");
+        sb.append("# TYPE alinksec_platform_notify_exhausted_total gauge\n");
+        sb.append("alinksec_platform_notify_exhausted_total ").append(asLong(queue.get("notifyExhausted"))).append('\n');
+        sb.append("# HELP alinksec_platform_cluster_pending_reports Cluster ingress pending/retry reports\n");
+        sb.append("# TYPE alinksec_platform_cluster_pending_reports gauge\n");
+        sb.append("alinksec_platform_cluster_pending_reports ").append(asLong(queue.get("clusterPending"))).append('\n');
+        sb.append("# HELP alinksec_platform_cluster_dead_reports Cluster ingress dead reports\n");
+        sb.append("# TYPE alinksec_platform_cluster_dead_reports gauge\n");
+        sb.append("alinksec_platform_cluster_dead_reports ").append(asLong(queue.get("clusterDead"))).append('\n');
+
+        Map<String, Object> audit = checks.get("audit");
+        sb.append("# HELP alinksec_platform_audit_write_failures_total Total audit write failures\n");
+        sb.append("# TYPE alinksec_platform_audit_write_failures_total counter\n");
+        sb.append("alinksec_platform_audit_write_failures_total ").append(asLong(audit.get("writeFailures"))).append('\n');
+        sb.append("# HELP alinksec_platform_audit_critical_write_failures_total Critical audit write failures\n");
+        sb.append("# TYPE alinksec_platform_audit_critical_write_failures_total counter\n");
+        sb.append("alinksec_platform_audit_critical_write_failures_total ").append(asLong(audit.get("criticalWriteFailures"))).append('\n');
+
+        Map<String, Object> engines = checks.get("engines");
+        sb.append("# HELP alinksec_platform_engine_unavailable_hosts Max unavailable hosts across protection engines\n");
+        sb.append("# TYPE alinksec_platform_engine_unavailable_hosts gauge\n");
+        sb.append("alinksec_platform_engine_unavailable_hosts ").append(asLong(engines.get("unavailableHosts"))).append('\n');
+
+        Map<String, Object> backup = checks.get("backup");
+        sb.append("# HELP alinksec_platform_backup_age_minutes Last successful backup age in minutes (-1 if external/unknown)\n");
+        sb.append("# TYPE alinksec_platform_backup_age_minutes gauge\n");
+        sb.append("alinksec_platform_backup_age_minutes ").append(asLong(backup.get("ageMinutes"), -1L)).append('\n');
+
+        return sb.toString();
+    }
+
+    private void emitHealthAlert(String key, String ruleId, String status, Map<String, Object> check) {
+        Severity severity = "critical".equals(status) ? Severity.SEV_CRITICAL : Severity.SEV_MEDIUM;
+        if (severity == Severity.SEV_CRITICAL) {
+            // Escalation supersedes any lower-severity open alert for the same check.
+            jdbc.update("""
+                    UPDATE t_alert
+                    SET status = 2, handle_remark = '平台健康异常已升级为严重告警', handled_at = CURRENT_TIMESTAMP
+                    WHERE agent_id = ? AND event_type = ? AND rule_id = ? AND status IN (0, 1) AND severity < ?
+                    """, PLATFORM_AGENT_ID, EVENT_TYPE, ruleId, Severity.SEV_CRITICAL_VALUE);
+        }
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("check", key);
+        detail.put("status", status);
+        detail.put("reason", check.getOrDefault("reason", ""));
+        detail.put("summary", check.getOrDefault("summary", ""));
+        detail.put("runbook", check.getOrDefault("runbook", ""));
+        detail.put("metrics", check);
+
+        RptSecurityEvent event = RptSecurityEvent.newBuilder()
+                .setRuleId(ruleId)
+                .setRuleName(String.valueOf(check.getOrDefault("title", key)))
+                .setType(EVENT_TYPE)
+                .setSeverity(severity)
+                .setActionTaken("alert_only")
+                .setDetail(JsonUtils.write(detail))
+                .build();
+        securityEvents.onEvent(PLATFORM_AGENT_ID, event);
+    }
+
+    private void resolveOpenAlerts(String ruleId) {
+        jdbc.update("""
+                UPDATE t_alert
+                SET status = 2, handle_remark = '平台健康检查已自动恢复', handled_at = CURRENT_TIMESTAMP
+                WHERE agent_id = ? AND event_type = ? AND rule_id = ? AND status IN (0, 1)
+                """, PLATFORM_AGENT_ID, EVENT_TYPE, ruleId);
+    }
+
+    private Map<String, Object> checkDatabase() {
+        long startNs = System.nanoTime();
+        boolean ready;
+        String clusterIssue = "";
+        try {
+            ready = businessReadiness.ready();
+            if (clusterProps.isEnabled() && !clusterRuntime.ready()) {
+                ready = false;
+                clusterIssue = String.valueOf(clusterRuntime.status().getOrDefault("issue", "cluster_unready"));
+            }
+        } catch (RuntimeException failure) {
+            ready = false;
+            clusterIssue = "database_probe_exception";
+        }
+        long latencyMs = Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L);
+
+        int active = 0;
+        int idle = 0;
+        int total = 0;
+        int waiting = 0;
+        if (dataSource instanceof HikariDataSource hikari) {
+            HikariPoolMXBean mxBean = hikari.getHikariPoolMXBean();
+            if (mxBean != null) {
+                active = mxBean.getActiveConnections();
+                idle = mxBean.getIdleConnections();
+                total = mxBean.getTotalConnections();
+                waiting = mxBean.getThreadsAwaitingConnection();
+            }
+        }
+
+        String status = "ok";
+        String reason = "database_healthy";
+        if (!ready) {
+            status = "critical";
+            reason = clusterIssue.isEmpty() ? "business_readiness_failed" : clusterIssue;
+        } else if (latencyMs >= props.getDbLatencyCritMs() || waiting > 0) {
+            status = "critical";
+            reason = waiting > 0 ? "db_pool_threads_waiting" : "db_latency_critical";
+        } else if (latencyMs >= props.getDbLatencyWarnMs()) {
+            status = "degraded";
+            reason = "db_latency_warn";
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("key", "database");
+        out.put("title", "数据库与连接池");
+        out.put("status", status);
+        out.put("reason", reason);
+        out.put("ready", ready);
+        out.put("latencyMs", latencyMs);
+        out.put("poolActive", active);
+        out.put("poolIdle", idle);
+        out.put("poolTotal", total);
+        out.put("poolWaiting", waiting);
+        out.put("summary", "探针耗时 " + latencyMs + " ms，活跃连接 " + active + "/" + total + (waiting > 0 ? "，等待线程 " + waiting : ""));
+        out.put("runbook", "检查 PostgreSQL/SQLite 进程、磁盘余量与连接池等待情况；若集群节点失联，检查 Redis/RabbitMQ 与共享存储。");
+        return out;
+    }
+
+    private Map<String, Object> checkDisk() {
+        List<Path> paths = new ArrayList<>();
+        paths.add(Path.of(appProps.getServer().getCertDir()));
+        paths.add(Path.of(appProps.getSignature().getStorageDir()));
+        paths.add(Path.of(appProps.getPatch().getStorageDir()));
+        paths.add(Path.of(appProps.getUpgrade().getStorageDir()));
+        paths.add(Path.of(libraryProps.getWorkDir()));
+        if (clusterProps.isEnabled() && !clusterProps.getSharedDir().isBlank()) {
+            paths.add(Path.of(clusterProps.getSharedDir()));
+        }
+
+        List<DiskStoreUsage> stores = diskProbe.probe(paths);
+        int maxUsedPercent = 0;
+        long minUsableMb = Long.MAX_VALUE;
+        String status = "ok";
+        String reason = "disk_healthy";
+
+        for (DiskStoreUsage store : stores) {
+            if (store.error() != null && !store.error().isEmpty()) {
+                status = "critical";
+                reason = "disk_probe_error";
+                continue;
+            }
+            maxUsedPercent = Math.max(maxUsedPercent, store.usedPercent());
+            minUsableMb = Math.min(minUsableMb, store.usableMb());
+            if (store.usedPercent() >= props.getDiskCritPercent() || store.usableMb() < props.getDiskCritMinFreeMb()) {
+                status = "critical";
+                reason = "disk_space_critical";
+            } else if (!"critical".equals(status) && (store.usedPercent() >= props.getDiskWarnPercent()
+                    || store.usableMb() < props.getDiskWarnMinFreeMb())) {
+                status = "degraded";
+                reason = "disk_space_warn";
+            }
+        }
+        if (minUsableMb == Long.MAX_VALUE) {
+            minUsableMb = 0L;
+        }
+
+        List<Map<String, Object>> storeMaps = new ArrayList<>(stores.size());
+        for (DiskStoreUsage s : stores) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("path", s.path());
+            m.put("store", s.store());
+            m.put("usedPercent", s.usedPercent());
+            m.put("usableMb", s.usableMb());
+            if (s.error() != null && !s.error().isEmpty()) {
+                m.put("error", s.error());
+            }
+            storeMaps.add(m);
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("key", "disk");
+        out.put("title", "存储与磁盘容量");
+        out.put("status", status);
+        out.put("reason", reason);
+        out.put("maxUsedPercent", maxUsedPercent);
+        out.put("minUsableMb", minUsableMb);
+        out.put("stores", storeMaps);
+        out.put("summary", "最高使用率 " + maxUsedPercent + "%，最小可用 " + minUsableMb + " MiB");
+        out.put("runbook", "清理过期升级包/临时文件或扩容数据卷；切勿直接删除未完成任务或有效证书材料。");
+        return out;
+    }
+
+    private Map<String, Object> checkQueue() {
+        long staleCommands = 0L;
+        long notifyPending = 0L;
+        long notifyExhausted = 0L;
+        long clusterPending = 0L;
+        long clusterDead = 0L;
+        long clusterStoredBytes = 0L;
+        long clusterOldestAgeSec = 0L;
+        boolean dbQueryOk = true;
+
+        try {
+            Long stale = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM t_command WHERE status IN (0, 1) AND created_at < ?",
+                    Long.class,
+                    dialect.timestampBefore(Duration.ofSeconds(props.getCommandStaleSeconds())));
+            staleCommands = stale == null ? 0L : stale;
+
+            Map<String, Object> notifyRow = jdbc.queryForMap("""
+                    SELECT COALESCE(SUM(CASE WHEN attempts < 5 THEN 1 ELSE 0 END), 0) AS pending,
+                           COALESCE(SUM(CASE WHEN attempts >= 5 THEN 1 ELSE 0 END), 0) AS exhausted
+                    FROM t_alert_notify_delivery
+                    WHERE delivered_at IS NULL
+                    """);
+            notifyPending = asLong(notifyRow.get("pending"));
+            notifyExhausted = asLong(notifyRow.get("exhausted"));
+
+            if (clusterProps.isEnabled()) {
+                Map<String, Object> ingressRow = jdbc.queryForMap("""
+                        SELECT COALESCE(SUM(CASE WHEN state IN ('pending','retry') THEN 1 ELSE 0 END), 0) AS pending,
+                               COALESCE(SUM(CASE WHEN state='dead' THEN 1 ELSE 0 END), 0) AS dead,
+                               COALESCE(SUM(CASE WHEN state<>'applied' THEN size_bytes ELSE 0 END), 0) AS stored_bytes,
+                               MIN(CASE WHEN state IN ('pending','retry') THEN created_at END) AS oldest_pending_at
+                        FROM t_cluster_ingress
+                        """);
+                clusterPending = asLong(ingressRow.get("pending"));
+                clusterDead = asLong(ingressRow.get("dead"));
+                clusterStoredBytes = asLong(ingressRow.get("stored_bytes"));
+                Object oldestObj = ingressRow.get("oldest_pending_at");
+                if (oldestObj instanceof Number n && n.longValue() > 0L) {
+                    long dbNow = ClusterRuntime.databaseTime(jdbc);
+                    clusterOldestAgeSec = Math.max(0L, (dbNow - n.longValue()) / 1000L);
+                }
+            }
+        } catch (RuntimeException failure) {
+            dbQueryOk = false;
+        }
+
+        Map<String, Long> metricsStats = metricsForwarder != null
+                ? metricsForwarder.statistics()
+                : Map.of("records", 0L, "dropped", 0L, "failed", 0L);
+
+        String status = "ok";
+        String reason = "queues_healthy";
+        if (!dbQueryOk) {
+            status = "critical";
+            reason = "queue_database_unavailable";
+        } else if (staleCommands >= props.getCommandBacklogCrit()
+                || notifyExhausted >= props.getNotifyFailedCrit()
+                || (clusterProps.isEnabled() && (clusterDead >= props.getClusterDeadCrit()
+                || clusterPending * 100L >= (long) clusterProps.getMaxPendingReports() * props.getClusterPendingCritPercent()
+                || clusterOldestAgeSec >= props.getClusterPendingAgeCritSec()))) {
+            status = "critical";
+            if (clusterProps.isEnabled() && clusterDead >= props.getClusterDeadCrit()) {
+                reason = "cluster_dead_reports_present";
+            } else if (staleCommands >= props.getCommandBacklogCrit()) {
+                reason = "command_backlog_critical";
+            } else if (notifyExhausted >= props.getNotifyFailedCrit()) {
+                reason = "notify_delivery_exhausted_critical";
+            } else {
+                reason = "cluster_ingress_backlog_critical";
+            }
+        } else if (staleCommands >= props.getCommandBacklogWarn()
+                || notifyExhausted >= props.getNotifyFailedWarn()
+                || (clusterProps.isEnabled() && (clusterPending * 100L >= (long) clusterProps.getMaxPendingReports() * props.getClusterPendingWarnPercent()
+                || clusterOldestAgeSec >= props.getClusterPendingAgeWarnSec()))) {
+            status = "degraded";
+            if (notifyExhausted >= props.getNotifyFailedWarn()) {
+                reason = "notify_delivery_exhausted_warn";
+            } else if (staleCommands >= props.getCommandBacklogWarn()) {
+                reason = "command_backlog_warn";
+            } else {
+                reason = "cluster_ingress_backlog_warn";
+            }
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("key", "queue");
+        out.put("title", "指令、通知与上报队列");
+        out.put("status", status);
+        out.put("reason", reason);
+        out.put("staleCommands", staleCommands);
+        out.put("notifyPending", notifyPending);
+        out.put("notifyExhausted", notifyExhausted);
+        out.put("clusterPending", clusterPending);
+        out.put("clusterDead", clusterDead);
+        out.put("clusterStoredBytes", clusterStoredBytes);
+        out.put("clusterOldestPendingSec", clusterOldestAgeSec);
+        out.put("metricsBuffered", metricsStats.getOrDefault("records", 0L));
+        out.put("metricsDropped", metricsStats.getOrDefault("dropped", 0L));
+        out.put("metricsFailed", metricsStats.getOrDefault("failed", 0L));
+        out.put("summary", "滞留指令 " + staleCommands + "，通知失败耗尽 " + notifyExhausted
+                + (clusterProps.isEnabled() ? "，集群待处理 " + clusterPending + "/失败 " + clusterDead : ""));
+        out.put("runbook", "检查离线主机或 Webhook 目标连通性；集群模式下在“系统管理 -> 服务集群”核查失败报告并人工重试。");
+        return out;
+    }
+
+    private Map<String, Object> checkAudit() {
+        Map<String, Object> health = auditService.health();
+        long writeFailures = asLong(health.get("writeFailures"));
+        long criticalWriteFailures = asLong(health.get("criticalWriteFailures"));
+
+        String status = "ok";
+        String reason = "audit_healthy";
+        if (criticalWriteFailures > 0L) {
+            status = "critical";
+            reason = "critical_audit_write_failure";
+        } else if (writeFailures > 0L) {
+            status = "degraded";
+            reason = "audit_write_failure";
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("key", "audit");
+        out.put("title", "关键操作审计写健康");
+        out.put("status", status);
+        out.put("reason", reason);
+        out.put("totalRecorded", asLong(health.get("totalRecorded")));
+        out.put("criticalRecorded", asLong(health.get("criticalRecorded")));
+        out.put("writeFailures", writeFailures);
+        out.put("criticalWriteFailures", criticalWriteFailures);
+        out.put("lastFailureAt", health.get("lastFailureAt"));
+        out.put("lastFailureAction", health.get("lastFailureAction"));
+        out.put("summary", "累计失败 " + writeFailures + "（关键操作失败 " + criticalWriteFailures + "）");
+        out.put("runbook", "审计落库失败时关键操作会阻断拒绝；请立即检查数据库写入权限、磁盘余量与迁移状态。");
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> checkEngines() {
+        long onlineHosts = 0L;
+        List<Map<String, Object>> engines = List.of();
+        try {
+            Long online = jdbc.queryForObject("SELECT COUNT(*) FROM t_agent WHERE deleted = FALSE AND status = 1", Long.class);
+            onlineHosts = online == null ? 0L : online;
+            engines = engineStatusService.engines();
+        } catch (RuntimeException failure) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("key", "engines");
+            out.put("title", "防护与扫描引擎运行态");
+            out.put("status", "critical");
+            out.put("reason", "engine_status_query_failed");
+            out.put("onlineHosts", 0L);
+            out.put("unavailableHosts", 0L);
+            out.put("degradedHosts", 0L);
+            out.put("summary", "读取引擎运行态失败");
+            out.put("runbook", "检查数据库与 EngineStatusService 状态。");
+            return out;
+        }
+
+        if (onlineHosts == 0L) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("key", "engines");
+            out.put("title", "防护与扫描引擎运行态");
+            out.put("status", "ok");
+            out.put("reason", "no_online_agents");
+            out.put("onlineHosts", 0L);
+            out.put("unavailableHosts", 0L);
+            out.put("degradedHosts", 0L);
+            out.put("summary", "当前无在线主机（不触发虚警）");
+            out.put("runbook", "接入并激活主机后将按心跳实时上报评估各引擎就绪率。");
+            return out;
+        }
+
+        long coreUnavailableMax = 0L;
+        long totalUnavailableMax = 0L;
+        long degradedMax = 0L;
+        List<String> affected = new ArrayList<>();
+
+        for (Map<String, Object> engine : engines) {
+            String key = String.valueOf(engine.get("key"));
+            Map<String, Long> counts = (Map<String, Long>) engine.getOrDefault("counts", Map.of());
+            long unavailable = counts.getOrDefault("unavailable", 0L) + counts.getOrDefault("failed", 0L);
+            long degraded = counts.getOrDefault("degraded", 0L);
+            if (CORE_ENGINES.contains(key)) {
+                coreUnavailableMax = Math.max(coreUnavailableMax, unavailable);
+            }
+            totalUnavailableMax = Math.max(totalUnavailableMax, unavailable);
+            degradedMax = Math.max(degradedMax, degraded);
+            if (unavailable > 0L || degraded > 0L) {
+                affected.add(key + "(不可用=" + unavailable + ",降级=" + degraded + ")");
+            }
+        }
+
+        int coreUnavailablePct = (int) Math.min(100L, Math.round(coreUnavailableMax * 100.0 / onlineHosts));
+        String status = "ok";
+        String reason = "engines_healthy";
+        if (coreUnavailableMax > 0L && coreUnavailablePct >= props.getEngineUnavailableCritPercent()) {
+            status = "critical";
+            reason = "core_engines_unavailable_critical";
+        } else if (totalUnavailableMax >= props.getEngineUnavailableWarnCount() || degradedMax > 0L) {
+            status = "degraded";
+            reason = totalUnavailableMax >= props.getEngineUnavailableWarnCount()
+                    ? "engine_unavailable_warn"
+                    : "engine_degraded_warn";
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("key", "engines");
+        out.put("title", "防护与扫描引擎运行态");
+        out.put("status", status);
+        out.put("reason", reason);
+        out.put("onlineHosts", onlineHosts);
+        out.put("unavailableHosts", totalUnavailableMax);
+        out.put("degradedHosts", degradedMax);
+        out.put("coreUnavailablePercent", coreUnavailablePct);
+        out.put("affectedEngines", affected);
+        out.put("summary", "在线主机 " + onlineHosts + "，不可用峰值 " + totalUnavailableMax + "，降级峰值 " + degradedMax);
+        out.put("runbook", "前往“实时防护”与“病毒查杀/XCCDF”查看具体主机引擎依赖失败原因与策略应用状态。");
+        return out;
+    }
+
+    private Map<String, Object> checkBackup() {
+        String configured = props.getBackupStatusFile() == null ? "" : props.getBackupStatusFile().trim();
+        if (configured.isEmpty()) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("key", "backup");
+            out.put("title", "整套备份与恢复点");
+            out.put("status", "external");
+            out.put("reason", "host_watchdog_managed");
+            out.put("ageMinutes", -1L);
+            out.put("summary", "未挂载宿主机备份状态文件；由宿主机独立看门狗 deploy/health_watchdog.py 巡检");
+            out.put("runbook", "在 Linux Compose 宿主机启用 alinksec-backup.timer 与 alinksec-watchdog.timer（可选 --write-backup-status-file）。");
+            return out;
+        }
+
+        Path path = Path.of(configured);
+        try {
+            if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+                    || Files.size(path) > MAX_BACKUP_STATUS_BYTES) {
+                return backupFailure("backup_status_file_invalid", "备份状态文件不存在、为符号链接或超出大小限制", -1L, 0L, false);
+            }
+            JsonNode node = JsonUtils.read(Files.readString(path, StandardCharsets.UTF_8));
+            if (!node.isObject()) {
+                return backupFailure("backup_status_malformed", "备份状态文件 JSON 格式无效", -1L, 0L, false);
+            }
+            String reportedStatus = node.path("status").asText("unknown");
+            long failures = node.path("failures").asLong(0L);
+            boolean interruptedJournal = node.path("interruptedJournal").asBoolean(false);
+            String lastSuccessAt = node.path("lastSuccessAt").asText("");
+            long ageMinutes = -1L;
+            if (!lastSuccessAt.isBlank()) {
+                Instant last = Instant.parse(lastSuccessAt);
+                ageMinutes = Math.max(0L, Duration.between(last, clock.instant()).toMinutes());
+            }
+
+            String status = "ok";
+            String reason = "backup_healthy";
+            if (interruptedJournal || failures > 0L || "critical".equalsIgnoreCase(reportedStatus)
+                    || (ageMinutes >= 0L && ageMinutes > props.getBackupMaxAgeMinutes())
+                    || (lastSuccessAt.isBlank() && !"ok".equalsIgnoreCase(reportedStatus))) {
+                status = "critical";
+                if (interruptedJournal) {
+                    reason = "backup_interrupted_journal";
+                } else if (failures > 0L) {
+                    reason = "backup_consecutive_failures";
+                } else if (ageMinutes > props.getBackupMaxAgeMinutes()) {
+                    reason = "backup_stale";
+                } else {
+                    reason = "backup_status_critical";
+                }
+            } else if ("degraded".equalsIgnoreCase(reportedStatus)) {
+                status = "degraded";
+                reason = "backup_status_degraded";
+            }
+
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("key", "backup");
+            out.put("title", "整套备份与恢复点");
+            out.put("status", status);
+            out.put("reason", reason);
+            out.put("failures", failures);
+            out.put("interruptedJournal", interruptedJournal);
+            out.put("lastSuccessAt", lastSuccessAt);
+            out.put("ageMinutes", ageMinutes);
+            out.put("summary", "最近成功 " + (ageMinutes >= 0L ? ageMinutes + " 分钟前" : "未知")
+                    + "，连续失败 " + failures + (interruptedJournal ? "，存在未恢复维护日志" : ""));
+            out.put("runbook", "检查 deploy/backup_schedule.py list 与 journalctl -u alinksec-backup.service；若存在中断维护日志先执行 operations.py recover --yes。");
+            return out;
+        } catch (Exception failure) {
+            return backupFailure("backup_status_unreadable", "读取宿主机备份状态失败", -1L, 0L, false);
+        }
+    }
+
+    private static Map<String, Object> backupFailure(String reason, String summary, long ageMinutes,
+                                                     long failures, boolean interruptedJournal) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("key", "backup");
+        out.put("title", "整套备份与恢复点");
+        out.put("status", "critical");
+        out.put("reason", reason);
+        out.put("failures", failures);
+        out.put("interruptedJournal", interruptedJournal);
+        out.put("ageMinutes", ageMinutes);
+        out.put("summary", summary);
+        out.put("runbook", "检查宿主机 alinksec-watchdog 与备份状态文件挂载权限及路径。");
+        return out;
+    }
+
+    public static List<DiskStoreUsage> defaultDiskProbe(List<Path> paths) {
+        List<DiskStoreUsage> usages = new ArrayList<>();
+        Set<String> seenStores = new LinkedHashSet<>();
+        for (Path raw : paths) {
+            if (raw == null) {
+                continue;
+            }
+            Path normalized = raw.toAbsolutePath().normalize();
+            Path existing = normalized;
+            while (existing != null && !Files.exists(existing)) {
+                existing = existing.getParent();
+            }
+            if (existing == null || !Files.exists(existing)) {
+                usages.add(new DiskStoreUsage(normalized.toString(), "unknown", 0L, 0L, 100, 0L, "path_unavailable"));
+                continue;
+            }
+            try {
+                FileStore fs = Files.getFileStore(existing);
+                String storeId = fs.name() + "|" + fs.type();
+                if (!seenStores.add(storeId)) {
+                    continue;
+                }
+                long total = fs.getTotalSpace();
+                long usable = fs.getUsableSpace();
+                long used = Math.max(0L, total - usable);
+                int usedPercent = total <= 0L ? 100 : (int) Math.min(100L, Math.round(used * 100.0 / total));
+                long usableMb = usable / (1024L * 1024L);
+                usages.add(new DiskStoreUsage(existing.toString(), fs.name(), total, usable, usedPercent, usableMb, ""));
+            } catch (IOException ioe) {
+                usages.add(new DiskStoreUsage(normalized.toString(), "unknown", 0L, 0L, 100, 0L, "filestore_io_error"));
+            }
+        }
+        return usages;
+    }
+
+    private static int statusCode(String status) {
+        return switch (status) {
+            case "ok" -> 0;
+            case "degraded" -> 1;
+            case "critical" -> 2;
+            case "external" -> -1;
+            default -> 2;
+        };
+    }
+
+    private static long asLong(Object value) {
+        return asLong(value, 0L);
+    }
+
+    private static long asLong(Object value, long fallback) {
+        return value instanceof Number n ? n.longValue() : fallback;
+    }
+}

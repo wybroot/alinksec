@@ -1,0 +1,16 @@
+[Unit]
+Description=ALinkSec external platform health and backup watchdog
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+WorkingDirectory=/opt/alinksec
+# Place sensitive URLs/tokens in root-only 0600 files under /etc/alinksec/watchdog/
+# and pass --webhook-url-file / --heartbeat-url-file / --ca-cert as needed.
+EnvironmentFile=-/etc/alinksec/watchdog.env
+ExecStart=/usr/bin/python3 -B /opt/alinksec/deploy/health_watchdog.py --state-dir /var/lib/alinksec-watchdog check --base-url https://127.0.0.1:8443 --ca-cert /etc/alinksec/ca.crt --disk-path /var/lib/docker --operations-state-dir /var/lib/alinksec-operations --syslog
+TimeoutStartSec=60
+StandardOutput=journal
+StandardError=journal

@@ -83,6 +83,7 @@ public class SecurityEventService {
             case "virus" -> "恶意文件检出";
             case "decoy_tamper" -> "勒索诱饵被触碰";
             case "ransom_behavior" -> "勒索加密行为";
+            case "platform_health" -> "平台运维健康";
             default -> "安全事件";
         };
         return "[" + type + "] " + (e.getRuleName().isBlank() ? e.getRuleId() : e.getRuleName());
@@ -117,6 +118,7 @@ public class SecurityEventService {
                 case "process" -> "process_key";
                 case "file_tamper" -> "path";
                 case "login_crack", "login_anomaly" -> "source_ip";
+                case "platform_health" -> "check";
                 default -> "";
             };
             String value = key.isEmpty() ? "" : JsonUtils.read(detailJson).path(key).asText();

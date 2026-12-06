@@ -1,0 +1,11 @@
+[Unit]
+Description=Run ALinkSec external health watchdog every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+RandomizedDelaySec=10
+Unit=alinksec-watchdog.service
+
+[Install]
+WantedBy=timers.target

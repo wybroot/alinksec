@@ -11,6 +11,7 @@ import {
 test('formatAuditAction maps known actions and falls back gracefully', () => {
   assert.equal(formatAuditAction({ action: 'protect_action', method: 'POST' }), '下发防护处置')
   assert.equal(formatAuditAction({ action: 'evidence_download', method: 'GET' }), '下载取证样本')
+  assert.equal(formatAuditAction({ action: 'ops_health_check', method: 'POST' }), '执行平台健康巡检')
   assert.equal(formatAuditAction({ action: 'custom_op', method: 'POST' }), 'custom_op')
   assert.equal(formatAuditAction({ method: 'DELETE' }), 'DELETE')
 })

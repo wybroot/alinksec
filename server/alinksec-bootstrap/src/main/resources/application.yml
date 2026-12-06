@@ -70,6 +70,12 @@ alinksec:
   upgrade:
     storage-dir: ${ALINKSEC_UPGRADE_DIR:./data/agent-upgrade}
     download-base-url: https://${ALINKSEC_SIG_BASE:127.0.0.1:8443}
+  ops-health:
+    enabled: ${ALINKSEC_OPS_HEALTH_ENABLED:true}
+    auto-alert-enabled: ${ALINKSEC_OPS_HEALTH_AUTO_ALERT:true}
+    poll-interval-ms: ${ALINKSEC_OPS_HEALTH_POLL_MS:60000}
+    backup-status-file: ${ALINKSEC_OPS_BACKUP_STATUS_FILE:}
+    backup-max-age-minutes: ${ALINKSEC_OPS_BACKUP_MAX_AGE_MINUTES:1500}
 
 logging:
   level:
