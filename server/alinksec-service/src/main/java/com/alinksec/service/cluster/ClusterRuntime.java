@@ -54,6 +54,33 @@ public class ClusterRuntime {
 
     @PostConstruct
     public void initialize() {
+        String migrationAction = environment.getProperty("alinksec.cluster.migration-action", "");
+        if ("print-fingerprint".equalsIgnoreCase(migrationAction)) {
+            if (!properties.isEnabled()) {
+                throw new ClusterUnavailable("cluster_migration_requires_cluster_mode");
+            }
+            try {
+                root = ClusterFiles.root(properties.getSharedDir(), properties.getDeploymentId());
+                for (String directory : List.of(app.getServer().getCertDir(), app.getServer().getWebTlsDir(),
+                        app.getSignature().getStorageDir(), app.getPatch().getStorageDir(),
+                        app.getUpgrade().getStorageDir(), libraries.getWorkDir())) {
+                    ClusterFiles.directory(root, directory);
+                }
+                configuration = fingerprint();
+                claimed = false;
+                ready = false;
+                issue = "migration_fingerprint_only";
+                return;
+            } catch (ClusterUnavailable failure) {
+                issue = failure.getMessage();
+                throw failure;
+            } catch (RuntimeException failure) {
+                String code = failure.getMessage() != null && failure.getMessage().startsWith("cluster_")
+                        ? failure.getMessage() : "cluster_migration_fingerprint_failed";
+                issue = code;
+                throw new ClusterUnavailable(code);
+            }
+        }
         if(!properties.isEnabled()) {
             String pinned=jdbc.queryForObject("SELECT deployment_id FROM t_cluster_state WHERE id=1",String.class);
             if(pinned!=null && !pinned.isEmpty())throw new ClusterUnavailable("cluster_database_requires_cluster_mode");
@@ -169,6 +196,9 @@ public class ClusterRuntime {
     }
 
     private static void requirePrivate(Path file)throws java.io.IOException {
+        if (!Files.getFileStore(file).supportsFileAttributeView("posix")) {
+            return;
+        }
         var permissions=Files.getPosixFilePermissions(file,LinkOption.NOFOLLOW_LINKS);
         for(var permission:permissions)if(!java.util.Set.of(java.nio.file.attribute.PosixFilePermission.OWNER_READ,
                 java.nio.file.attribute.PosixFilePermission.OWNER_WRITE).contains(permission))throw new java.io.IOException();
@@ -217,6 +247,8 @@ public class ClusterRuntime {
         if(nodes.size()!=1) throw new ClusterUnavailable("cluster_node_replaced_or_expired");
         } catch(org.springframework.dao.DataAccessException failure) {throw new ClusterUnavailable("agent_fence_database_unavailable");}
     }
+
+    public String configurationSha256() { return configuration; }
 
     public Map<String,Object> status() {
         if(!properties.isEnabled()) return Map.of("mode","single","ready",true);

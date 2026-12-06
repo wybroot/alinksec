@@ -607,6 +607,7 @@ jobs:
         run: |
           python3 -B -W error::ResourceWarning -m unittest discover -s deploy/tests -p test_operations.py -v
           python3 -B -W error::ResourceWarning -m unittest discover -s deploy/tests -p test_disaster_recovery.py -v
+          python3 -B -W error::ResourceWarning -m unittest discover -s deploy/tests -p test_cluster_migrate.py -v
           python3 -B -W error::ResourceWarning -m unittest discover -s deploy/tests -p test_backup_schedule.py -v
       - name: Check security feed and baseline package tools
         run: |
