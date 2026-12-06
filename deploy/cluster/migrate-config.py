@@ -309,7 +309,10 @@ def _safe_shared_file(shared_dir, rel):
     target = shared_dir / rel
     if target.exists():
         require(not target.is_symlink() and target.is_file(), f'Managed file is symbolic or not regular: {rel}')
-        require(target.resolve().is_relative_to(shared_dir.resolve()), f'Managed file escapes shared dir: {rel}')
+        try:
+            target.resolve().relative_to(shared_dir.resolve())
+        except ValueError as err:
+            raise MigrationError(f'Managed file escapes shared dir: {rel}') from err
     return target
 
 
@@ -452,7 +455,15 @@ class ClusterMigrator:
             ]
         completed = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env, check=False)
         if completed.returncode != 0:
-            raise MigrationError('Authoritative Java fingerprint verification failed (target config rejected)')
+            raw_diag = (completed.stdout or '') + '\n' + (completed.stderr or '')
+            codes = []
+            for code in re.findall(r'\b(?:cluster|jwt)_[a-z0-9_]+\b', raw_diag):
+                if code not in codes:
+                    codes.append(code)
+                if len(codes) >= 5:
+                    break
+            suffix = (': ' + ', '.join(codes)) if codes else ''
+            raise MigrationError(f'Authoritative Java fingerprint verification failed (target config rejected{suffix})')
         for line in reversed(completed.stdout.splitlines()):
             if line.startswith('CLUSTER_FINGERPRINT_JSON:'):
                 payload = json.loads(line.split(':', 1)[1])

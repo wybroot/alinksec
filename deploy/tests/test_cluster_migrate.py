@@ -173,8 +173,9 @@ class ClusterMigrateTests(unittest.TestCase):
             (self.shared / 'jwt.secret.previous').read_text().strip(),
             'initial-jwt-secret-0123456789abcdef0123456789',
         )
-        self.assertEqual(stat.S_IMODE((self.shared / 'jwt.secret').stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE((self.shared / 'jwt.secret.previous').stat().st_mode), 0o600)
+        if os.name != 'nt':
+            self.assertEqual(stat.S_IMODE((self.shared / 'jwt.secret').stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE((self.shared / 'jwt.secret.previous').stat().st_mode), 0o600)
         self.assertEqual(self.pg.sha, summary['newSha256'])
         self.assertEqual(self.redis_store[f'alinksec:{self.deployment_id}:configuration'], summary['newSha256'])
         self.assertEqual(self.pg.counts['t_command'], 12)

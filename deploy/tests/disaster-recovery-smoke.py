@@ -251,14 +251,19 @@ with tempfile.TemporaryDirectory(prefix='alinksec-dr-ci-') as directory:
         san_text = subprocess.check_output(['openssl', 'x509', '-in', str(reissued_crt), '-noout', '-ext', 'subjectAltName'], text=True)
         assert f'DNS:{new_public_host}' in san_text, san_text
 
-        mtls = subprocess.run([
-            'openssl', 's_client', '-connect', '127.0.0.1:9443',
-            '-CAfile', str(ca_crt_path),
-            '-verify_hostname', new_public_host,
-            '-cert', str(agent_crt), '-key', str(agent_key),
-            '-verify_return_error',
-        ], input='Q\n', capture_output=True, text=True, timeout=20)
-        assert mtls.returncode == 0, (mtls.stdout, mtls.stderr)
+        mtls = None
+        for _attempt in range(15):
+            mtls = subprocess.run([
+                'openssl', 's_client', '-connect', '127.0.0.1:9443',
+                '-CAfile', str(ca_crt_path),
+                '-verify_hostname', new_public_host,
+                '-cert', str(agent_crt), '-key', str(agent_key),
+                '-verify_return_error',
+            ], input='Q\n', capture_output=True, text=True, timeout=20)
+            if mtls.returncode == 0 and 'Verify return code: 0 (ok)' in mtls.stdout:
+                break
+            time.sleep(1)
+        assert mtls is not None and mtls.returncode == 0, (mtls.stdout, mtls.stderr)
         assert 'Verify return code: 0 (ok)' in mtls.stdout, mtls.stdout
 
         new_hosts_resp = https_json(

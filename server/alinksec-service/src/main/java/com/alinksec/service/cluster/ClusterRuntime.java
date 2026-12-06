@@ -46,10 +46,11 @@ public class ClusterRuntime {
                           DataSource dataSource,CertService certificates,AlinkSecProperties app,
                           LibraryProperties libraries,BaselineUpstreamProperties upstream,Environment environment,
                           RedisLeases redis,RabbitTransport rabbit) {
-        this.properties=properties;this.jdbc=jdbc;this.transaction=new TransactionTemplate(manager);
+        this.properties=properties;this.jdbc=jdbc;
+        this.transaction=manager==null?null:new TransactionTemplate(manager);
         this.dataSource=dataSource;this.app=app;this.libraries=libraries;this.upstream=upstream;
         this.environment=environment;this.redis=redis;this.rabbit=rabbit;
-        transaction.setTimeout(5);
+        if(this.transaction!=null)this.transaction.setTimeout(5);
     }
 
     @PostConstruct
