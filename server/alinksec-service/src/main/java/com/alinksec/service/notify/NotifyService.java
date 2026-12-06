@@ -61,7 +61,8 @@ public class NotifyService {
         var alerts = jdbc.queryForList("SELECT * FROM v_alert_severity WHERE alert_no=?", alertNo);
         if (alerts.isEmpty()) return;
         var alert = alerts.getFirst();
-        if("host_offline".equals(alert.get("event_type")) && ((Number)alert.get("status")).intValue()>=2)return;
+        if(("host_offline".equals(alert.get("event_type")) || "platform_health".equals(alert.get("event_type")))
+                && ((Number)alert.get("status")).intValue()>=2)return;
         int severity = ((Number) alert.get("severity_level")).intValue();
         // Snapshot eligible channels before delivery. A later channel change only
         // affects future alerts, rather than unexpectedly replaying old alerts.

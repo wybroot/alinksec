@@ -61,6 +61,8 @@ export async function downloadRawLogs(ids, format) {
 
 export const fetchClusterStatus = () => get('/api/cluster')
 export const retryClusterReport = (id, body) => post(`/api/cluster/reports/${encodeURIComponent(id)}/retry`, body)
+export const fetchOpsHealth = () => get('/api/ops/health')
+export const triggerOpsHealthCheck = () => post('/api/ops/health/check', {})
 
 export const fetchEvidence = () => get('/api/evidence')
 export const fetchEvidenceTargets = () => get('/api/evidence/targets')

@@ -38,7 +38,8 @@ export const ACTION_LABELS = {
   notify_channel_update: '修改告警通道',
   notify_channel_delete: '删除告警通道',
   source_policy_update: '变更情报源策略',
-  cve_decision: '变更漏洞声明'
+  cve_decision: '变更漏洞声明',
+  ops_health_check: '执行平台健康巡检'
 }
 
 export function formatAuditAction(row) {

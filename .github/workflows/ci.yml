@@ -609,6 +609,7 @@ jobs:
           python3 -B -W error::ResourceWarning -m unittest discover -s deploy/tests -p test_disaster_recovery.py -v
           python3 -B -W error::ResourceWarning -m unittest discover -s deploy/tests -p test_cluster_migrate.py -v
           python3 -B -W error::ResourceWarning -m unittest discover -s deploy/tests -p test_backup_schedule.py -v
+          python3 -B -W error::ResourceWarning -m unittest discover -s deploy/tests -p test_health_watchdog.py -v
       - name: Check security feed and baseline package tools
         run: |
           python3 -B -m unittest discover -s deploy/tests -p 'test_*_tools.py' -v
@@ -1368,6 +1369,12 @@ jobs:
           docker compose cp server:/app/data/certs/server.crt "$RUNNER_TEMP/alinksec-server.crt"
           openssl x509 -in "$RUNNER_TEMP/alinksec-server.crt" -noout -ext subjectAltName |
             grep -F "DNS:$HOST_IP"
+      - name: Check platform ops health API and independent external watchdog
+        timeout-minutes: 5
+        run: python3 -B deploy/tests/health-watchdog-smoke.py
+        env:
+          ALINKSEC_SMOKE_ALLOW_FIXTURES: 'true'
+          ALINKSEC_SMOKE_CA_FILE: ${{ runner.temp }}/alinksec-ca.crt
       - name: Check PostgreSQL API contracts
         run: node --test --test-concurrency=1 deploy/tests/api-smoke.test.mjs
         env:
