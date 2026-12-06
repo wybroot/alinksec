@@ -36,6 +36,7 @@
       <el-table-column prop="approver" label="指定审批账号" min-width="140" />
       <el-table-column label="操作" width="220"><template #default="{ row }"><el-button link @click="details(row)">详情</el-button><el-button v-if="canApprove(row)" link type="warning" :disabled="busy" @click="approve(row)">审批安装</el-button><el-button v-if="canCancel(row)" link :disabled="busy" @click="cancel(row)">取消</el-button><el-button v-if="Number(row.status) === 5 && ownsTask(row)" link :disabled="busy" @click="endReview(row)">结束复核</el-button></template></el-table-column>
     </el-table></div>
+    <el-pagination v-if="taskTotal > taskSize" v-model:current-page="taskPage" :page-size="taskSize" :total="taskTotal" layout="total, prev, pager, next" @current-change="loadTasks" />
 
     <el-dialog v-model="formVisible" title="Windows 更新安装审批" width="min(620px, calc(100% - 24px))">
       <p>{{ target?.update.title }}</p><p class="identity">{{ target?.update.update_id }} · 修订 {{ target?.update.revision }}</p>
@@ -59,7 +60,7 @@ import { ElMessageBox } from 'element-plus'
 import { getUser, fetchWindowsUpdateHosts, fetchWindowsUpdateCandidates, scanWindowsUpdates, createWindowsUpdateTask, fetchFixApprovers, fetchFixTasks, fetchFixTaskRecords, approveFixTask, cancelFixTask, endWindowsUpdateReview } from '../api'
 const user = getUser(), readOnly = user?.role === 'viewer'
 const hosts = ref([]), total = ref(0), page = ref(1), loading = ref(false), error = ref(''), notice = ref(''), busy = ref(false)
-const selected = ref(null), candidates = ref([]), candidateLoading = ref(false), candidateError = ref(''), tasks = ref([]), taskError = ref('')
+const selected = ref(null), candidates = ref([]), candidateLoading = ref(false), candidateError = ref(''), tasks = ref([]), taskPage = ref(1), taskSize = 20, taskTotal = ref(0), taskError = ref('')
 const formVisible = ref(false), target = ref(null), targetAgent = ref(''), approvers = ref([]), approver = ref(''), window = ref([]), formError = ref('')
 const detailVisible = ref(false), records = ref([]), detailError = ref('')
 const stateLabel = { unknown: '尚未发现', unsupported: 'Agent 未支持', offline: '主机离线', pending: '发现中', complete: '发现完成', failed: '发现失败', stale: '发现已过期' }
@@ -97,7 +98,7 @@ async function submit() {
   try { const [start, end] = window.value || []; await createWindowsUpdateTask({ items: [{ agentId: targetAgent.value, candidateId: target.value.id }], approver: approver.value, windowStart: start?.toISOString(), windowEnd: end?.toISOString() }); formVisible.value = false; notice.value = 'Windows 更新任务已提交指定账号审批'; await loadTasks() }
   catch (e) { formError.value = e.message || '任务创建失败' } finally { busy.value = false }
 }
-async function loadTasks() { taskError.value = ''; try { const data = await fetchFixTasks(); tasks.value = (data.list || []).filter(t => String(t.task_no).startsWith('WU')) } catch (e) { taskError.value = e.message || '任务列表加载失败'; tasks.value = [] } }
+async function loadTasks() { taskError.value = ''; try { const data = await fetchFixTasks({ page: taskPage.value, size: taskSize, taskNoPrefix: 'WU' }); const list = (data.list || []).filter(t => String(t.task_no).startsWith('WU')); tasks.value = list; taskTotal.value = Number(data.total ?? list.length) } catch (e) { taskError.value = e.message || '任务列表加载失败'; tasks.value = []; taskTotal.value = 0 } }
 async function approve(row) { busy.value = true; taskError.value = ''; try { await ElMessageBox.confirm('确认批准该精确更新目标，进入维护窗口后执行安装？', '审批 Windows 更新', { confirmButtonText: '批准安装', cancelButtonText: '取消' }); await approveFixTask(row.id); notice.value = '安装审批已提交，请查看任务状态'; await loadTasks() } catch (e) { if (e !== 'cancel' && e !== 'close') taskError.value = e.message || '审批失败' } finally { busy.value = false } }
 async function cancel(row) { busy.value = true; taskError.value = ''; try { const { value } = await ElMessageBox.prompt('填写取消原因。已送出的安装指令不能撤回。', '取消更新任务', { inputValidator: v => v?.trim().length >= 2 || '至少填写两个字' }); await cancelFixTask(row.id, value); await loadTasks() } catch (e) { if (e !== 'cancel' && e !== 'close') taskError.value = e.message || '取消失败' } finally { busy.value = false } }
 async function endReview(row) { busy.value = true; taskError.value = ''; try { const { value } = await ElMessageBox.prompt('请先人工检查主机。此操作仅结束平台跟踪，不中止后台安装，也不确认更新完成。填写检查与处置说明：', '结束更新复核', { inputValidator: v => v?.trim().length >= 4 || '至少填写四个字的检查说明' }); await endWindowsUpdateReview(row.id, value); await loadTasks() } catch (e) { if (e !== 'cancel' && e !== 'close') taskError.value = e.message || '结束复核失败' } finally { busy.value = false } }

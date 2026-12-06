@@ -7,6 +7,11 @@
  * ===================================================================== */
 
 import { readRuleEvidence } from '../utils/vulnerabilityEvidence.js'
+import {
+  setOpenAlertCount,
+  decrementOpenAlertCount,
+  resetOpenAlertCount,
+} from '../utils/alertBadge.js'
 
 const TOKEN_KEY = 'alinksec_token'
 const USER_KEY = 'alinksec_user'
@@ -22,6 +27,7 @@ export function setSession(token, user) {
 export function clearSession() {
   localStorage.removeItem(TOKEN_KEY)
   localStorage.removeItem(USER_KEY)
+  resetOpenAlertCount()
 }
 
 async function request(path, options = {}) {
@@ -239,6 +245,7 @@ export async function fetchDashboard() {
     get('/api/dashboard/top-hosts?limit=5'),
   ])
   const s = summary || {}
+  if (s.alerts?.open !== undefined && s.alerts?.open !== null) setOpenAlertCount(s.alerts.open)
   const sevMap = {}
   for (const row of s.alerts?.bySeverity || []) sevMap[Number(row.severity)] = Number(row.count)
   const critical = (sevMap[4] ?? 0) + (sevMap[5] ?? 0)
@@ -271,6 +278,7 @@ export async function fetchDashboard() {
       count: Number(t.count || 0),
       handled: Number(t.handled || 0),
     })),
+    eventsTotal: Number(events?.total ?? (events?.list || []).length),
     events: (events?.list || []).map((a) => ({
       id: a.id,
       time: fmtTime(a.last_time),
@@ -331,6 +339,7 @@ export async function fetchScreen(signal) {
     get('/api/protect/status', { signal }),
   ])
   const s = summary || {}
+  if (s.alerts?.open !== undefined && s.alerts?.open !== null) setOpenAlertCount(s.alerts.open)
   const sevMap = {}
   for (const row of s.alerts?.bySeverity || []) sevMap[Number(row.severity)] = Number(row.count)
   const critical = (sevMap[4] ?? 0) + (sevMap[5] ?? 0)
@@ -522,17 +531,53 @@ export async function fetchGroups() {
   return (list || []).map((g) => g.name)
 }
 
+export async function fetchHostSoftware(agentId, { keyword = '', page = 1, size = 100 } = {}) {
+  const params = new URLSearchParams({
+    page: String(Math.max(1, Number(page) || 1)),
+    size: String(Math.max(1, Math.min(Number(size) || 100, 500))),
+  })
+  if (keyword && keyword.trim()) params.set('keyword', keyword.trim())
+  const headers = { 'Content-Type': 'application/json' }
+  const token = getToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+  const res = await fetch(`/api/hosts/${encodeURIComponent(agentId)}/software?${params.toString()}`, { headers })
+  if (res.status === 401) {
+    clearSession()
+    location.href = '/login'
+    throw new Error('登录已过期')
+  }
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok || body.code !== 0) {
+    throw new Error(body.msg || `请求失败(${res.status})`)
+  }
+  const data = body.data
+  const list = Array.isArray(data) ? data : (data?.list || [])
+  const rawTotal = res.headers?.get?.('X-Total-Count')
+  const parsedTotal = rawTotal !== null && rawTotal !== undefined && rawTotal !== '' ? Number(rawTotal) : null
+  const total = parsedTotal !== null && Number.isFinite(parsedTotal) ? parsedTotal : null
+  return { list, total }
+}
+
 export async function fetchHostDetail(agentId) {
-  const [detail, software, ports, processes, accounts, containers, disks] = await Promise.all([
+  const [detail, sw, ports, processes, accounts, containers, disks] = await Promise.all([
     get(`/api/hosts/${agentId}`),
-    get(`/api/hosts/${agentId}/software?page=1&size=500`),
+    fetchHostSoftware(agentId, { page: 1, size: 100 }),
     get(`/api/hosts/${agentId}/ports`),
     get(`/api/hosts/${agentId}/processes`),
     get(`/api/hosts/${agentId}/accounts`),
     get(`/api/hosts/${agentId}/containers`),
     get(`/api/hosts/${agentId}/disks`),
   ])
-  return { detail, software, ports, processes, accounts, containers, disks }
+  return {
+    detail,
+    software: sw.list,
+    softwareTotal: sw.total ?? (detail?.software_count != null ? Number(detail.software_count) : null),
+    ports,
+    processes,
+    accounts,
+    containers,
+    disks,
+  }
 }
 
 /* ---------------- 基线 ---------------- */
@@ -591,8 +636,15 @@ export async function createFixTask(items, name) {
   return post('/api/fix/tasks', { items, name })
 }
 
-export async function fetchFixTasks() {
-  return get('/api/fix/tasks?page=1&size=50')
+export async function fetchFixTasks({ page = 1, size = 20, taskNoPrefix = '' } = {}) {
+  const params = new URLSearchParams({
+    page: String(Math.max(1, Number(page) || 1)),
+    size: String(Math.max(1, Math.min(Number(size) || 20, 100))),
+  })
+  if (taskNoPrefix && String(taskNoPrefix).trim()) {
+    params.set('taskNoPrefix', String(taskNoPrefix).trim())
+  }
+  return get(`/api/fix/tasks?${params.toString()}`)
 }
 
 export async function fetchFixTaskRecords(taskId) {
@@ -643,7 +695,7 @@ export async function importPatch(formData) {
 /* ---------------- 漏洞 ---------------- */
 
 export async function fetchVulns() {
-  const size = 200
+  const size = 100
   const first = await get(`/api/vuln/findings?page=1&size=${size}`)
   const list = [...(first?.list || [])]
   for (let page = 2; list.length < Number(first?.total || 0); page += 1) {
@@ -720,12 +772,20 @@ export const fetchVulnerabilityHistory = (status = 3, page = 1) => get(`/api/vul
 export const fetchVulnerabilityCoverage = (page = 1, size = 20) => get(`/api/vuln/coverage?${new URLSearchParams({ page, size })}`)
 export const fetchPackageAssessments = (agentId, page = 1, keyword = '') => get(`/api/vuln/coverage/${encodeURIComponent(agentId)}/packages?${new URLSearchParams({ page, size: 20, keyword })}`)
 
-export async function fetchWeakpwds() {
-  return get('/api/vuln/weakpwds?page=1&size=100')
+export async function fetchWeakpwds(page = 1, size = 20) {
+  const params = new URLSearchParams({
+    page: String(Math.max(1, Number(page) || 1)),
+    size: String(Math.max(1, Math.min(Number(size) || 20, 100))),
+  })
+  return get(`/api/vuln/weakpwds?${params.toString()}`)
 }
 
-export async function fetchVulnTasks() {
-  return get('/api/vuln/tasks?page=1&size=50')
+export async function fetchVulnTasks(page = 1, size = 20) {
+  const params = new URLSearchParams({
+    page: String(Math.max(1, Number(page) || 1)),
+    size: String(Math.max(1, Math.min(Number(size) || 20, 100))),
+  })
+  return get(`/api/vuln/tasks?${params.toString()}`)
 }
 
 export async function createScanTask(agentIds, opts) {
@@ -738,8 +798,15 @@ export async function createScanTask(agentIds, opts) {
   })
 }
 
-export async function fetchPortFindings(riskyOnly) {
-  return get(`/api/vuln/ports?page=1&size=200${riskyOnly ? '&risky=true' : ''}`)
+export async function fetchPortFindings(options = false) {
+  const opts = typeof options === 'boolean' ? { risky: options } : (options || {})
+  const params = new URLSearchParams({
+    page: String(Math.max(1, Number(opts.page) || 1)),
+    size: String(Math.max(1, Math.min(Number(opts.size) || 20, 100))),
+  })
+  if (opts.risky) params.set('risky', 'true')
+  if (opts.keyword && String(opts.keyword).trim()) params.set('keyword', String(opts.keyword).trim())
+  return get(`/api/vuln/ports?${params.toString()}`)
 }
 
 export async function fetchAgentsForSelect() {
@@ -751,14 +818,21 @@ export async function fetchAgentsForSelect() {
 
 const VIRUS_STATUS = { 0: 'todo', 1: 'quarantined', 2: 'deleted', 3: 'restored', 4: 'whitelisted' }
 
-export async function fetchVirus(status) {
-  const qs = status !== '' && status != null ? `?status=${status}&page=1&size=100` : '?page=1&size=100'
+export async function fetchVirus(status, { page = 1, size = 20 } = {}) {
+  const params = new URLSearchParams({
+    page: String(Math.max(1, Number(page) || 1)),
+    size: String(Math.max(1, Math.min(Number(size) || 20, 100))),
+  })
+  if (status !== '' && status !== null && status !== undefined) {
+    params.set('status', String(status))
+  }
   const [stats, findings, dbVersions] = await Promise.all([
     get('/api/virus/stats'),
-    get('/api/virus/findings' + qs),
+    get(`/api/virus/findings?${params.toString()}`),
     get('/api/virus/db'),
   ])
   const db = (dbVersions || [])[0]
+  const list = findings?.list || []
   return {
     db: {
       version: db?.db_version || '未导入',
@@ -772,7 +846,8 @@ export async function fetchVirus(status) {
       todo: Number(stats?.todo || 0),
       realtime: stats?.realtime || {},
     },
-    findings: (findings?.list || []).map((f) => ({
+    findingsTotal: Number(findings?.total ?? list.length),
+    findings: list.map((f) => ({
       id: f.id,
       path: f.path,
       name: f.name,
@@ -815,8 +890,12 @@ export async function pushVirusDb() {
   return post('/api/virus/db/push', {})
 }
 
-export async function fetchVirusTasks() {
-  return get('/api/virus/tasks?page=1&size=50')
+export async function fetchVirusTasks(page = 1, size = 20) {
+  const params = new URLSearchParams({
+    page: String(Math.max(1, Number(page) || 1)),
+    size: String(Math.max(1, Math.min(Number(size) || 20, 100))),
+  })
+  return get(`/api/virus/tasks?${params.toString()}`)
 }
 
 export const fetchVirusTaskEvidence = id => get(`/api/virus/tasks/${id}/evidence`)
@@ -1000,12 +1079,16 @@ export async function fetchAlertPage({page=1,size=100,tab='all'}={}) {
     action: a.action_taken || '',
     detail: parseAlertDetail(a.detail),
   }))
-  return {list,total:Number(data?.total ?? list.length)}
+  const total = Number(data?.total ?? list.length)
+  if (tab === 'open') setOpenAlertCount(total)
+  return { list, total }
 }
 export async function fetchAlerts(options) {return (await fetchAlertPage(options)).list}
 
 export async function handleAlert(id, remark) {
-  return post(`/api/alerts/${id}/handle`, { remark })
+  const result = await post(`/api/alerts/${id}/handle`, { remark })
+  decrementOpenAlertCount()
+  return result
 }
 
 export const fetchPatchReviewContext = (id, cveId) => get(`/api/fix/patches/${id}/review-context?cveId=${encodeURIComponent(cveId)}`)

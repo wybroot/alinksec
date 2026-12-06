@@ -106,6 +106,7 @@
 
     <!-- 修复任务记录 -->
     <el-dialog v-model="fixTasks.visible" title="修复任务记录" width="min(1100px, calc(100% - 24px))">
+      <el-alert v-if="fixTasks.error" :title="fixTasks.error" type="error" :closable="false" style="margin-bottom:8px" />
       <el-table :data="fixTasks.list" stripe max-height="440">
         <el-table-column prop="task_no" label="任务号" width="160" />
         <el-table-column label="类型" width="86">
@@ -141,6 +142,7 @@
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination v-if="fixTasks.total > 0" v-model:current-page="fixTasks.page" :page-size="fixTasks.size" :total="fixTasks.total" layout="total, prev, pager, next" style="margin-top:12px" @current-change="loadFixTasks" />
     </el-dialog>
 
     <!-- 修复明细 -->
@@ -164,13 +166,14 @@
     <!-- 补丁仓库 -->
     <el-dialog v-model="patchDlg.visible" title="离线补丁仓库" width="min(1100px, calc(100vw - 24px))">
       <div class="toolbar">
-        <el-select v-model="patchDlg.osType" clearable placeholder="系统" style="width:120px" @change="loadPatches">
+        <el-select v-model="patchDlg.osType" clearable placeholder="系统" style="width:120px" @change="resetAndLoadPatches">
           <el-option label="Linux" :value="1" /><el-option label="Windows" :value="2" />
         </el-select>
-        <el-input v-model="patchDlg.keyword" placeholder="包名/版本" clearable style="width:180px" @keyup.enter="loadPatches" />
+        <el-input v-model="patchDlg.keyword" placeholder="包名/版本" clearable style="width:180px" @keyup.enter="resetAndLoadPatches" @clear="resetAndLoadPatches" />
         <div class="spacer"></div>
         <el-button type="primary" plain @click="patchImport.visible = true">导入补丁包</el-button>
       </div>
+      <el-alert v-if="patchDlg.error" :title="patchDlg.error" type="error" :closable="false" style="margin-bottom:8px" />
       <el-table :data="patchDlg.list" stripe max-height="380">
         <el-table-column label="系统" width="110">
           <template #default="{ row }">{{ row.os_type === 1 ? 'Linux' : 'Windows' }}{{ row.os_version ? ' / ' + row.os_version : '' }}</template>
@@ -197,6 +200,7 @@
           <template #default="{ row }"><span class="mono" style="font-size:11px">{{ String(row.sha256 || '').slice(0, 16) }}…</span></template>
         </el-table-column>
       </el-table>
+      <el-pagination v-if="patchDlg.total > 0" v-model:current-page="patchDlg.page" :page-size="patchDlg.size" :total="patchDlg.total" layout="total, prev, pager, next" style="margin-top:12px" @current-change="loadPatches" />
     </el-dialog>
 
     <!-- 导入补丁 -->
@@ -379,7 +383,7 @@ async function approveTask(row) {
     const res = await approveFixTask(row.id)
     const state = res?.state === 'waiting_window' ? '已审批，等待维护窗口自动派发' : '已审批并加入派发队列'
     msg(`任务 ${row.task_no} ${state}`)
-    openFixTasks()
+    loadFixTasks()
   } catch (e) {
     msg(e.message || '审批失败', 'error')
   }
@@ -391,26 +395,36 @@ const canCancel = row => canWriteFix() && actorId() > 0 && [Number(row.approver_
 async function cancelTask(row) {
   try {
     const { value } = await ElMessageBox.prompt('填写原因。仅能取消尚未送出的任务；已开始的安装需要查看结果并人工处理。', '取消软件包修复', { inputValidator: value => value?.trim()?.length >= 2 || '请填写至少 2 字原因' })
-    await cancelFixTask(row.id, value); msg('任务已取消，待推指令和下载凭证已停止'); await openFixTasks()
+    await cancelFixTask(row.id, value); msg('任务已取消，待推指令和下载凭证已停止'); await loadFixTasks()
   } catch (error) { if (error !== 'cancel' && error !== 'close') msg(error.message || '取消失败', 'error') }
 }
 
 /* ---------------- 补丁仓库 ---------------- */
 
-const patchDlg = reactive({ visible: false, list: [], osType: null, keyword: '' })
+const patchDlg = reactive({ visible: false, list: [], osType: null, keyword: '', page: 1, size: 20, total: 0, error: '' })
 const patchImport = reactive({ visible: false, loading: false, file: null, osType: 1, osVersion: '', pkgName: '', targetVersion: '', repoType: '', distroId: '', distroVersion: '', architecture: '' })
 
 async function openPatchRepo() {
   patchDlg.visible = true
+  patchDlg.page = 1
+  loadPatches()
+}
+
+function resetAndLoadPatches() {
+  patchDlg.page = 1
   loadPatches()
 }
 
 async function loadPatches() {
   try {
-    const res = await fetchPatches({ osType: patchDlg.osType, keyword: patchDlg.keyword })
-    patchDlg.list = res?.list || []
+    const res = await fetchPatches({ page: patchDlg.page, size: patchDlg.size, osType: patchDlg.osType, keyword: patchDlg.keyword })
+    const list = res?.list || []
+    patchDlg.list = list
+    patchDlg.total = Number(res?.total ?? list.length)
+    patchDlg.error = ''
   } catch (e) {
-    msg(e.message || '补丁清单加载失败', 'error')
+    patchDlg.error = e.message || '补丁清单加载失败'
+    msg(patchDlg.error, 'error')
   }
 }
 
@@ -474,18 +488,28 @@ async function revokeReview(row) {
   } catch (e) { if (e !== 'cancel' && e !== 'close') msg(e.message || '撤销失败', 'error') }
 }
 
-const fixTasks = reactive({ visible: false, list: [] })
+const fixTasks = reactive({ visible: false, list: [], page: 1, size: 20, total: 0, error: '' })
 const fixRecDlg = reactive({ visible: false, name: '', list: [], task: null })
+
+async function loadFixTasks() {
+  try {
+    const res = await fetchFixTasks({ page: fixTasks.page, size: fixTasks.size })
+    const list = res?.list || []
+    fixTasks.list = list
+    fixTasks.total = Number(res?.total ?? list.length)
+    fixTasks.error = ''
+  } catch (e) {
+    fixTasks.error = e.message || '修复任务加载失败'
+    msg(fixTasks.error, 'error')
+  }
+}
 
 async function openFixTasks() {
   fixTasks.visible = true
+  fixTasks.page = 1
   fixTasks.list = []
-  try {
-    const res = await fetchFixTasks()
-    fixTasks.list = res?.list || []
-  } catch (e) {
-    msg(e.message || '修复任务加载失败', 'error')
-  }
+  fixTasks.error = ''
+  await loadFixTasks()
 }
 
 async function viewFixRecords(row) {

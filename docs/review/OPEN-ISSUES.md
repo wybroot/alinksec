@@ -22,7 +22,8 @@
 | --- | --- | --- |
 | [BKL-026](backlog/BKL-026.md) | WAIT_VALIDATION | 已补 14 类静态矩阵和 SQL 探针；通用终态、业务收尾及中断执行的真实对账待验 |
 | BKL-039 | IN_PROGRESS | 已经 PR #68 合入 `main`（CI `47587105770` 27/27 通过）；跨主机异地实操待后续现场验收 |
-| BKL-055 | IN_PROGRESS | 分支 `feat/bkl-055-linux-writer-attribution` 实现 Linux `fanotify` + `pidfd` 归因；多发行版与现场效果验收待续 |
+| BKL-038 | IN_PROGRESS | 分支 `feat/bkl-038-console-pagination-badges` 实现控制台真实分页、总数、徽标与口径对齐；超大数据规模现场验收待续 |
+| BKL-055 | IN_PROGRESS | 已经 PR #71 合入 `main`（`ac141a98b6c969463be5636858ce2538ca6aed70`，CI `47676831518` 27/27 通过）；多发行版与现场效果验收待续 |
 | BKL-044～046 | WAIT_VALIDATION | 系统适配、规模稳定性及现场外部服务，保留用户延期范围 |
 
 其他能力与验收事项继续从 [85 号总台账](../85-设计目标覆盖与补齐总台账.md) 按需读取。

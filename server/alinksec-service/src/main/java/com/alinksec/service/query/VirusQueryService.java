@@ -4,6 +4,7 @@ import com.alinksec.service.config.DatabaseDialect;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,16 +44,22 @@ public class VirusQueryService {
     public Map<String, Object> findings(Integer status, String agentId, int page, int size) {
         page=Math.max(1,page); size=Math.max(1,Math.min(size,100));
         StringBuilder where = new StringBuilder(" WHERE 1=1");
+        List<Object> args = new ArrayList<>();
         if (status != null) {
-            where.append(" AND f.status = ").append(status);
+            where.append(" AND f.status = ?");
+            args.add(status);
         }
         if (agentId != null && !agentId.isBlank()) {
-            where.append(" AND f.agent_id = '").append(agentId.replace("'", "''")).append("'");
+            where.append(" AND f.agent_id = ?");
+            args.add(agentId.trim());
         }
         String cond = where.toString();
 
         Long total = jdbc.queryForObject(
-                "SELECT count(*) FROM t_virus_finding f" + cond, Long.class);
+                "SELECT count(*) FROM t_virus_finding f" + cond, Long.class, args.toArray());
+        List<Object> pageArgs = new ArrayList<>(args);
+        pageArgs.add(size);
+        pageArgs.add(com.alinksec.common.web.PageBounds.offset(page,size));
         List<Map<String, Object>> list = jdbc.queryForList("""
                 SELECT f.id, f.task_id, f.agent_id, a.hostname, f.path, f.name, f.sha256, f.size,
                        f.engine, f.severity, f.action_taken, f.status, f.created_at,f.quarantine_id,f.action_error,
@@ -62,7 +69,7 @@ public class VirusQueryService {
                        (SELECT count(*) FROM t_virus_whitelist w WHERE w.type='hash' AND lower(w.value)=lower(f.sha256)) AS hash_whitelisted,
                        a.virus_execution_contract
                 FROM t_virus_finding f LEFT JOIN t_agent a ON a.agent_id = f.agent_id""" + cond
-                + " ORDER BY f.created_at DESC LIMIT ? OFFSET ?", size, com.alinksec.common.web.PageBounds.offset(page,size));
+                + " ORDER BY f.created_at DESC, f.id DESC LIMIT ? OFFSET ?", pageArgs.toArray());
         Map<String, Object> result = new HashMap<>();
         result.put("list", list);
         result.put("total", total == null ? 0 : total);

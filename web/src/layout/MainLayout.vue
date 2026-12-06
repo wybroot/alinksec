@@ -27,7 +27,17 @@
           <el-button size="small" type="primary" plain @click="router.push('/screen')">
             <el-icon style="margin-right:4px"><DataLine /></el-icon>安全大屏
           </el-button>
-          <el-badge :value="17" :offset="[-2, 2]"><el-icon :size="18" color="#475569"><Bell /></el-icon></el-badge>
+          <button
+            type="button"
+            style="background:transparent;border:0;padding:0;cursor:pointer;display:inline-flex;align-items:center"
+            :title="openAlertCount != null ? `查看告警中心（待处置 ${openAlertCount} 条）` : '查看告警中心'"
+            :aria-label="openAlertCount != null ? `查看告警中心（待处置 ${openAlertCount} 条）` : '查看告警中心'"
+            @click="router.push('/alerts')"
+          >
+            <el-badge :value="openAlertCount ?? 0" :hidden="openAlertCount == null || openAlertCount <= 0" :max="99" :offset="[-2, 2]">
+              <el-icon :size="18" color="#475569"><Bell /></el-icon>
+            </el-badge>
+          </button>
           <el-dropdown>
             <span style="display:flex;align-items:center;gap:8px;cursor:pointer">
               <el-avatar :size="30" style="background:#2563eb">{{ (user?.username || 'A')[0].toUpperCase() }}</el-avatar>
@@ -52,16 +62,22 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import PasswordDialog from '../components/PasswordDialog.vue'
 const passwordOpen=ref(false)
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { getUser, logout as apiLogout } from '../api'
+import { subscribeOpenAlertCount } from '../utils/alertBadge.js'
 
 const route = useRoute()
 const router = useRouter()
 const user = computed(() => getUser())
+const openAlertCount = ref(null)
+const unsubscribeBadge = subscribeOpenAlertCount((count) => {
+  openAlertCount.value = count
+})
+onUnmounted(unsubscribeBadge)
 
 // 菜单由 router 子路由 meta 驱动，增删页面只改 router.js
 const menus = router.getRoutes()

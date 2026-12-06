@@ -177,7 +177,7 @@ public class VirusController {
     @GetMapping("/tasks")
     public ApiResult<Map<String, Object>> tasks(@RequestParam(defaultValue = "1") int page,
                                                 @RequestParam(defaultValue = "20") int size) {
-        return ApiResult.ok(query.tasks(page, Math.min(size, 100)));
+        return ApiResult.ok(query.tasks(Math.max(1, page), Math.max(1, Math.min(size, 100))));
     }
 
     @GetMapping("/findings")
@@ -185,7 +185,7 @@ public class VirusController {
                                                    @RequestParam(required = false) String agentId,
                                                    @RequestParam(defaultValue = "1") int page,
                                                    @RequestParam(defaultValue = "20") int size) {
-        return ApiResult.ok(query.findings(status, agentId, page, Math.min(size, 100)));
+        return ApiResult.ok(query.findings(status, agentId, Math.max(1, page), Math.max(1, Math.min(size, 100))));
     }
 
     @GetMapping("/db")

@@ -7,17 +7,18 @@
       <div class="chip"><span class="dot" style="background:#94a3b8"></span><span class="n">{{ sevCount.l }}</span><span class="l">低危</span></div>
       <div class="chip" style="background:#ecfdf5"><span class="dot" style="background:#16a34a"></span><span class="n" style="color:#16a34a">{{ fixRate }}%</span><span class="l">修复率</span></div>
     </div>
+    <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon style="margin-bottom:12px" />
     <el-alert type="info" :closable="false" show-icon title="漏洞清单只显示已匹配结果，没有告警不代表安全；请在“比对覆盖”核对采集状态、未知信息及适用声明。" style="margin-bottom:12px" />
     <div class="panel">
       <div class="toolbar">
         <el-select v-model="sevFilter" placeholder="级别" clearable style="width:120px">
-          <el-option label="严重" value="c" /><el-option label="高危" value="h" /><el-option label="中危" value="m" /><el-option label="低危" value="l" /></el-select>
+          <el-option label="严重" value="critical" /><el-option label="高危" value="high" /><el-option label="中危" value="medium" /><el-option label="低危" value="low" /></el-select>
         <div class="spacer"></div>
-        <el-button type="primary" plain :disabled="!selVulns.length" @click="openBatchFix">批量修复（{{ selVulns.length }}）</el-button>
-        <el-button type="primary" @click="openScan">发起扫描</el-button>
+        <el-button v-if="canWrite" type="primary" plain :disabled="!selVulns.length" @click="openBatchFix">批量修复（{{ selVulns.length }}）</el-button>
+        <el-button v-if="canWrite" type="primary" @click="openScan">发起扫描</el-button>
       </div>
 
-      <el-tabs v-model="tab">
+      <el-tabs v-model="tab" @tab-change="onTabChange">
         <el-tab-pane label="处置历史" name="history" lazy><VulnerabilityHistory v-if="tab === 'history'" /></el-tab-pane>
         <el-tab-pane label="比对覆盖" name="coverage" lazy><VulnerabilityCoverage v-if="tab === 'coverage'" /></el-tab-pane>
         <el-tab-pane label="漏洞清单" name="vuln">
@@ -50,7 +51,7 @@
             </el-table-column>
             <el-table-column label="操作" width="110" fixed="right">
               <template #default="{ row }">
-                <el-button v-if="row.status === 'todo' && row.findings.length" link :type="row.fixType === 'config' ? 'success' : 'warning'" size="small" @click="openFix(row)">一键修复</el-button>
+                <el-button v-if="canWrite && row.status === 'todo' && row.findings.length" link :type="row.fixType === 'config' ? 'success' : 'warning'" size="small" @click="openFix(row)">一键修复</el-button>
                 <el-button v-else link size="small" @click="detailRow = row; detailDlg = true">详情</el-button>
               </template>
             </el-table-column>
@@ -63,6 +64,7 @@
         <el-tab-pane label="弱口令" name="weakpwd">
           <WeakPasswordCoverage v-if="tab === 'weakpwd'" />
           <p style="margin-top:20px">历史风险发现（不代表当前口令状态）</p>
+          <el-alert v-if="weakError" :title="weakError" type="error" :closable="false" style="margin-bottom:8px" />
           <el-table :data="weakpwds" stripe>
             <el-table-column prop="host" label="主机" width="160" />
             <el-table-column prop="account" label="账户" width="140" />
@@ -72,12 +74,16 @@
             <el-table-column prop="remark" label="说明" min-width="180" />
             <el-table-column prop="time" label="发现时间" width="170" />
           </el-table>
+          <el-pagination v-if="weakTotal > 0" v-model:current-page="weakPage" :page-size="weakSize" :total="weakTotal" layout="total, prev, pager, next" style="margin-top:12px" @current-change="loadWeakpwds" />
         </el-tab-pane>
 
         <el-tab-pane label="端口服务" name="port">
-          <div style="margin-bottom:12px">
-            <el-checkbox v-model="riskyOnly" label="仅看高危端口" @change="loadPorts" />
+          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+            <el-checkbox v-model="riskyOnly" label="仅看高危端口" @change="resetAndLoadPorts" />
+            <el-input v-model="portKeyword" size="small" clearable placeholder="按服务、进程或端口筛选" style="max-width:220px" @keyup.enter="resetAndLoadPorts" @clear="resetAndLoadPorts" />
+            <el-button size="small" @click="resetAndLoadPorts">筛选</el-button>
           </div>
+          <el-alert v-if="portError" :title="portError" type="error" :closable="false" style="margin-bottom:8px" />
           <el-table :data="ports" stripe>
             <el-table-column prop="host" label="主机" width="150" />
             <el-table-column label="端口" width="110">
@@ -92,6 +98,24 @@
               </template>
             </el-table-column>
           </el-table>
+          <el-pagination v-if="portTotal > 0" v-model:current-page="portPage" :page-size="portSize" :total="portTotal" layout="total, prev, pager, next" style="margin-top:12px" @current-change="loadPorts" />
+        </el-tab-pane>
+
+        <el-tab-pane label="扫描任务" name="tasks" lazy>
+          <el-alert v-if="taskError" :title="taskError" type="error" :closable="false" style="margin-bottom:8px" />
+          <el-table v-if="tasks.length" :data="tasks" stripe>
+            <el-table-column prop="task_no" label="任务号" width="180" />
+            <el-table-column prop="name" label="任务名" min-width="160" />
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }"><el-tag size="small" :type="Number(row.status) === 2 ? 'success' : Number(row.status) === 3 ? 'danger' : 'primary'" effect="plain">{{ Number(row.status) === 2 ? '已完成' : Number(row.status) === 3 ? '失败' : '执行中' }}</el-tag></template>
+            </el-table-column>
+            <el-table-column prop="progress" label="进度 %" width="90" />
+            <el-table-column label="创建时间" width="170">
+              <template #default="{ row }">{{ row.created_at ? String(row.created_at).replace('T', ' ').slice(0, 19) : '—' }}</template>
+            </el-table-column>
+          </el-table>
+          <el-empty v-else-if="!taskError" description="暂无扫描任务" :image-size="48" />
+          <el-pagination v-if="taskTotal > 0" v-model:current-page="taskPage" :page-size="taskSize" :total="taskTotal" layout="total, prev, pager, next" style="margin-top:12px" @current-change="loadTasks" />
         </el-tab-pane>
       </el-tabs>
     </div>
@@ -190,7 +214,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { fetchVulns, fetchVulnStats, fetchWeakpwds, fetchPortFindings, createScanTask, fetchAgentsForSelect, createPackageFixTask, fetchFixApprovers } from '../api'
+import { fetchVulns, fetchVulnStats, fetchWeakpwds, fetchVulnTasks, fetchPortFindings, createScanTask, fetchAgentsForSelect, createPackageFixTask, fetchFixApprovers, getUser } from '../api'
 import { sevType, sevLabel } from '../utils/format'
 import VulnerabilityEvidence from '../components/VulnerabilityEvidence.vue'
 import VulnerabilityHistory from '../components/VulnerabilityHistory.vue'
@@ -198,15 +222,32 @@ import WeakPasswordCoverage from '../components/WeakPasswordCoverage.vue'
 import VulnerabilityCoverage from '../components/VulnerabilityCoverage.vue'
 import WindowsUpdates from '../components/WindowsUpdates.vue'
 
+const role = getUser()?.role ?? getUser()?.roleName
+const canWrite = computed(() => role === 'admin' || role === 'operator')
 const tab = ref('vuln')
+const loadError = ref('')
 const vulns = ref([])
 const selVulns = ref([])
 const detailDlg = ref(false)
 const detailRow = ref(null)
 const sevFilter = ref('')
 const weakpwds = ref([])
+const weakPage = ref(1)
+const weakSize = 20
+const weakTotal = ref(0)
+const weakError = ref('')
 const ports = ref([])
 const riskyOnly = ref(false)
+const portKeyword = ref('')
+const portPage = ref(1)
+const portSize = 20
+const portTotal = ref(0)
+const portError = ref('')
+const tasks = ref([])
+const taskPage = ref(1)
+const taskSize = 20
+const taskTotal = ref(0)
+const taskError = ref('')
 const agents = ref([])
 const approvers = ref([])
 const vulnStats = ref({ bySeverity: [], pending: 0, fixed: 0, total: 0 })
@@ -328,31 +369,100 @@ const submitFix = async () => {
   }
 }
 
+let weakGen = 0
+let portGen = 0
+let taskGen = 0
+let allGen = 0
+
+const mapWeakRow = x => ({
+  host: x.hostname || x.agent_id,
+  account: x.account,
+  type: x.type,
+  typeLabel: weakTypeLabel[x.type] || x.type,
+  remark: x.remark || '',
+  time: x.created_at ? String(x.created_at).replace('T', ' ').slice(0, 19) : '—',
+})
+
+const mapPortRow = p => ({
+  host: p.hostname || p.agent_id,
+  port: p.port,
+  protocol: p.protocol,
+  service: p.service || '—',
+  process: p.process || '—',
+  risky: p.risky,
+  risky_reason: p.risky_reason,
+})
+
+const loadWeakpwds = async () => {
+  const gen = ++weakGen
+  try {
+    const w = await fetchWeakpwds(weakPage.value, weakSize)
+    if (gen !== weakGen) return
+    const list = w?.list || []
+    weakpwds.value = list.map(mapWeakRow)
+    weakTotal.value = Number(w?.total ?? list.length)
+    weakError.value = ''
+  } catch (e) {
+    if (gen !== weakGen) return
+    weakError.value = e?.message || '弱口令记录加载失败'
+  }
+}
+
 const loadPorts = async () => {
-  const data = await fetchPortFindings(riskyOnly.value)
-  ports.value = (data?.list || []).map(p => ({
-    host: p.hostname || p.agent_id,
-    port: p.port,
-    protocol: p.protocol,
-    service: p.service || '—',
-    process: p.process || '—',
-    risky: p.risky,
-    risky_reason: p.risky_reason,
-  }))
+  const gen = ++portGen
+  try {
+    const data = await fetchPortFindings({ risky: riskyOnly.value, keyword: portKeyword.value, page: portPage.value, size: portSize })
+    if (gen !== portGen) return
+    const list = data?.list || []
+    ports.value = list.map(mapPortRow)
+    portTotal.value = Number(data?.total ?? list.length)
+    portError.value = ''
+  } catch (e) {
+    if (gen !== portGen) return
+    portError.value = e?.message || '端口服务记录加载失败'
+  }
+}
+
+const resetAndLoadPorts = () => {
+  portPage.value = 1
+  loadPorts()
+}
+
+const loadTasks = async () => {
+  const gen = ++taskGen
+  try {
+    const data = await fetchVulnTasks(taskPage.value, taskSize)
+    if (gen !== taskGen) return
+    const list = data?.list || []
+    tasks.value = list
+    taskTotal.value = Number(data?.total ?? list.length)
+    taskError.value = ''
+  } catch (e) {
+    if (gen !== taskGen) return
+    taskError.value = e?.message || '扫描任务加载失败'
+  }
+}
+
+const onTabChange = (name) => {
+  if (name === 'tasks') loadTasks()
 }
 
 const loadAll = async () => {
-  const [v, stats, w] = await Promise.all([fetchVulns(), fetchVulnStats(), fetchWeakpwds()])
-  vulns.value = v
-  vulnStats.value = stats || vulnStats.value
-  weakpwds.value = (w?.list || []).map(x => ({
-    host: x.hostname || x.agent_id,
-    account: x.account,
-    type: x.type,
-    typeLabel: weakTypeLabel[x.type] || x.type,
-    remark: x.remark || '',
-    time: x.created_at ? String(x.created_at).replace('T', ' ').slice(0, 19) : '—',
-  }))
+  const gen = ++allGen
+  try {
+    const [v, stats, w] = await Promise.all([fetchVulns(), fetchVulnStats(), fetchWeakpwds(weakPage.value, weakSize)])
+    if (gen !== allGen) return
+    vulns.value = v
+    vulnStats.value = stats || vulnStats.value
+    const list = w?.list || []
+    weakpwds.value = list.map(mapWeakRow)
+    weakTotal.value = Number(w?.total ?? list.length)
+    weakError.value = ''
+    loadError.value = ''
+  } catch (e) {
+    if (gen !== allGen) return
+    loadError.value = e?.message || '漏洞数据加载失败'
+  }
   loadPorts()
 }
 

@@ -3,6 +3,7 @@ package com.alinksec.service.query;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,7 +21,24 @@ public class FixQueryService {
     }
 
     public Map<String, Object> tasks(int page, int size) {
-        Long total = jdbc.queryForObject("SELECT count(*) FROM t_fix_task", Long.class);
+        return tasks(page, size, null);
+    }
+
+    public Map<String, Object> tasks(int page, int size, String taskNoPrefix) {
+        int safePage = Math.max(1, page);
+        int safeSize = Math.max(1, Math.min(size, 100));
+        String prefix = taskNoPrefix == null ? "" : taskNoPrefix.trim();
+        String where = "";
+        List<Object> countArgs = new ArrayList<>();
+        if (!prefix.isEmpty()) {
+            where = " WHERE t.task_no LIKE ?";
+            countArgs.add(prefix + "%");
+        }
+        Long total = jdbc.queryForObject(
+                "SELECT count(*) FROM t_fix_task t" + where, Long.class, countArgs.toArray());
+        List<Object> listArgs = new ArrayList<>(countArgs);
+        listArgs.add(safeSize);
+        listArgs.add(com.alinksec.common.web.PageBounds.offset(safePage, safeSize));
         List<Map<String, Object>> list = jdbc.queryForList("""
                 SELECT t.id, t.task_no, t.name, t.type, t.status, t.created_at, t.started_at, t.finished_at,
                        t.created_by,t.approver,t.approver_id,t.approved,t.approved_by,t.approved_at,
@@ -29,8 +47,8 @@ public class FixQueryService {
                        (SELECT count(*) FROM t_fix_record r WHERE r.task_id = t.id AND r.status = 1) AS ok_records,
                        (SELECT count(*) FROM t_fix_record r WHERE r.task_id = t.id AND r.status IN (2,3,5,8)) AS failed_records,
                        (SELECT count(*) FROM t_fix_record r WHERE r.task_id=t.id AND r.status IN (6,7)) AS pending_verification
-                FROM t_fix_task t ORDER BY t.id DESC LIMIT ? OFFSET ?
-                """, size, com.alinksec.common.web.PageBounds.offset(page,size));
+                FROM t_fix_task t""" + where + " ORDER BY t.id DESC LIMIT ? OFFSET ?",
+                listArgs.toArray());
         Map<String, Object> result = new HashMap<>();
         result.put("list", list);
         result.put("total", total == null ? 0 : total);

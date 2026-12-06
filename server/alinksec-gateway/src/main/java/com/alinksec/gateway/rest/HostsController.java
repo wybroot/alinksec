@@ -13,6 +13,7 @@ import com.alinksec.service.enroll.EnrollTokenService;
 import com.alinksec.service.protect.ProtectRuleService;
 import com.alinksec.service.query.HostQueryService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -103,11 +104,17 @@ public class HostsController {
     }
 
     @GetMapping("/{agentId}/software")
-    public ApiResult<List<Map<String, Object>>> software(@PathVariable String agentId,
-                                                         @RequestParam(required = false) String keyword,
-                                                         @RequestParam(defaultValue = "1") int page,
-                                                         @RequestParam(defaultValue = "50") int size) {
-        return ApiResult.ok(query.software(agentId, keyword, page, Math.min(size, 500)));
+    public ResponseEntity<ApiResult<List<Map<String, Object>>>> software(@PathVariable String agentId,
+                                                                          @RequestParam(required = false) String keyword,
+                                                                          @RequestParam(defaultValue = "1") int page,
+                                                                          @RequestParam(defaultValue = "50") int size) {
+        int safePage = Math.max(1, page);
+        int safeSize = Math.max(1, Math.min(size, 500));
+        long total = query.softwareCount(agentId, keyword);
+        List<Map<String, Object>> rows = query.software(agentId, keyword, safePage, safeSize);
+        return ResponseEntity.ok()
+                .header("X-Total-Count", String.valueOf(total))
+                .body(ApiResult.ok(rows));
     }
 
     @GetMapping("/{agentId}/ports")
