@@ -13,6 +13,7 @@ import io.grpc.netty.shaded.io.netty.handler.ssl.ClientAuth;
 import io.grpc.netty.shaded.io.netty.handler.ssl.SslContextBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 
@@ -35,6 +36,8 @@ public class GrpcServerLifecycle implements SmartLifecycle {
 
     private Server server;
     private volatile boolean running;
+    @Value("${alinksec.cluster.migration-action:}")
+    private String migrationAction = "";
 
     public GrpcServerLifecycle(AlinkSecProperties props, CertService certService,
                                 AgentAuthInterceptor authInterceptor,
@@ -48,6 +51,10 @@ public class GrpcServerLifecycle implements SmartLifecycle {
 
     @Override
     public void start() {
+        if (migrationAction != null && !migrationAction.isBlank()) {
+            log.info("跳过 gRPC 服务启动（集群配置迁移模式: {}）", migrationAction);
+            return;
+        }
         try {
             SslContextBuilder sslBuilder = SslContextBuilder.forServer(
                     certService.serverCertFile(), certService.serverKeyFile());

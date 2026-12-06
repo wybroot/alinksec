@@ -332,6 +332,60 @@ try:
     assert len(capture['nodes']) == 2 and capture['queue']['applied'] > 0
     assert sql(f"SELECT COUNT(*) FROM t_cluster_ingress WHERE agent_id='{agent}' AND state='applied' AND content_b64<>''") == '0'
     checks.append('actual_admin_rest_capture_and_committed_inbox_discard_applied_report_bytes')
+
+    migrate_state = PRIVATE / 'migrate-state'
+    migrate_cmd_base = [
+        'python3', '-B', 'deploy/cluster/migrate-config.py',
+        '--shared-dir', str(SHARED),
+        '--deployment-id', deployment,
+        '--state-dir', str(migrate_state),
+        '--pg-host', '127.0.0.1',
+        '--pg-port', str(pg_port),
+        '--pg-user', 'alinksec_app',
+        '--pg-password-env', 'ALINKSEC_CI_PG_APP_PASSWORD',
+        '--redis-uri', redis_uri,
+        '--jar', str(REPO / 'server/alinksec-bootstrap/target/alinksec-bootstrap.jar'),
+    ]
+    migrate_env = {**os.environ, **app_environment, 'ALINKSEC_CI_PG_APP_PASSWORD': app_password}
+    live_rejected = subprocess.run([*migrate_cmd_base, 'apply', '--yes', '--rotate-jwt'],
+                                   cwd=REPO, env=migrate_env, capture_output=True, text=True, timeout=60)
+    assert live_rejected.returncode != 0
+    stop_java(node_a)
+    stop_java(node_b)
+    until(lambda: sql('SELECT COUNT(*) FROM t_cluster_node WHERE lease_until > (EXTRACT(EPOCH FROM clock_timestamp())*1000)::BIGINT') == '0',
+          'All cluster node leases expire before migration', 60)
+    old_sha256 = sql('SELECT configuration_sha256 FROM t_cluster_state WHERE id=1')
+    pre_agent = int(sql('SELECT COUNT(*) FROM t_agent'))
+    pre_command = int(sql('SELECT COUNT(*) FROM t_command'))
+    pre_ingress = int(sql('SELECT COUNT(*) FROM t_cluster_ingress'))
+    plan_out = json.loads(command([*migrate_cmd_base, 'plan'], env=migrate_env, log='migrate-plan.json'))
+    assert plan_out['readyForMigration'] and plan_out['currentSqlSha256'] == old_sha256
+    apply_out = json.loads(command([*migrate_cmd_base, 'apply', '--yes', '--rotate-jwt'],
+                                   env=migrate_env, timeout=180, log='migrate-apply.json'))
+    assert apply_out['oldSha256'] == old_sha256 and apply_out['newSha256'] != old_sha256
+    assert apply_out['factCounts']['t_agent'] == pre_agent and apply_out['factCounts']['t_command'] == pre_command
+    node_a = start_java('node-a', a_http, a_grpc)
+    node_b = start_java('node-b', b_http, b_grpc)
+    assert api(a_http, '/api/ready')['ready'] and api(b_http, '/api/ready')['ready']
+    migrated_status = ok(a_http, '/api/cluster', admin)
+    assert migrated_status['deploymentId'] == deployment and migrated_status['configurationSha256'] == apply_out['newSha256']
+    assert int(sql('SELECT COUNT(*) FROM t_agent')) == pre_agent
+    assert int(sql('SELECT COUNT(*) FROM t_command')) == pre_command
+    assert int(sql('SELECT COUNT(*) FROM t_cluster_ingress')) >= pre_ingress
+
+    stop_java(node_a)
+    stop_java(node_b)
+    until(lambda: sql('SELECT COUNT(*) FROM t_cluster_node WHERE lease_until > (EXTRACT(EPOCH FROM clock_timestamp())*1000)::BIGINT') == '0',
+          'All cluster node leases expire before rollback', 60)
+    rb_out = json.loads(command([*migrate_cmd_base, 'rollback', '--yes'],
+                                env=migrate_env, timeout=120, log='migrate-rollback.json'))
+    assert rb_out['restoredSha256'] == old_sha256 and not (SHARED / 'jwt.secret.previous').exists()
+    node_a = start_java('node-a', a_http, a_grpc)
+    node_b = start_java('node-b', b_http, b_grpc)
+    assert api(a_http, '/api/ready')['ready'] and api(b_http, '/api/ready')['ready']
+    rolled_back_status = ok(a_http, '/api/cluster', admin)
+    assert rolled_back_status['deploymentId'] == deployment and rolled_back_status['configurationSha256'] == old_sha256
+    checks.append('actual_cluster_config_migration_jwt_rotation_and_rollback_preserve_identity_and_facts')
     result = {'passed': True, 'head': command(['git', 'rev-parse', 'HEAD']), 'arch': os.environ['GOARCH'], 'machine': os.uname().machine,
               'agentSha256': hashlib.sha256((REPO / '.tmp/alinksec-agent').read_bytes()).hexdigest(), 'checks': checks, 'agentId': agent,
               'initialOwner': 'node-b', 'recoveredOwner': 'node-a', 'crossNodeCommand': cross_command, 'failoverCommand': pending_command,
