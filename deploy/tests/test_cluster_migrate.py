@@ -148,7 +148,7 @@ class ClusterMigrateTests(unittest.TestCase):
         self.pg.active = ['node-a']
         migrator = self._make_migrator(rotate_jwt=True)
         with migrator.lock():
-            with self.assertRaisesRegex(mc.MigrationError, 'active'):
+            with self.assertRaisesRegex(mc.MigrationError, 'stopped with expired leases'):
                 migrator.apply()
         self.assertFalse((self.shared / 'jwt.secret.previous').exists())
 
