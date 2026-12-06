@@ -63,7 +63,7 @@
         </el-tab-pane>
         <el-tab-pane label="弱口令" name="weakpwd">
           <WeakPasswordCoverage v-if="tab === 'weakpwd'" />
-          <p style="margin-top:20px">历史风险发现（不代表当前口令状态，共 {{ weakTotal }} 条）</p>
+          <p style="margin-top:20px">历史风险发现（不代表当前口令状态）</p>
           <el-alert v-if="weakError" :title="weakError" type="error" :closable="false" style="margin-bottom:8px" />
           <el-table :data="weakpwds" stripe>
             <el-table-column prop="host" label="主机" width="160" />
