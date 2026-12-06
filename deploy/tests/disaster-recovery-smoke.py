@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 assert os.environ.get('ALINKSEC_SMOKE_ALLOW_FIXTURES') == 'true'
 assert os.environ.get('GITHUB_ACTIONS') == 'true', 'Full-stack DR validation runs only on disposable GitHub runners'
