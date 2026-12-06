@@ -1,6 +1,6 @@
 package com.alinksec.service.notify;
 
-import com.alinksec.common.util.JsonUtils;
+import com.alinksec.common.web.PageBounds;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -8,33 +8,44 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 /**
- * 告警通知（M4：通知渠道）：
- * 新增高危/严重告警时向启用的 webhook 渠道推送 JSON（钉钉/企微/飞书群机器人通用格式兼容）；
+ * 告警通知（M4 + BKL-037）：
+ * 按通道 provider 适配载荷并验证 HTTP 状态与业务回执；
  * 数据库令牌领取防止副本并发发送，最多尝试五次；远端确认丢失可再次投递相同 Idempotency-Key。
- * 通知为尽力而为，失败不影响告警主流程。
  */
 @Service
 public class NotifyService {
 
     private static final Logger log = LoggerFactory.getLogger(NotifyService.class);
+    private static final int MAX_RESPONSE_BYTES = 8192;
+    private static final int MAX_ATTEMPTS = 5;
+    private static final Set<String> DELIVERY_STATUSES = Set.of("delivered", "retrying", "rate_limited", "exhausted");
 
     private final JdbcTemplate jdbc;
     @org.springframework.beans.factory.annotation.Autowired
     private com.alinksec.service.cluster.ClusterProperties clusterProperties;
+
     private long clock() {
-        return clusterProperties!=null && clusterProperties.isEnabled()
-                ? com.alinksec.service.cluster.ClusterRuntime.databaseTime(jdbc) : System.currentTimeMillis();
+        return clusterProperties != null && clusterProperties.isEnabled()
+                ? com.alinksec.service.cluster.ClusterRuntime.databaseTime(jdbc)
+                : System.currentTimeMillis();
     }
+
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(3)).build();
 
@@ -44,7 +55,7 @@ public class NotifyService {
 
     /** Eligibility and payload come from the committed source-aware alert. */
     /** Called in the alert transaction, so a crash after commit retains delivery work. */
-    public void enqueue(String alertNo,int severity) {
+    public void enqueue(String alertNo, int severity) {
         jdbc.update("""
                 INSERT INTO t_alert_notify_delivery (alert_no, channel_id)
                 SELECT ?, id FROM t_notify_channel
@@ -61,12 +72,10 @@ public class NotifyService {
         var alerts = jdbc.queryForList("SELECT * FROM v_alert_severity WHERE alert_no=?", alertNo);
         if (alerts.isEmpty()) return;
         var alert = alerts.getFirst();
-        if(("host_offline".equals(alert.get("event_type")) || "platform_health".equals(alert.get("event_type")))
-                && ((Number)alert.get("status")).intValue()>=2)return;
+        if (("host_offline".equals(alert.get("event_type")) || "platform_health".equals(alert.get("event_type")))
+                && ((Number) alert.get("status")).intValue() >= 2) return;
         int severity = ((Number) alert.get("severity_level")).intValue();
-        // Snapshot eligible channels before delivery. A later channel change only
-        // affects future alerts, rather than unexpectedly replaying old alerts.
-        enqueue(alertNo,severity);
+        enqueue(alertNo, severity);
 
         Map<String, Object> details = new HashMap<>();
         details.put("alertNo", alertNo);
@@ -77,34 +86,57 @@ public class NotifyService {
         details.put("severitySource", alert.get("severity_source"));
         details.put("severityLabel", com.alinksec.service.alert.AlertSeverity.label(alert));
         details.put("actionTaken", alert.get("action_taken") == null ? "" : alert.get("action_taken"));
-        String payload = JsonUtils.write(Map.of(
-                "msgtype", "text",
-                "text", Map.of("content", "[ALinkSec 告警] " + alert.get("title")),
-                "alinksec", details));
+        String title = "[ALinkSec 告警] " + alert.get("title");
 
         List<Map<String, Object>> channels = jdbc.queryForList("""
-                SELECT d.channel_id, c.name, c.webhook_url
+                SELECT d.channel_id, c.name, c.provider, c.webhook_url
                 FROM t_alert_notify_delivery d
                 JOIN t_notify_channel c ON c.id = d.channel_id
                 WHERE d.alert_no = ? AND d.delivered_at IS NULL AND c.enabled = true
                 """, alertNo);
         for (Map<String, Object> ch : channels) {
             long channelId = ((Number) ch.get("channel_id")).longValue();
-            String claim=java.util.UUID.randomUUID().toString();
-            long now=clock();
-            if(jdbc.update("""
+            String provider = WebhookReceiptVerifier.normalizeProvider((String) ch.get("provider"));
+            String claim = UUID.randomUUID().toString();
+            long now = clock();
+            if (jdbc.update("""
                     UPDATE t_alert_notify_delivery SET claim_token=?,lease_until=?,attempts=attempts+1,
                       attempted_at=CURRENT_TIMESTAMP
-                    WHERE alert_no=? AND channel_id=? AND delivered_at IS NULL AND attempts<5
+                    WHERE alert_no=? AND channel_id=? AND delivered_at IS NULL AND attempts<?
                       AND lease_until<=? AND next_attempt_at<=?
-                    """,claim,now+30_000,alertNo,channelId,now,now)!=1)continue;
-            String idempotency=java.util.UUID.nameUUIDFromBytes((alertNo+"\0"+channelId).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
-            String error=send((String)ch.get("webhook_url"),payload,(String)ch.get("name"),idempotency);
+                    """, claim, now + 30_000, alertNo, channelId, MAX_ATTEMPTS, now, now) != 1) {
+                continue;
+            }
+            Integer attemptObj = jdbc.queryForObject(
+                    "SELECT attempts FROM t_alert_notify_delivery WHERE alert_no=? AND channel_id=? AND claim_token=?",
+                    Integer.class, alertNo, channelId, claim);
+            int attempt = attemptObj == null ? 1 : attemptObj;
+            String idempotency = UUID.nameUUIDFromBytes((alertNo + "\0" + channelId).getBytes(StandardCharsets.UTF_8)).toString();
+            String payload = WebhookReceiptVerifier.buildPayload(provider, title, details);
+            WebhookReceiptVerifier.ReceiptResult result = send(
+                    (String) ch.get("webhook_url"), payload, (String) ch.get("name"), provider, idempotency);
+            long backoffMs = result.rateLimited() && result.retryAfterMs() > 0
+                    ? result.retryAfterMs()
+                    : 60_000L * (1L << Math.min(Math.max(attempt - 1, 0), 3));
+            String status = result.accepted()
+                    ? "delivered"
+                    : (attempt >= MAX_ATTEMPTS ? "exhausted" : (result.rateLimited() ? "rate_limited" : "retrying"));
+            long nextAttempt = result.accepted() ? 0L : clock() + backoffMs;
             jdbc.update("""
-                    UPDATE t_alert_notify_delivery SET delivered_at=CASE WHEN ?=1 THEN CURRENT_TIMESTAMP ELSE delivered_at END,
+                    UPDATE t_alert_notify_delivery
+                    SET delivered_at=CASE WHEN ?=1 THEN CURRENT_TIMESTAMP ELSE delivered_at END,
+                      delivery_status=?,http_status=?,receipt_code=?,receipt_excerpt=?,
                       last_error=?,lease_until=0,next_attempt_at=?
                     WHERE alert_no=? AND channel_id=? AND claim_token=? AND delivered_at IS NULL
-                    """,error==null?1:0,error,clock()+60_000,alertNo,channelId,claim);
+                    """,
+                    result.accepted() ? 1 : 0,
+                    status,
+                    result.httpStatus() > 0 ? result.httpStatus() : null,
+                    result.receiptCode(),
+                    result.receiptExcerpt(),
+                    result.error(),
+                    nextAttempt,
+                    alertNo, channelId, claim);
         }
         markCompleteIfDelivered(alertNo);
     }
@@ -125,6 +157,107 @@ public class NotifyService {
         }
     }
 
+    public Map<String, Object> listDeliveries(Long channelId, String status, int page, int size) {
+        int safePage = Math.max(1, page);
+        int safeSize = Math.max(1, Math.min(size, 100));
+        StringBuilder where = new StringBuilder(" WHERE 1=1");
+        List<Object> args = new ArrayList<>();
+        if (channelId != null && channelId > 0) {
+            where.append(" AND d.channel_id = ?");
+            args.add(channelId);
+        }
+        String normalizedStatus = status == null ? "" : status.trim();
+        if (!normalizedStatus.isEmpty()) {
+            if (!DELIVERY_STATUSES.contains(normalizedStatus)) {
+                throw new IllegalArgumentException("无效的投递状态筛选: " + status);
+            }
+            where.append(" AND d.delivery_status = ?");
+            args.add(normalizedStatus);
+        }
+        String cond = where.toString();
+        Long total = jdbc.queryForObject("SELECT count(*) FROM t_alert_notify_delivery d" + cond, Long.class, args.toArray());
+        List<Object> pageArgs = new ArrayList<>(args);
+        pageArgs.add(safeSize);
+        pageArgs.add(PageBounds.offset(safePage, safeSize));
+        List<Map<String, Object>> list = jdbc.queryForList("""
+                SELECT d.id, d.alert_no, d.channel_id, c.name AS channel_name, c.provider,
+                       a.title AS alert_title, d.attempts, d.delivery_status, d.http_status,
+                       d.receipt_code, d.receipt_excerpt, d.last_error, d.attempted_at, d.delivered_at,
+                       d.next_attempt_at
+                FROM t_alert_notify_delivery d
+                LEFT JOIN t_notify_channel c ON c.id = d.channel_id
+                LEFT JOIN t_alert a ON a.alert_no = d.alert_no
+                """ + cond + " ORDER BY COALESCE(d.attempted_at, d.delivered_at) DESC, d.id DESC LIMIT ? OFFSET ?",
+                pageArgs.toArray());
+
+        Map<String, Object> counts = jdbc.queryForMap("""
+                SELECT COALESCE(SUM(CASE WHEN delivery_status = 'delivered' THEN 1 ELSE 0 END), 0) AS delivered,
+                       COALESCE(SUM(CASE WHEN delivery_status = 'retrying' THEN 1 ELSE 0 END), 0) AS retrying,
+                       COALESCE(SUM(CASE WHEN delivery_status = 'rate_limited' THEN 1 ELSE 0 END), 0) AS rate_limited,
+                       COALESCE(SUM(CASE WHEN delivery_status = 'exhausted' THEN 1 ELSE 0 END), 0) AS exhausted
+                FROM t_alert_notify_delivery
+                """);
+        return Map.of(
+                "list", list,
+                "total", total == null ? 0L : total,
+                "summary", counts);
+    }
+
+    public Map<String, Object> retryDelivery(long deliveryId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT id, alert_no, channel_id, delivered_at FROM t_alert_notify_delivery WHERE id = ?
+                """, deliveryId);
+        if (rows.isEmpty()) {
+            throw new IllegalArgumentException("通知投递记录不存在");
+        }
+        Map<String, Object> row = rows.getFirst();
+        if (row.get("delivered_at") != null) {
+            throw new IllegalArgumentException("该通知已确认送达，无需重新投递");
+        }
+        String alertNo = (String) row.get("alert_no");
+        jdbc.update("""
+                UPDATE t_alert_notify_delivery
+                SET attempts = 0, next_attempt_at = 0, lease_until = 0, claim_token = '', delivery_status = 'retrying'
+                WHERE id = ? AND delivered_at IS NULL
+                """, deliveryId);
+        onAlert(alertNo);
+        return jdbc.queryForMap("""
+                SELECT d.id, d.alert_no, d.channel_id, c.name AS channel_name, c.provider,
+                       a.title AS alert_title, d.attempts, d.delivery_status, d.http_status,
+                       d.receipt_code, d.receipt_excerpt, d.last_error, d.attempted_at, d.delivered_at,
+                       d.next_attempt_at
+                FROM t_alert_notify_delivery d
+                LEFT JOIN t_notify_channel c ON c.id = d.channel_id
+                LEFT JOIN t_alert a ON a.alert_no = d.alert_no
+                WHERE d.id = ?
+                """, deliveryId);
+    }
+
+    public Map<String, Object> testChannel(Map<String, Object> channel, String recipientLabel) {
+        String name = String.valueOf(channel.get("name"));
+        String provider = WebhookReceiptVerifier.normalizeProvider((String) channel.get("provider"));
+        String url = String.valueOf(channel.get("webhook_url"));
+        String label = recipientLabel == null || recipientLabel.isBlank() ? name : recipientLabel.trim();
+        String title = "[ALinkSec 通道测试] 接收方确认：" + label;
+        Map<String, Object> details = Map.of(
+                "type", "channel_connectivity_test",
+                "channelId", channel.get("id"),
+                "provider", provider,
+                "recipient", label);
+        String payload = WebhookReceiptVerifier.buildPayload(provider, title, details);
+        String idempotency = "test-" + UUID.randomUUID();
+        WebhookReceiptVerifier.ReceiptResult result = send(url, payload, name, provider, idempotency);
+        Map<String, Object> out = new HashMap<>();
+        out.put("accepted", result.accepted());
+        out.put("rateLimited", result.rateLimited());
+        out.put("provider", provider);
+        out.put("httpStatus", result.httpStatus());
+        out.put("receiptCode", result.receiptCode());
+        out.put("receiptExcerpt", result.receiptExcerpt());
+        out.put("error", result.error());
+        return out;
+    }
+
     private void markCompleteIfDelivered(String alertNo) {
         jdbc.update("""
                 UPDATE t_alert SET notified = NOT EXISTS (
@@ -135,25 +268,43 @@ public class NotifyService {
                 """, alertNo, alertNo);
     }
 
-    /** @return null when the remote endpoint accepted the delivery. */
-    private String send(String url, String payload, String name,String idempotency) {
+    private WebhookReceiptVerifier.ReceiptResult send(String url, String payload, String name,
+                                                      String provider, String idempotency) {
         try {
             HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(5))
                     .header("Content-Type", "application/json")
-                    .header("Idempotency-Key",idempotency)
+                    .header("Idempotency-Key", idempotency)
                     .POST(HttpRequest.BodyPublishers.ofString(payload))
                     .build();
-            HttpResponse<Void> resp = http.send(req, HttpResponse.BodyHandlers.discarding());
-            if (resp.statusCode() / 100 != 2) {
-                log.warn("通知发送非 2xx: channel={} status={}", name, resp.statusCode());
-                return "HTTP " + resp.statusCode();
+            HttpResponse<InputStream> resp = http.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            String body = readBoundedBody(resp.body());
+            String retryAfter = resp.headers().firstValue("Retry-After").orElse(null);
+            WebhookReceiptVerifier.ReceiptResult result = WebhookReceiptVerifier.verify(
+                    provider, resp.statusCode(), body, retryAfter);
+            if (!result.accepted()) {
+                log.warn("通知发送未确认: channel={} provider={} status={} code={} err={}",
+                        name, provider, resp.statusCode(), result.receiptCode(), result.error());
             }
-            return null;
+            return result;
         } catch (Exception e) {
-            if(e instanceof InterruptedException)Thread.currentThread().interrupt();
-            log.warn("通知发送失败: channel={} type={}", name, e.getClass().getSimpleName());
-            return e instanceof java.net.http.HttpTimeoutException ? "webhook_timeout" : "webhook_unavailable";
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            log.warn("通知发送失败: channel={} provider={} type={}", name, provider, e.getClass().getSimpleName());
+            String code = e instanceof java.net.http.HttpTimeoutException ? "WEBHOOK_TIMEOUT" : "WEBHOOK_UNAVAILABLE";
+            String error = e instanceof java.net.http.HttpTimeoutException ? "webhook_timeout" : "webhook_unavailable";
+            return new WebhookReceiptVerifier.ReceiptResult(false, false, 0L, 0, code, "", error);
+        }
+    }
+
+    private static String readBoundedBody(InputStream stream) throws IOException {
+        if (stream == null) {
+            return "";
+        }
+        try (stream) {
+            byte[] buf = stream.readNBytes(MAX_RESPONSE_BYTES);
+            return new String(buf, StandardCharsets.UTF_8);
         }
     }
 }

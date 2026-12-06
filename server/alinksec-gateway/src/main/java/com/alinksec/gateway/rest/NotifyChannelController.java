@@ -4,6 +4,7 @@ import com.alinksec.common.web.ApiResult;
 import com.alinksec.gateway.AuditContext;
 import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.notify.NotifyChannelService;
+import com.alinksec.service.notify.NotifyService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -24,6 +25,7 @@ public class NotifyChannelController {
 
     private final NotifyChannelService channels;
     private volatile AuditService auditService;
+    private volatile NotifyService notifyService;
 
     public NotifyChannelController(NotifyChannelService channels) {
         this.channels = channels;
@@ -32,6 +34,11 @@ public class NotifyChannelController {
     @Autowired(required = false)
     public void setAuditService(AuditService auditService) {
         this.auditService = auditService;
+    }
+
+    @Autowired(required = false)
+    public void setNotifyService(NotifyService notifyService) {
+        this.notifyService = notifyService;
     }
 
     @GetMapping
@@ -65,5 +72,27 @@ public class NotifyChannelController {
                 "notify_channel_delete", "notify_channel", String.valueOf(id), null,
                 () -> channels.delete(id));
         return ApiResult.ok();
+    }
+
+    @PostMapping("/{id}/test")
+    public ApiResult<Map<String, Object>> test(@PathVariable long id,
+                                               @RequestBody(required = false) Map<String, Object> body,
+                                               HttpServletRequest request) {
+        Map<String, Object> safeBody = body == null ? Map.of() : body;
+        if (!Boolean.TRUE.equals(safeBody.get("recipientConfirmed"))) {
+            throw new IllegalArgumentException("发送测试前请先确认测试接收方");
+        }
+        String recipient = safeBody.get("recipient") == null ? "" : String.valueOf(safeBody.get("recipient")).trim();
+        Map<String, Object> result = AuditContext.runCritical(auditService, request,
+                "notify_channel_test", "notify_channel", String.valueOf(id), null,
+                () -> {
+                    if (notifyService == null) {
+                        throw new IllegalStateException("通知投递服务不可用");
+                    }
+                    return notifyService.testChannel(channels.findById(id), recipient);
+                },
+                null, null,
+                res -> res == null ? null : "accepted=" + res.get("accepted") + ",code=" + res.get("receiptCode"));
+        return ApiResult.ok(result);
     }
 }
