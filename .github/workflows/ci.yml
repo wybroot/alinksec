@@ -1216,6 +1216,10 @@ jobs:
         run: bash deploy/tests/program-files-native.sh
       - name: Check isolated IPv4 host role, complete interfaces and kernel parameter references
         run: bash deploy/tests/ipv4-host-native.sh
+      - name: Check native Linux fanotify ransomware writer attribution and safe termination
+        run: |
+          (cd agent && CGO_ENABLED=0 go test -c -o ../.tmp/guard-fanotify.test ./internal/guard)
+          sudo env ALINKSEC_LINUX_FANOTIFY_NATIVE_REQUIRED=true .tmp/guard-fanotify.test -test.v -test.run '^TestNativeLinuxFanotifyRansomAttribution$'
 
   sqlite-maintenance:
     if: github.event_name != 'workflow_dispatch' || !inputs.windows_only && !inputs.scap_only && !inputs.upstream_only && !inputs.vendor_only && !inputs.opencti_only && !inputs.source_trust_only && !inputs.reporting_only

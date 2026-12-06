@@ -70,6 +70,12 @@ func TestProtectionStatusDecoyHonestDegradationAndReadiness(t *testing.T) {
 			t.Fatalf("windows with ETW ready should report ready: %+v", winReady)
 		}
 	}
+	if runtime.GOOS == "linux" {
+		linuxReady := buildDecoyReport(cfg, 4, true)
+		if linuxReady.State != "ready" || linuxReady.Action != "kill_and_isolate" || linuxReady.Dependency != "linux_fanotify" {
+			t.Fatalf("linux with fanotify ready should report ready: %+v", linuxReady)
+		}
+	}
 }
 
 func TestGuardProtectionStatusIncludesFileAndLoginSnapshots(t *testing.T) {

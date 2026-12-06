@@ -51,6 +51,8 @@ func (g *Guard) ProtectionStatus() ProtectionStatusSnapshot {
 	writerReady := false
 	if runtime.GOOS == "windows" && g.fileTrace != nil {
 		writerReady = g.fileTrace.Status().Status == "ready"
+	} else if runtime.GOOS == "linux" && g.linuxTrace != nil {
+		writerReady = g.linuxTrace.Status().Status == "ready"
 	}
 
 	return ProtectionStatusSnapshot{
@@ -230,19 +232,27 @@ func evalRansomRule(resp string, available, writerReady bool, baseDep, unavailab
 	if resp == "alert_only" {
 		return "ready", "alert_only", baseDep, ""
 	}
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
 		if resp == "kill_and_isolate" {
-			return "degraded", "isolate_only", "linux_writer_unavailable", "writer_evidence_unavailable"
+			return "degraded", "isolate_only", "writer_attribution_unsupported", "writer_evidence_unavailable"
 		}
-		return "degraded", "alert_only", "linux_writer_unavailable", "writer_evidence_unavailable"
+		return "degraded", "alert_only", "writer_attribution_unsupported", "writer_evidence_unavailable"
 	}
 	if !writerReady {
-		if resp == "kill_and_isolate" {
-			return "degraded", "isolate_only", "windows_etw_unavailable", "writer_evidence_unavailable"
+		unavailDep := "linux_writer_unavailable"
+		if runtime.GOOS == "windows" {
+			unavailDep = "windows_etw_unavailable"
 		}
-		return "degraded", "alert_only", "windows_etw_unavailable", "writer_evidence_unavailable"
+		if resp == "kill_and_isolate" {
+			return "degraded", "isolate_only", unavailDep, "writer_evidence_unavailable"
+		}
+		return "degraded", "alert_only", unavailDep, "writer_evidence_unavailable"
 	}
-	return "ready", resp, "windows_etw", ""
+	readyDep := "linux_fanotify"
+	if runtime.GOOS == "windows" {
+		readyDep = "windows_etw"
+	}
+	return "ready", resp, readyDep, ""
 }
 
 func actionRank(action string) int {

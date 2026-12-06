@@ -94,8 +94,10 @@ public class SecurityEventService {
         try {
             var node = JsonUtils.read(detailJson);
             if ((event.getType().equals("decoy_tamper") || event.getType().equals("ransom_behavior")
-                    || event.getRuleId().equals("windows-ransom-attribution"))
-                    && node.path("attribution").path("source").asText().equals("windows_kernel_file_etw")) {
+                    || event.getRuleId().equals("windows-ransom-attribution")
+                    || event.getRuleId().equals("linux-ransom-attribution"))
+                    && (node.path("attribution").path("source").asText().equals("windows_kernel_file_etw")
+                        || node.path("attribution").path("source").asText().equals("linux_writer_evidence"))) {
                 var a = node.path("attribution");
                 var paths = new java.util.TreeSet<String>();
                 node.path("files").forEach(p -> paths.add(p.asText()));
