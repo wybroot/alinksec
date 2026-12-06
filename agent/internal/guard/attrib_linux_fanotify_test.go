@@ -58,14 +58,20 @@ func TestLinuxFanotifyHelper(t *testing.T) {
 }
 
 type fanotifyChild struct {
-	pid   int
-	stdin io.WriteCloser
-	cmd   *exec.Cmd
+	pid    int
+	stdin  io.WriteCloser
+	cmd    *exec.Cmd
+	exited chan struct{}
 }
 
 func (c *fanotifyChild) alive() bool {
 	if c == nil || c.pid <= 0 {
 		return false
+	}
+	select {
+	case <-c.exited:
+		return false
+	default:
 	}
 	return syscall.Kill(c.pid, 0) == nil
 }
@@ -90,23 +96,42 @@ func startFanotifyHelper(t *testing.T, mode, path string) *fanotifyChild {
 		cancel()
 		t.Fatal(err)
 	}
-	child := &fanotifyChild{pid: cmd.Process.Pid, stdin: stdin, cmd: cmd}
+	scanner := bufio.NewScanner(stdout)
+	ready := false
+	for scanner.Scan() {
+		if strings.TrimSpace(scanner.Text()) == "READY" {
+			ready = true
+			break
+		}
+	}
+	if !ready {
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		cancel()
+		t.Fatalf("helper %s did not signal READY (err=%v)", mode, scanner.Err())
+		return nil
+	}
+	_ = stdout.Close()
+	child := &fanotifyChild{
+		pid:    cmd.Process.Pid,
+		stdin:  stdin,
+		cmd:    cmd,
+		exited: make(chan struct{}),
+	}
+	go func() {
+		_ = cmd.Wait()
+		close(child.exited)
+	}()
 	t.Cleanup(func() {
 		_ = stdin.Close()
 		if child.alive() {
 			_ = cmd.Process.Kill()
 		}
-		_ = cmd.Wait()
+		<-child.exited
 		cancel()
 	})
-	scanner := bufio.NewScanner(stdout)
-	for scanner.Scan() {
-		if strings.TrimSpace(scanner.Text()) == "READY" {
-			return child
-		}
-	}
-	t.Fatalf("helper %s did not signal READY (err=%v)", mode, scanner.Err())
-	return nil
+	return child
 }
 
 func waitFanotifyReady(t *testing.T, g *Guard) {
@@ -193,6 +218,7 @@ func TestNativeLinuxFanotifyRansomAttribution(t *testing.T) {
 	defer cancel()
 	stopAttr := g.runAttribution(ctx)
 	defer stopAttr()
+	g.initialDeploy()
 	g.configureAttribution()
 	waitFanotifyReady(t, g)
 	time.Sleep(10 * time.Millisecond)
