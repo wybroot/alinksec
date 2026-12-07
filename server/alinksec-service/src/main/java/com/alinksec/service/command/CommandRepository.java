@@ -31,6 +31,11 @@ public class CommandRepository {
     public static final short ST_FAILED = 5;
     public static final short ST_TIMEOUT = 6;
 
+    public static final int PRIORITY_CRITICAL = 10;
+    public static final int PRIORITY_HIGH = 30;
+    public static final int PRIORITY_NORMAL = 50;
+    public static final int PRIORITY_BULK = 70;
+
     private final JdbcTemplate jdbc;
     private final DatabaseDialect database;
 
@@ -40,10 +45,15 @@ public class CommandRepository {
     }
 
     public void insert(String cmdId, String agentId, String type, String payloadJson, Long issuedBy) {
+        insert(cmdId, agentId, type, payloadJson, issuedBy, PRIORITY_NORMAL, null, 0, 0L);
+    }
+
+    public void insert(String cmdId, String agentId, String type, String payloadJson, Long issuedBy,
+                       int priority, String batchId, int batchIndex, long notBeforeMs) {
         jdbc.update("""
-                INSERT INTO t_command (cmd_id, agent_id, type, payload, status, issued_by)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """, cmdId, agentId, type, payloadJson, ST_PENDING, issuedBy);
+                INSERT INTO t_command (cmd_id, agent_id, type, payload, status, issued_by, priority, batch_id, batch_index, not_before_ms)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, cmdId, agentId, type, payloadJson, ST_PENDING, issuedBy, priority, batchId, batchIndex, notBeforeMs);
     }
 
     public int markSent(String cmdId) {
@@ -134,29 +144,87 @@ public class CommandRepository {
     }
 
     public List<Map<String, Object>> findPendingByAgent(String agentId) {
-        return jdbc.queryForList("""
-                SELECT * FROM t_command
-                WHERE agent_id = ? AND status = ?
-                ORDER BY created_at, id
-                """, agentId, ST_PENDING);
+        return findPendingByAgent(agentId, 1000, System.currentTimeMillis());
     }
 
-    public List<Map<String,Object>> findPendingByAgent(String agentId,int limit) {
-        if(limit<1 || limit>1000) throw new IllegalArgumentException("invalid_command_poll_limit");
+    public List<Map<String, Object>> findPendingByAgent(String agentId, int limit) {
+        return findPendingByAgent(agentId, limit, System.currentTimeMillis());
+    }
+
+    public List<Map<String, Object>> findPendingByAgent(String agentId, int limit, long nowMs) {
+        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("invalid_command_poll_limit");
         return jdbc.queryForList("""
-                SELECT * FROM t_command WHERE agent_id=? AND status=? ORDER BY created_at,id LIMIT ?
-                """,agentId,ST_PENDING,limit);
+                SELECT * FROM t_command
+                WHERE agent_id = ? AND status = ? AND not_before_ms <= ?
+                ORDER BY priority ASC, not_before_ms ASC, created_at ASC, id ASC
+                LIMIT ?
+                """, agentId, ST_PENDING, nowMs, limit);
     }
 
     /** One indexed lookup for a bounded batch of locally owned streams. */
     public List<String> findPendingAgents(List<String> agents) {
-        if(agents.size()>256) throw new IllegalArgumentException("invalid_command_agent_batch");
-        if(agents.isEmpty()) return List.of();
-        var args=new java.util.ArrayList<Object>(agents);
+        return findDuePendingAgents(agents, System.currentTimeMillis());
+    }
+
+    public List<String> findDuePendingAgents(List<String> agents, long nowMs) {
+        if (agents.size() > 256) throw new IllegalArgumentException("invalid_command_agent_batch");
+        if (agents.isEmpty()) return List.of();
+        var args = new java.util.ArrayList<Object>(agents);
         args.add(ST_PENDING);
-        return jdbc.queryForList("SELECT DISTINCT agent_id FROM t_command WHERE agent_id IN ("+
-                String.join(",",java.util.Collections.nCopies(agents.size(),"?"))+
-                ") AND status=? ORDER BY agent_id",String.class,args.toArray());
+        args.add(nowMs);
+        return jdbc.queryForList("SELECT DISTINCT agent_id FROM t_command WHERE agent_id IN ("
+                + String.join(",", java.util.Collections.nCopies(agents.size(), "?"))
+                + ") AND status = ? AND not_before_ms <= ? ORDER BY agent_id", String.class, args.toArray());
+    }
+
+    public List<String> findDueCriticalPendingAgents(List<String> agents, long nowMs) {
+        if (agents.size() > 256) throw new IllegalArgumentException("invalid_command_agent_batch");
+        if (agents.isEmpty()) return List.of();
+        var args = new java.util.ArrayList<Object>(agents);
+        args.add(ST_PENDING);
+        args.add(PRIORITY_CRITICAL);
+        args.add(nowMs);
+        return jdbc.queryForList("SELECT DISTINCT agent_id FROM t_command WHERE agent_id IN ("
+                + String.join(",", java.util.Collections.nCopies(agents.size(), "?"))
+                + ") AND status = ? AND priority <= ? AND not_before_ms <= ? ORDER BY agent_id", String.class, args.toArray());
+    }
+
+    public Map<String, Object> dispatchQueueSummary(long nowMs) {
+        return jdbc.queryForMap("""
+                SELECT
+                  COALESCE(SUM(CASE WHEN status = 0 AND not_before_ms <= ? THEN 1 ELSE 0 END), 0) AS pending_ready,
+                  COALESCE(SUM(CASE WHEN status = 0 AND not_before_ms > ? THEN 1 ELSE 0 END), 0) AS pending_scheduled,
+                  COALESCE(SUM(CASE WHEN status = 0 AND priority <= ? AND not_before_ms <= ? THEN 1 ELSE 0 END), 0) AS pending_critical,
+                  COUNT(DISTINCT CASE WHEN status IN (0, 1, 2, 3) AND batch_id IS NOT NULL AND batch_id <> '' THEN batch_id END) AS active_batches,
+                  COALESCE(SUM(CASE WHEN status = 1 THEN 1 ELSE 0 END), 0) AS sent_in_flight
+                FROM t_command
+                WHERE status IN (0, 1, 2, 3)
+                """, nowMs, nowMs, PRIORITY_CRITICAL, nowMs);
+    }
+
+    public List<Map<String, Object>> recentBatches(int limit, long nowMs) {
+        int safeLimit = Math.max(1, Math.min(limit, 100));
+        return jdbc.queryForList("""
+                SELECT
+                  batch_id,
+                  MIN(type) AS type,
+                  MIN(priority) AS priority,
+                  COUNT(*) AS total,
+                  COALESCE(SUM(CASE WHEN status = 0 AND not_before_ms > ? THEN 1 ELSE 0 END), 0) AS pending_scheduled,
+                  COALESCE(SUM(CASE WHEN status = 0 AND not_before_ms <= ? THEN 1 ELSE 0 END), 0) AS pending_ready,
+                  COALESCE(SUM(CASE WHEN status = 1 THEN 1 ELSE 0 END), 0) AS sent,
+                  COALESCE(SUM(CASE WHEN status IN (2, 3) THEN 1 ELSE 0 END), 0) AS running,
+                  COALESCE(SUM(CASE WHEN status = 4 THEN 1 ELSE 0 END), 0) AS done,
+                  COALESCE(SUM(CASE WHEN status = 5 THEN 1 ELSE 0 END), 0) AS failed,
+                  COALESCE(SUM(CASE WHEN status = 6 THEN 1 ELSE 0 END), 0) AS timeout,
+                  MAX(batch_index) AS max_batch_index,
+                  MIN(created_at) AS created_at
+                FROM t_command
+                WHERE batch_id IS NOT NULL AND batch_id <> ''
+                GROUP BY batch_id
+                ORDER BY MIN(created_at) DESC, MAX(id) DESC
+                LIMIT ?
+                """, nowMs, nowMs, safeLimit);
     }
 
     /** Counts pending rows created before complete protobuf command persistence existed. */

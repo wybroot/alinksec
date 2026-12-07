@@ -43,6 +43,47 @@
         <el-table-column prop="reason" label="判定码" width="210" show-overflow-tooltip />
         <el-table-column prop="runbook" label="处置建议" min-width="260" show-overflow-tooltip />
       </el-table>
+
+      <div class="dispatch-section" aria-label="指令分批调度与节流">
+        <div class="dispatch-header">
+          <div>
+            <h4>指令分批调度与节流</h4>
+            <p class="hint">大批量任务按批次与速率上限分波次持久化派发（紧急处置指令优先直通，重启后自动续推）。</p>
+          </div>
+          <div v-if="dispatchData" class="dispatch-pills">
+            <el-tag size="small" type="info">批大小 {{ dispatchConfig.batchSize ?? '—' }} / 间隔 {{ dispatchConfig.batchIntervalMs ?? '—' }} ms</el-tag>
+            <el-tag size="small" type="info">速率上限 {{ dispatchConfig.maxDispatchesPerSecond ?? '—' }}/s（重连突限 {{ dispatchConfig.reconnectBurstPerAgent ?? '—' }}）</el-tag>
+            <el-tag size="small" :type="(dispatchQueue.pendingCritical || 0) > 0 ? 'warning' : 'success'">
+              就绪 {{ dispatchQueue.pendingReady ?? 0 }} · 预约波次 {{ dispatchQueue.pendingScheduled ?? 0 }} · 紧急 {{ dispatchQueue.pendingCritical ?? 0 }} · 节流累计 {{ dispatchRate.throttledTotal ?? 0 }}
+            </el-tag>
+          </div>
+        </div>
+
+        <el-alert v-if="dispatchError" :title="dispatchError" type="warning" :closable="false" role="alert" style="margin-bottom:10px" />
+
+        <el-table v-if="dispatchData" :data="recentBatches" stripe size="small" empty-text="暂无多主机分批下发记录">
+          <el-table-column prop="batch_id" label="批次 ID" min-width="180" show-overflow-tooltip />
+          <el-table-column prop="type" label="指令类型" width="130" />
+          <el-table-column label="优先级" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="priorityTag(row.priority)">{{ priorityLabel(row.priority) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="total" label="总数" width="75" />
+          <el-table-column prop="pending_scheduled" label="待波次" width="80" />
+          <el-table-column prop="pending_ready" label="待下发" width="80" />
+          <el-table-column prop="sent" label="已下发" width="80" />
+          <el-table-column prop="done" label="已完成" width="80" />
+          <el-table-column label="失败/超时" width="95">
+            <template #default="{ row }">
+              {{ Number(row.failed || 0) + Number(row.timeout || 0) }}
+            </template>
+          </el-table-column>
+          <el-table-column label="创建时间" width="165">
+            <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
+          </el-table-column>
+        </el-table>
+      </div>
     </template>
   </section>
 </template>
@@ -50,12 +91,14 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { fetchOpsHealth, triggerOpsHealthCheck } from '../api'
+import { fetchOpsDispatchStatus, fetchOpsHealth, triggerOpsHealthCheck } from '../api'
 
 const data = ref(null)
+const dispatchData = ref(null)
 const loading = ref(false)
 const checking = ref(false)
 const error = ref('')
+const dispatchError = ref('')
 let alive = true
 
 const rows = computed(() => {
@@ -64,6 +107,27 @@ const rows = computed(() => {
     .map(key => checks[key])
     .filter(Boolean)
 })
+
+const dispatchConfig = computed(() => dispatchData.value?.config || {})
+const dispatchQueue = computed(() => dispatchData.value?.queue || {})
+const dispatchRate = computed(() => dispatchData.value?.rateLimiter || {})
+const recentBatches = computed(() => dispatchData.value?.recentBatches || [])
+
+const priorityTag = p => {
+  const n = Number(p)
+  if (n <= 10) return 'danger'
+  if (n <= 30) return 'warning'
+  if (n <= 50) return 'info'
+  return ''
+}
+
+const priorityLabel = p => {
+  const n = Number(p)
+  if (n <= 10) return '紧急'
+  if (n <= 30) return '高'
+  if (n <= 50) return '普通'
+  return '批量'
+}
 
 const overallTitle = status => ({
   ok: '平台运维健康正常',
@@ -98,12 +162,23 @@ const fmtTime = iso => {
   return parsed.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
 }
 
+async function refreshDispatch() {
+  dispatchError.value = ''
+  try {
+    const res = await fetchOpsDispatchStatus()
+    if (alive) dispatchData.value = res
+  } catch (e) {
+    if (alive) dispatchError.value = e?.message || '读取指令调度状态失败'
+  }
+}
+
 async function refresh() {
   loading.value = true
   error.value = ''
   try {
     const res = await fetchOpsHealth()
     if (alive) data.value = res
+    await refreshDispatch()
   } catch (e) {
     if (alive) error.value = e?.message || '读取平台健康状态失败'
   } finally {
@@ -120,6 +195,7 @@ async function runCheckNow() {
       data.value = res
       ElMessage.success('已完成巡检并同步告警状态')
     }
+    await refreshDispatch()
   } catch (e) {
     if (alive) error.value = e?.message || '触发巡检失败'
   } finally {
@@ -136,5 +212,9 @@ onBeforeUnmount(() => { alive = false })
 .ops-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; flex-wrap: wrap; }
 .ops-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 h3 { margin: 0 0 4px; }
+h4 { margin: 0 0 4px; font-size: 14px; }
 .hint { margin: 0; color: #94a3b8; font-size: 12px; }
+.dispatch-section { margin-top: 20px; }
+.dispatch-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+.dispatch-pills { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 </style>

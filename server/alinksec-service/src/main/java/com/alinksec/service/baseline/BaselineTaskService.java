@@ -156,16 +156,18 @@ public class BaselineTaskService {
                 VALUES (?,?,?,?,?,?,?,?,?,?,?)
                 """, taskId, item.get("id"), item.get("template_id"), item.get("code"), item.get("name"), item.get("category"),
                 item.get("severity"), item.get("check"), item.get("remediation"), item.get("fix_spec"), item.get("rule_id"));
-        for (var agent : plan.agents) {
-            String agentId = (String) agent.get("agent_id");
-            var items = agentItems(plan, agent);
-            var check = CmdBaselineCheck.newBuilder().setTaskId(String.valueOf(taskId))
-                    .addAllTemplateIds(items.stream().map(i -> String.valueOf(i.get("template_id"))).distinct().toList());
-            for (var item : items) {
-                jdbc.update("INSERT INTO t_baseline_task_expected(task_id,agent_id,item_id) VALUES (?,?,?)", taskId, agentId, item.get("id"));
-                check.addItems(BaselineCheckSpec.newBuilder().setItemId(String.valueOf(item.get("id"))).setCheck(String.valueOf(item.get("check"))));
+        try (var ignored = commandService.openBatch(plan.agents.size())) {
+            for (var agent : plan.agents) {
+                String agentId = (String) agent.get("agent_id");
+                var items = agentItems(plan, agent);
+                var check = CmdBaselineCheck.newBuilder().setTaskId(String.valueOf(taskId))
+                        .addAllTemplateIds(items.stream().map(i -> String.valueOf(i.get("template_id"))).distinct().toList());
+                for (var item : items) {
+                    jdbc.update("INSERT INTO t_baseline_task_expected(task_id,agent_id,item_id) VALUES (?,?,?)", taskId, agentId, item.get("id"));
+                    check.addItems(BaselineCheckSpec.newBuilder().setItemId(String.valueOf(item.get("id"))).setCheck(String.valueOf(item.get("check"))));
+                }
+                commandService.dispatchAfterCommit(agentId, Command.newBuilder().setBaselineCheck(check), createdBy);
             }
-            commandService.dispatchAfterCommit(agentId, Command.newBuilder().setBaselineCheck(check), createdBy);
         }
         log.info("基线核查任务已下发: task_id={} agents={} templates={}", taskId, plan.agents.size(), selected);
         return taskId;

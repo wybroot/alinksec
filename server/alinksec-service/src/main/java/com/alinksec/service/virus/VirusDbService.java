@@ -98,8 +98,10 @@ public class VirusDbService {
         }
         List<String> agents = jdbc.queryForList(
                 "SELECT agent_id FROM t_agent WHERE deleted = false", String.class);
-        for (String agentId : agents) {
-            dispatchUpdate(agentId, latest);
+        try (var ignored = commandService.openBatch(agents.size())) {
+            for (String agentId : agents) {
+                dispatchUpdate(agentId, latest);
+            }
         }
         catalog.acknowledgeSelectionDelivery(((Number)latest.get("id")).longValue(),0,true,false);
         log.info("特征库更新指令已下发: version={} agents={}", latest.get("db_version"), agents.size());

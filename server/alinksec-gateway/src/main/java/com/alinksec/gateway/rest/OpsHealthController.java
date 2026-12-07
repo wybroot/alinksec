@@ -3,6 +3,7 @@ package com.alinksec.gateway.rest;
 import com.alinksec.common.web.ApiResult;
 import com.alinksec.gateway.AuditContext;
 import com.alinksec.service.audit.AuditService;
+import com.alinksec.service.command.CommandService;
 import com.alinksec.service.ops.PlatformHealthService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -24,6 +25,7 @@ public class OpsHealthController {
 
     private final PlatformHealthService healthService;
     private volatile AuditService auditService;
+    private volatile CommandService commandService;
 
     public OpsHealthController(PlatformHealthService healthService) {
         this.healthService = healthService;
@@ -32,6 +34,11 @@ public class OpsHealthController {
     @Autowired(required = false)
     public void setAuditService(AuditService auditService) {
         this.auditService = auditService;
+    }
+
+    @Autowired(required = false)
+    public void setCommandService(CommandService commandService) {
+        this.commandService = commandService;
     }
 
     @ModelAttribute
@@ -59,5 +66,18 @@ public class OpsHealthController {
     @GetMapping(value = "/prometheus", produces = "text/plain; version=0.0.4; charset=utf-8")
     public String prometheus() {
         return healthService.prometheusMetrics();
+    }
+
+    @GetMapping("/dispatch")
+    public ApiResult<Map<String, Object>> dispatch() {
+        if (commandService == null) {
+            return ApiResult.ok(Map.of(
+                    "config", Map.of(),
+                    "queue", Map.of(),
+                    "rateLimiter", Map.of(),
+                    "recentBatches", java.util.List.of()
+            ));
+        }
+        return ApiResult.ok(commandService.dispatchOverview());
     }
 }

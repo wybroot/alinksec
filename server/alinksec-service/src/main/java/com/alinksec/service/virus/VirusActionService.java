@@ -43,11 +43,13 @@ public class VirusActionService {
         Map<String,List<Map<String,Object>>> grouped=new LinkedHashMap<>();
         for(var f:findings) grouped.computeIfAbsent((String)f.get("agent_id"),a->new ArrayList<>()).add(f);
         var commandsOut=new ArrayList<String>();
-        for(var group:grouped.entrySet()) {
-            var targets=group.getValue().stream().map(f->VirusTarget.newBuilder().setFindingId(String.valueOf(f.get("id"))).setPath((String)f.get("path")).setSha256(VirusExecution.hash((String)f.get("sha256"))).setQuarantineId((String)f.get("quarantine_id")).build()).toList();
-            String cmd=commands.dispatchAfterCommit(group.getKey(),Command.newBuilder().setVirusAction(CmdVirusAction.newBuilder().setExecutionContract(2).setAction(CmdVirusAction.Action.valueOf(action.toUpperCase(Locale.ROOT))).addAllTargets(targets)),actor);
-            for(var f:group.getValue()) history(f,cmd,action,"pending",actor);
-            commandsOut.add(cmd);
+        try (var ignored = commands.openBatch(grouped.size())) {
+            for(var group:grouped.entrySet()) {
+                var targets=group.getValue().stream().map(f->VirusTarget.newBuilder().setFindingId(String.valueOf(f.get("id"))).setPath((String)f.get("path")).setSha256(VirusExecution.hash((String)f.get("sha256"))).setQuarantineId((String)f.get("quarantine_id")).build()).toList();
+                String cmd=commands.dispatchAfterCommit(group.getKey(),Command.newBuilder().setVirusAction(CmdVirusAction.newBuilder().setExecutionContract(2).setAction(CmdVirusAction.Action.valueOf(action.toUpperCase(Locale.ROOT))).addAllTargets(targets)),actor);
+                for(var f:group.getValue()) history(f,cmd,action,"pending",actor);
+                commandsOut.add(cmd);
+            }
         }
         return Map.of("count",findings.size(),"state","pending","commands",commandsOut);
     }

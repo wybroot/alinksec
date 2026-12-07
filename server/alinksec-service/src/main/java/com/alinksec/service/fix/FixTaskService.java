@@ -167,16 +167,18 @@ public class FixTaskService {
                     """, taskId, row.get("agent_id"), row.get("ref_id"));
         }
 
-        for (var e : byAgent.entrySet()) {
-            String cmdId = commandService.dispatchAfterCommit(e.getKey(), Command.newBuilder()
-                    .setVulnFix(CmdVulnFix.newBuilder()
-                            .setTaskId(String.valueOf(taskId))
-                            .addAllFixes(e.getValue())),
-                    createdBy);
-            jdbc.update("""
-                    UPDATE t_fix_record SET command_id = ?
-                    WHERE task_id = ? AND agent_id = ? AND ref_type = 'baseline_item' AND status = 0
-                    """, cmdId, taskId, e.getKey());
+        try (var ignored = commandService.openBatch(byAgent.size())) {
+            for (var e : byAgent.entrySet()) {
+                String cmdId = commandService.dispatchAfterCommit(e.getKey(), Command.newBuilder()
+                        .setVulnFix(CmdVulnFix.newBuilder()
+                                .setTaskId(String.valueOf(taskId))
+                                .addAllFixes(e.getValue())),
+                        createdBy);
+                jdbc.update("""
+                        UPDATE t_fix_record SET command_id = ?
+                        WHERE task_id = ? AND agent_id = ? AND ref_type = 'baseline_item' AND status = 0
+                        """, cmdId, taskId, e.getKey());
+            }
         }
         log.info("配置修复任务已下发: task_id={} task_no={} agents={} items={}",
                 taskId, taskNo, agentIds.size(), targets.size());
@@ -438,9 +440,11 @@ public class FixTaskService {
             byAgent.computeIfAbsent(String.valueOf(target.get("agent_id")),ignored -> new ArrayList<>()).add(FixItem.newBuilder().setRefId(String.valueOf(target.get("ref_id"))).setType(windows?FixItem.FixType.WINDOWS_UPDATE:FixItem.FixType.PACKAGE).setPayload(JsonUtils.write(payload)).build());
         }
         if (byAgent.isEmpty()) throw new IllegalArgumentException("软件包任务没有有效目标");
-        for (var entry:byAgent.entrySet()) {
-            String cmdId=commandService.dispatchAfterCommit(entry.getKey(),Command.newBuilder().setVulnFix(CmdVulnFix.newBuilder().setTaskId(String.valueOf(taskId)).addAllFixes(entry.getValue())),((Number)task.get("approved_by")).longValue());
-            jdbc.update("UPDATE t_fix_record SET command_id=? WHERE task_id=? AND agent_id=? AND status=0",cmdId,taskId,entry.getKey());
+        try (var ignored = commandService.openBatch(byAgent.size())) {
+            for (var entry:byAgent.entrySet()) {
+                String cmdId=commandService.dispatchAfterCommit(entry.getKey(),Command.newBuilder().setVulnFix(CmdVulnFix.newBuilder().setTaskId(String.valueOf(taskId)).addAllFixes(entry.getValue())),((Number)task.get("approved_by")).longValue());
+                jdbc.update("UPDATE t_fix_record SET command_id=? WHERE task_id=? AND agent_id=? AND status=0",cmdId,taskId,entry.getKey());
+            }
         }
         log.info("软件包任务已持久排队，提交后派发: task={} agents={}",taskId,byAgent.size());
         return true;

@@ -30,18 +30,21 @@ public class WindowsUpdateService implements CommandLifecycleListener {
         requireActor(actor);
         if(agents==null || agents.isEmpty() || agents.size()>50 || new HashSet<>(agents).size()!=agents.size()) throw new IllegalArgumentException("请选择 1 至 50 台不同的 Windows 主机");
         var ids=new ArrayList<String>();
-        for(String agent:agents.stream().sorted().toList()) {
-            jdbc.update("UPDATE t_agent SET software_revision=software_revision WHERE agent_id=? AND deleted=false",agent);
-            var hosts=jdbc.queryForList("SELECT os_type,status,windows_update_contract FROM t_agent WHERE agent_id=? AND deleted=false",agent);
-            if(hosts.size()!=1 || ((Number)hosts.get(0).get("os_type")).intValue()!=2 || ((Number)hosts.get(0).get("status")).intValue()!=1 || ((Number)hosts.get(0).get("windows_update_contract")).intValue()!=1)
-                throw new IllegalArgumentException("目标必须是在线且支持原生更新的 Windows Agent："+agent);
-            Integer pending=jdbc.queryForObject("SELECT count(*) FROM t_windows_update_scan WHERE agent_id=? AND status='pending' AND deadline>?",Integer.class,agent,System.currentTimeMillis());
-            if(pending!=null && pending>0) throw new IllegalArgumentException("该主机已有更新发现任务，请等待完成");
-            String id=UUID.randomUUID().toString(); long deadline=System.currentTimeMillis()+Duration.ofMinutes(10).toMillis();
-            jdbc.update("INSERT INTO t_windows_update_scan(scan_id,agent_id,deadline) VALUES (?,?,?)",id,agent,deadline);
-            jdbc.update("UPDATE t_agent SET windows_update_scan_id=? WHERE agent_id=?",id,agent);
-            String cmd=commands.dispatchAfterCommit(agent,Command.newBuilder().setWindowsUpdateScan(CmdWindowsUpdateScan.newBuilder().setScanId(id).setDeadlineUnixMs(deadline)),actor);
-            jdbc.update("UPDATE t_windows_update_scan SET command_id=? WHERE scan_id=?",cmd,id); ids.add(id);
+        var sortedAgents = agents.stream().sorted().toList();
+        try (var ignored = commands.openBatch(sortedAgents.size())) {
+            for(String agent : sortedAgents) {
+                jdbc.update("UPDATE t_agent SET software_revision=software_revision WHERE agent_id=? AND deleted=false",agent);
+                var hosts=jdbc.queryForList("SELECT os_type,status,windows_update_contract FROM t_agent WHERE agent_id=? AND deleted=false",agent);
+                if(hosts.size()!=1 || ((Number)hosts.get(0).get("os_type")).intValue()!=2 || ((Number)hosts.get(0).get("status")).intValue()!=1 || ((Number)hosts.get(0).get("windows_update_contract")).intValue()!=1)
+                    throw new IllegalArgumentException("目标必须是在线且支持原生更新的 Windows Agent："+agent);
+                Integer pending=jdbc.queryForObject("SELECT count(*) FROM t_windows_update_scan WHERE agent_id=? AND status='pending' AND deadline>?",Integer.class,agent,System.currentTimeMillis());
+                if(pending!=null && pending>0) throw new IllegalArgumentException("该主机已有更新发现任务，请等待完成");
+                String id=UUID.randomUUID().toString(); long deadline=System.currentTimeMillis()+Duration.ofMinutes(10).toMillis();
+                jdbc.update("INSERT INTO t_windows_update_scan(scan_id,agent_id,deadline) VALUES (?,?,?)",id,agent,deadline);
+                jdbc.update("UPDATE t_agent SET windows_update_scan_id=? WHERE agent_id=?",id,agent);
+                String cmd=commands.dispatchAfterCommit(agent,Command.newBuilder().setWindowsUpdateScan(CmdWindowsUpdateScan.newBuilder().setScanId(id).setDeadlineUnixMs(deadline)),actor);
+                jdbc.update("UPDATE t_windows_update_scan SET command_id=? WHERE scan_id=?",cmd,id); ids.add(id);
+            }
         }
         return Map.of("scanIds",ids);
     }

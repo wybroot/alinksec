@@ -8,6 +8,8 @@ import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.cluster.BusinessReadiness;
 import com.alinksec.service.cluster.ClusterProperties;
 import com.alinksec.service.cluster.ClusterRuntime;
+import com.alinksec.service.command.CommandRepository;
+import com.alinksec.service.command.CommandService;
 import com.alinksec.service.config.AlinkSecProperties;
 import com.alinksec.service.config.DatabaseDialect;
 import com.alinksec.service.library.LibraryProperties;
@@ -84,6 +86,7 @@ public class PlatformHealthService {
     private final SecurityEventService securityEvents;
     private final DiskProbe diskProbe;
     private final Clock clock;
+    private volatile CommandService commandService;
 
     @Autowired
     public PlatformHealthService(
@@ -136,6 +139,11 @@ public class PlatformHealthService {
         this.securityEvents = securityEvents;
         this.diskProbe = diskProbe;
         this.clock = clock;
+    }
+
+    @Autowired(required = false)
+    public void setCommandService(@org.springframework.context.annotation.Lazy CommandService commandService) {
+        this.commandService = commandService;
     }
 
     public Map<String, Object> snapshot() {
@@ -257,6 +265,21 @@ public class PlatformHealthService {
         sb.append("# HELP alinksec_platform_command_stale_total Stale pending/sent commands older than threshold\n");
         sb.append("# TYPE alinksec_platform_command_stale_total gauge\n");
         sb.append("alinksec_platform_command_stale_total ").append(asLong(queue.get("staleCommands"))).append('\n');
+        sb.append("# HELP alinksec_platform_command_pending_ready Due pending commands ready for immediate dispatch\n");
+        sb.append("# TYPE alinksec_platform_command_pending_ready gauge\n");
+        sb.append("alinksec_platform_command_pending_ready ").append(asLong(queue.get("pendingReady"))).append('\n');
+        sb.append("# HELP alinksec_platform_command_pending_scheduled Future wave batch commands scheduled for throttled dispatch\n");
+        sb.append("# TYPE alinksec_platform_command_pending_scheduled gauge\n");
+        sb.append("alinksec_platform_command_pending_scheduled ").append(asLong(queue.get("pendingScheduled"))).append('\n');
+        sb.append("# HELP alinksec_platform_command_pending_critical Due critical commands awaiting dispatch\n");
+        sb.append("# TYPE alinksec_platform_command_pending_critical gauge\n");
+        sb.append("alinksec_platform_command_pending_critical ").append(asLong(queue.get("pendingCritical"))).append('\n');
+        sb.append("# HELP alinksec_platform_command_active_batches Active multi-host dispatch batches\n");
+        sb.append("# TYPE alinksec_platform_command_active_batches gauge\n");
+        sb.append("alinksec_platform_command_active_batches ").append(asLong(queue.get("activeBatches"))).append('\n');
+        sb.append("# HELP alinksec_platform_command_throttled_total Total bulk dispatches deferred by cross-host rate limiter\n");
+        sb.append("# TYPE alinksec_platform_command_throttled_total counter\n");
+        sb.append("alinksec_platform_command_throttled_total ").append(asLong(queue.get("throttledTotal"))).append('\n');
         sb.append("# HELP alinksec_platform_notify_exhausted_total Exhausted webhook notification deliveries\n");
         sb.append("# TYPE alinksec_platform_notify_exhausted_total gauge\n");
         sb.append("alinksec_platform_notify_exhausted_total ").append(asLong(queue.get("notifyExhausted"))).append('\n');
@@ -450,6 +473,11 @@ public class PlatformHealthService {
 
     private Map<String, Object> checkQueue() {
         long staleCommands = 0L;
+        long pendingReady = 0L;
+        long pendingScheduled = 0L;
+        long pendingCritical = 0L;
+        long activeBatches = 0L;
+        long throttledTotal = commandService != null ? commandService.throttledTotal() : 0L;
         long notifyPending = 0L;
         long notifyExhausted = 0L;
         long clusterPending = 0L;
@@ -459,11 +487,29 @@ public class PlatformHealthService {
         boolean dbQueryOk = true;
 
         try {
-            Long stale = jdbc.queryForObject(
-                    "SELECT COUNT(*) FROM t_command WHERE status IN (0, 1) AND created_at < ?",
-                    Long.class,
-                    dialect.timestampBefore(Duration.ofSeconds(props.getCommandStaleSeconds())));
+            long nowMs = clock.millis();
+            long staleBeforeMs = nowMs - Duration.ofSeconds(props.getCommandStaleSeconds()).toMillis();
+            Object staleBeforeTs = dialect.timestamp(Instant.ofEpochMilli(staleBeforeMs));
+            Long stale = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM t_command
+                    WHERE (status = 0 AND not_before_ms <= ? AND ((not_before_ms > 0 AND not_before_ms < ?) OR (not_before_ms = 0 AND created_at < ?)))
+                       OR (status = 1 AND created_at < ?)
+                    """, Long.class, nowMs, staleBeforeMs, staleBeforeTs, staleBeforeTs);
             staleCommands = stale == null ? 0L : stale;
+
+            Map<String, Object> dispatchRow = jdbc.queryForMap("""
+                    SELECT
+                      COALESCE(SUM(CASE WHEN status = 0 AND not_before_ms <= ? THEN 1 ELSE 0 END), 0) AS pending_ready,
+                      COALESCE(SUM(CASE WHEN status = 0 AND not_before_ms > ? THEN 1 ELSE 0 END), 0) AS pending_scheduled,
+                      COALESCE(SUM(CASE WHEN status = 0 AND priority <= ? AND not_before_ms <= ? THEN 1 ELSE 0 END), 0) AS pending_critical,
+                      COUNT(DISTINCT CASE WHEN status IN (0, 1, 2, 3) AND batch_id IS NOT NULL AND batch_id <> '' THEN batch_id END) AS active_batches
+                    FROM t_command
+                    WHERE status IN (0, 1, 2, 3)
+                    """, nowMs, nowMs, CommandRepository.PRIORITY_CRITICAL, nowMs);
+            pendingReady = asLong(dispatchRow.get("pending_ready"));
+            pendingScheduled = asLong(dispatchRow.get("pending_scheduled"));
+            pendingCritical = asLong(dispatchRow.get("pending_critical"));
+            activeBatches = asLong(dispatchRow.get("active_batches"));
 
             Map<String, Object> notifyRow = jdbc.queryForMap("""
                     SELECT COALESCE(SUM(CASE WHEN attempts < 5 THEN 1 ELSE 0 END), 0) AS pending,
@@ -539,6 +585,11 @@ public class PlatformHealthService {
         out.put("status", status);
         out.put("reason", reason);
         out.put("staleCommands", staleCommands);
+        out.put("pendingReady", pendingReady);
+        out.put("pendingScheduled", pendingScheduled);
+        out.put("pendingCritical", pendingCritical);
+        out.put("activeBatches", activeBatches);
+        out.put("throttledTotal", throttledTotal);
         out.put("notifyPending", notifyPending);
         out.put("notifyExhausted", notifyExhausted);
         out.put("clusterPending", clusterPending);
@@ -548,7 +599,8 @@ public class PlatformHealthService {
         out.put("metricsBuffered", metricsStats.getOrDefault("records", 0L));
         out.put("metricsDropped", metricsStats.getOrDefault("dropped", 0L));
         out.put("metricsFailed", metricsStats.getOrDefault("failed", 0L));
-        out.put("summary", "滞留指令 " + staleCommands + "，通知失败耗尽 " + notifyExhausted
+        out.put("summary", "滞留指令 " + staleCommands + "，待推 " + pendingReady + "/预约分批 " + pendingScheduled
+                + "，通知失败耗尽 " + notifyExhausted
                 + (clusterProps.isEnabled() ? "，集群待处理 " + clusterPending + "/失败 " + clusterDead : ""));
         out.put("runbook", "检查离线主机或 Webhook 目标连通性；集群模式下在“系统管理 -> 服务集群”核查失败报告并人工重试。");
         return out;
