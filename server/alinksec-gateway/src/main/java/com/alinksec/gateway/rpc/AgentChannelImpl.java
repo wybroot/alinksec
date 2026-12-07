@@ -187,7 +187,7 @@ public class AgentChannelImpl extends AgentChannelGrpc.AgentChannelImplBase {
                         report.getHeartbeat().getIsolationContract());
                 if (report.hasHeartbeat()) registry.weakPasswordContract(authenticatedAgentId,responseObserver,report.getHeartbeat().getWeakPasswordContract());
                 });
-                if(!registry.deferredDelivery()) commandService.deliverPending(authenticatedAgentId);
+                if(!registry.deferredDelivery()) commandService.deliverPendingOnReconnect(authenticatedAgentId);
                 return true;
             }
 

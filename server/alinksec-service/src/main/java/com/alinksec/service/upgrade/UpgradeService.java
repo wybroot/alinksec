@@ -20,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -127,6 +128,10 @@ public class UpgradeService {
         if (agentIds.isEmpty()) {
             throw new IllegalArgumentException("请选择升级目标主机");
         }
+        int maxTargets = props.getCommandDispatch().getMaxTargetsPerUpgrade();
+        if (agentIds.size() > maxTargets) {
+            throw new IllegalArgumentException("单次升级最多选择 " + maxTargets + " 台主机");
+        }
         // Validate every target before creating any command in a mixed-architecture batch.
         for (String agentId : agentIds) {
             List<Map<String, Object>> hosts = jdbc.queryForList(
@@ -144,17 +149,28 @@ public class UpgradeService {
                         + " 的平台 " + target + " 不匹配");
             }
         }
-        for (String agentId : agentIds) {
-            CmdAgentUpgrade cmd = CmdAgentUpgrade.newBuilder()
-                    .setVersion((String) pkg.get("version"))
-                    .setDownloadUrl(downloadUrl(agentId, (String) pkg.get("package_key")))
-                    .setSha256((String) pkg.get("sha256"))
-                    .setExecutionContract(1)
-                    .build();
-            commandService.dispatch(agentId, Command.newBuilder().setAgentUpgrade(cmd), operatedBy);
+        try (var batch = commandService.openBatch(agentIds.size())) {
+            for (String agentId : agentIds) {
+                CmdAgentUpgrade cmd = CmdAgentUpgrade.newBuilder()
+                        .setVersion((String) pkg.get("version"))
+                        .setDownloadUrl(downloadUrl(agentId, (String) pkg.get("package_key")))
+                        .setSha256((String) pkg.get("sha256"))
+                        .setExecutionContract(1)
+                        .build();
+                commandService.dispatch(agentId, Command.newBuilder().setAgentUpgrade(cmd), operatedBy);
+            }
+            log.info("升级指令已下发: version={} agents={}", pkg.get("version"), agentIds.size());
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("dispatched", agentIds.size());
+            result.put("version", pkg.get("version"));
+            if (batch != null) {
+                result.put("batchId", batch.batchId());
+                result.put("batchCount", batch.batchCount());
+                result.put("batchSize", batch.batchSize());
+                result.put("batchIntervalMs", batch.batchIntervalMs());
+            }
+            return result;
         }
-        log.info("升级指令已下发: version={} agents={}", pkg.get("version"), agentIds.size());
-        return Map.of("dispatched", agentIds.size(), "version", pkg.get("version"));
     }
 
     private static void requirePlatform(String platform) {

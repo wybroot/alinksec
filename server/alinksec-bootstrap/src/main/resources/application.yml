@@ -70,6 +70,15 @@ alinksec:
   upgrade:
     storage-dir: ${ALINKSEC_UPGRADE_DIR:./data/agent-upgrade}
     download-base-url: https://${ALINKSEC_SIG_BASE:127.0.0.1:8443}
+  command-dispatch:
+    batch-size: ${ALINKSEC_CMD_BATCH_SIZE:200}
+    batch-interval-ms: ${ALINKSEC_CMD_BATCH_INTERVAL_MS:5000}
+    max-dispatches-per-second: ${ALINKSEC_CMD_MAX_PER_SECOND:200}
+    poll-interval-ms: ${ALINKSEC_CMD_POLL_MS:500}
+    reconnect-burst-per-agent: ${ALINKSEC_CMD_RECONNECT_BURST:16}
+    max-per-agent-per-tick: ${ALINKSEC_CMD_MAX_PER_AGENT_TICK:8}
+    max-agents-per-tick: ${ALINKSEC_CMD_MAX_AGENTS_TICK:200}
+    max-targets-per-upgrade: ${ALINKSEC_CMD_MAX_UPGRADE_TARGETS:2000}
   ops-health:
     enabled: ${ALINKSEC_OPS_HEALTH_ENABLED:true}
     auto-alert-enabled: ${ALINKSEC_OPS_HEALTH_AUTO_ALERT:true}

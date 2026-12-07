@@ -102,17 +102,19 @@ public class ScanTaskService {
             }
         }
         if (includeWeakPassword || includePortService) {
-            for (String agentId : agentIds) {
-                boolean capable = !includeWeakPassword || jdbc.queryForObject(
-                    "SELECT count(*) FROM t_agent WHERE agent_id=? AND os_type=1 AND weak_password_contract=1", Integer.class, agentId)==1;
-                jdbc.update("INSERT INTO t_scan_task_agent(task_id,agent_id,state,weak_status) VALUES(?,?,?,?)",
-                    taskId,agentId,capable?"pending":"unsupported",includeWeakPassword?(capable?"pending":"unsupported"):"not_requested");
-                if (!capable) continue;
-                String command = commandService.dispatchAfterCommit(agentId, Command.newBuilder()
-                    .setVulnScan(CmdVulnScan.newBuilder().setTaskId(String.valueOf(taskId))
-                        .setIncludeWeakPassword(includeWeakPassword).setIncludePortService(includePortService)
-                        .setExecutionContract(1).setWeakDictionaryVersion(includeWeakPassword?ScanResultService.DICTIONARY_VERSION:"")),createdBy);
-                jdbc.update("UPDATE t_scan_task_agent SET command_id=? WHERE task_id=? AND agent_id=?",command,taskId,agentId);
+            try (var ignored = commandService.openBatch(agentIds.size())) {
+                for (String agentId : agentIds) {
+                    boolean capable = !includeWeakPassword || jdbc.queryForObject(
+                        "SELECT count(*) FROM t_agent WHERE agent_id=? AND os_type=1 AND weak_password_contract=1", Integer.class, agentId)==1;
+                    jdbc.update("INSERT INTO t_scan_task_agent(task_id,agent_id,state,weak_status) VALUES(?,?,?,?)",
+                        taskId,agentId,capable?"pending":"unsupported",includeWeakPassword?(capable?"pending":"unsupported"):"not_requested");
+                    if (!capable) continue;
+                    String command = commandService.dispatchAfterCommit(agentId, Command.newBuilder()
+                        .setVulnScan(CmdVulnScan.newBuilder().setTaskId(String.valueOf(taskId))
+                            .setIncludeWeakPassword(includeWeakPassword).setIncludePortService(includePortService)
+                            .setExecutionContract(1).setWeakDictionaryVersion(includeWeakPassword?ScanResultService.DICTIONARY_VERSION:"")),createdBy);
+                    jdbc.update("UPDATE t_scan_task_agent SET command_id=? WHERE task_id=? AND agent_id=?",command,taskId,agentId);
+                }
             }
             ScanResultService.advanceProgress(jdbc,taskId);
         } else {

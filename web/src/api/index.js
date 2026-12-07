@@ -69,6 +69,7 @@ export const fetchClusterStatus = () => get('/api/cluster')
 export const retryClusterReport = (id, body) => post(`/api/cluster/reports/${encodeURIComponent(id)}/retry`, body)
 export const fetchOpsHealth = () => get('/api/ops/health')
 export const triggerOpsHealthCheck = () => post('/api/ops/health/check', {})
+export const fetchOpsDispatchStatus = () => get('/api/ops/health/dispatch')
 
 export const fetchEvidence = () => get('/api/evidence')
 export const fetchEvidenceTargets = () => get('/api/evidence/targets')

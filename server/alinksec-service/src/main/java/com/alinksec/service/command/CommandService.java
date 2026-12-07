@@ -9,6 +9,7 @@ import com.alinksec.service.download.AgentDownloadTokenService;
 import com.alinksec.service.config.AlinkSecProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,6 +24,9 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -30,6 +34,9 @@ import java.util.Base64;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 import jakarta.annotation.PreDestroy;
 
 /**
@@ -48,15 +55,27 @@ public class CommandService {
     private final AlinkSecProperties props;
     private final List<CommandLifecycleListener> lifecycleListeners;
     private final TransactionTemplate deliveryTransaction;
+    private final Clock clock;
+    private final BulkRateLimiter rateLimiter;
+    private final ThreadLocal<DispatchBatch> activeBatch = new ThreadLocal<>();
     private final ThreadPoolExecutor deliveryWorker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(500), runnable -> {
                 Thread thread = new Thread(runnable, "command-delivery"); thread.setDaemon(true); return thread;
             });
 
+    @Autowired
     public CommandService(CommandRepository repository, CommandSender sender,
                           AgentDownloadTokenService downloadTokens, AlinkSecProperties props,
                           List<CommandLifecycleListener> lifecycleListeners,
                           PlatformTransactionManager transactionManager) {
+        this(repository, sender, downloadTokens, props, lifecycleListeners, transactionManager, Clock.systemUTC());
+    }
+
+    public CommandService(CommandRepository repository, CommandSender sender,
+                          AgentDownloadTokenService downloadTokens, AlinkSecProperties props,
+                          List<CommandLifecycleListener> lifecycleListeners,
+                          PlatformTransactionManager transactionManager,
+                          Clock clock) {
         this.repository = repository;
         this.sender = sender;
         this.downloadTokens = downloadTokens;
@@ -64,6 +83,133 @@ public class CommandService {
         this.lifecycleListeners = lifecycleListeners;
         this.deliveryTransaction = new TransactionTemplate(transactionManager);
         this.deliveryTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.clock = clock == null ? Clock.systemUTC() : clock;
+        this.rateLimiter = new BulkRateLimiter(this.clock, () -> this.props.getCommandDispatch().getMaxDispatchesPerSecond());
+    }
+
+    public record BatchSlot(String batchId, int batchIndex, long notBeforeMs) {}
+
+    public static final class DispatchBatch implements AutoCloseable {
+        private final String batchId;
+        private final int totalTargets;
+        private final int batchSize;
+        private final long batchIntervalMs;
+        private final long baseTimeMs;
+        private final ThreadLocal<DispatchBatch> holder;
+        private final DispatchBatch previous;
+        private final AtomicInteger seq = new AtomicInteger();
+
+        private DispatchBatch(String batchId, int totalTargets, int batchSize, long batchIntervalMs,
+                              long baseTimeMs, ThreadLocal<DispatchBatch> holder, DispatchBatch previous) {
+            this.batchId = batchId;
+            this.totalTargets = Math.max(0, totalTargets);
+            this.batchSize = Math.max(1, batchSize);
+            this.batchIntervalMs = Math.max(0L, batchIntervalMs);
+            this.baseTimeMs = baseTimeMs;
+            this.holder = holder;
+            this.previous = previous;
+        }
+
+        public BatchSlot nextSlot() {
+            int idx = seq.getAndIncrement();
+            int wave = idx / batchSize;
+            long notBeforeMs = wave == 0 ? 0L : baseTimeMs + (long) wave * batchIntervalMs;
+            return new BatchSlot(batchId, wave, notBeforeMs);
+        }
+
+        public int batchCount() {
+            return totalTargets <= 0 ? 0 : (totalTargets + batchSize - 1) / batchSize;
+        }
+
+        public String batchId() { return batchId; }
+        public int totalTargets() { return totalTargets; }
+        public int batchSize() { return batchSize; }
+        public long batchIntervalMs() { return batchIntervalMs; }
+
+        @Override
+        public void close() {
+            if (holder != null) {
+                if (previous == null) {
+                    holder.remove();
+                } else {
+                    holder.set(previous);
+                }
+            }
+        }
+    }
+
+    private static final class BulkRateLimiter {
+        private final Clock clock;
+        private final Supplier<Integer> limitSupplier;
+        private final AtomicLong throttledTotal = new AtomicLong();
+        private long windowSecond = Long.MIN_VALUE;
+        private int usedInWindow = 0;
+
+        BulkRateLimiter(Clock clock, Supplier<Integer> limitSupplier) {
+            this.clock = clock;
+            this.limitSupplier = limitSupplier;
+        }
+
+        synchronized boolean tryAcquire() {
+            long sec = Math.floorDiv(clock.millis(), 1000L);
+            if (sec != windowSecond) {
+                windowSecond = sec;
+                usedInWindow = 0;
+            }
+            int limit = Math.max(1, limitSupplier.get());
+            if (usedInWindow >= limit) {
+                throttledTotal.incrementAndGet();
+                return false;
+            }
+            usedInWindow++;
+            return true;
+        }
+
+        synchronized boolean hasBudget() {
+            long sec = Math.floorDiv(clock.millis(), 1000L);
+            if (sec != windowSecond) {
+                return true;
+            }
+            return usedInWindow < Math.max(1, limitSupplier.get());
+        }
+
+        synchronized Map<String, Object> snapshot() {
+            long sec = Math.floorDiv(clock.millis(), 1000L);
+            int used = sec == windowSecond ? usedInWindow : 0;
+            return Map.of(
+                    "maxPerSecond", Math.max(1, limitSupplier.get()),
+                    "usedInCurrentSecond", used,
+                    "throttledTotal", throttledTotal.get()
+            );
+        }
+
+        long throttledTotal() {
+            return throttledTotal.get();
+        }
+    }
+
+    public DispatchBatch newBatch(int totalTargets) {
+        var cfg = props.getCommandDispatch();
+        String batchId = totalTargets > 1 ? UUID.randomUUID().toString() : null;
+        return new DispatchBatch(batchId, totalTargets, cfg.getBatchSize(), cfg.getBatchIntervalMs(), clock.millis(), null, null);
+    }
+
+    public DispatchBatch openBatch(int totalTargets) {
+        if (totalTargets <= 1) {
+            return null;
+        }
+        var cfg = props.getCommandDispatch();
+        DispatchBatch batch = new DispatchBatch(
+                UUID.randomUUID().toString(),
+                totalTargets,
+                cfg.getBatchSize(),
+                cfg.getBatchIntervalMs(),
+                clock.millis(),
+                activeBatch,
+                activeBatch.get()
+        );
+        activeBatch.set(batch);
+        return batch;
     }
 
     /**
@@ -71,18 +217,34 @@ public class CommandService {
      */
     @Transactional
     public String dispatch(String agentId, Command.Builder command, Long issuedBy) {
-        if (sender.deferredDelivery() || TransactionSynchronizationManager.isSynchronizationActive()) {
-            return dispatchAfterCommit(agentId, command, issuedBy);
+        return dispatchInBatch(activeBatch.get(), agentId, command, issuedBy);
+    }
+
+    @Transactional
+    public String dispatchInBatch(DispatchBatch batch, String agentId, Command.Builder command, Long issuedBy) {
+        if (batch == null && !sender.deferredDelivery() && !TransactionSynchronizationManager.isSynchronizationActive()) {
+            Command cmd = persist(agentId, command, issuedBy, null);
+            send(agentId, cmd);
+            return cmd.getCmdId();
         }
-        Command cmd = persist(agentId, command, issuedBy);
-        send(agentId, cmd);
-        return cmd.getCmdId();
+        return dispatchAfterCommitInBatch(batch, agentId, command, issuedBy);
     }
 
     /** Durable queue in the task transaction; expose it to the Agent only after snapshots commit. */
     @Transactional
     public String dispatchAfterCommit(String agentId, Command.Builder command, Long issuedBy) {
-        Command cmd = persist(agentId, command, issuedBy);
+        return dispatchAfterCommitInBatch(activeBatch.get(), agentId, command, issuedBy);
+    }
+
+    @Transactional
+    public String dispatchAfterCommitInBatch(DispatchBatch batch, String agentId, Command.Builder command, Long issuedBy) {
+        BatchSlot slot = batch == null ? new BatchSlot(null, 0, 0L) : batch.nextSlot();
+        Command cmd = persist(agentId, command, issuedBy, slot);
+        int priority = priorityOf(cmd);
+        long effectiveNotBeforeMs = priority <= CommandRepository.PRIORITY_CRITICAL ? 0L : slot.notBeforeMs();
+        if (effectiveNotBeforeMs > clock.millis()) {
+            return cmd.getCmdId();
+        }
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override public void afterCommit() {
@@ -90,23 +252,31 @@ public class CommandService {
                     // IMMEDIATE mode even the committed connection holds the next write
                     // transaction until cleanup. A separate worker lets cleanup finish,
                     // and also supports deployments with a single pooled connection.
-                    enqueueDelivery(agentId,cmd);
+                    enqueueDelivery(agentId, cmd, priority);
                 }
             });
-        } else if(sender.deferredDelivery()) { enqueueDelivery(agentId,cmd); }
-        else { send(agentId, cmd); }
+        } else if ((batch != null && batch.totalTargets() > 1) || sender.deferredDelivery()) {
+            enqueueDelivery(agentId, cmd, priority);
+        } else {
+            send(agentId, cmd);
+        }
         return cmd.getCmdId();
     }
 
-    private void enqueueDelivery(String agentId,Command command) {
-        try { deliveryWorker.execute(()-> {
-            try {
-                deliverInIdentity(agentId,()->deliveryTransaction.execute(status->send(agentId,command)));
-            } catch(RuntimeException failure) {
-                log.warn("已提交指令保留待重推: cmd_id={} agent={}",command.getCmdId(),agentId);
-            }
-        }); } catch(RuntimeException failure) {
-            log.warn("已提交指令保留待重推: cmd_id={} agent={}",command.getCmdId(),agentId);
+    private void enqueueDelivery(String agentId, Command command, int priority) {
+        try {
+            deliveryWorker.execute(() -> {
+                try {
+                    if (priority > CommandRepository.PRIORITY_CRITICAL && !rateLimiter.tryAcquire()) {
+                        return;
+                    }
+                    deliverInIdentity(agentId, () -> deliveryTransaction.execute(status -> send(agentId, command)));
+                } catch (RuntimeException failure) {
+                    log.warn("已提交指令保留待重推: cmd_id={} agent={}", command.getCmdId(), agentId);
+                }
+            });
+        } catch (RuntimeException failure) {
+            log.warn("已提交指令保留待重推: cmd_id={} agent={}", command.getCmdId(), agentId);
         }
     }
 
@@ -116,15 +286,30 @@ public class CommandService {
 
     @PreDestroy public void close() { deliveryWorker.shutdownNow(); }
 
-    private Command persist(String agentId, Command.Builder command, Long issuedBy) {
+    private Command persist(String agentId, Command.Builder command, Long issuedBy, BatchSlot slot) {
         String cmdId = UUID.randomUUID().toString();
         Command cmd = command.setCmdId(cmdId)
-                .setIssuedAt(System.currentTimeMillis())
+                .setIssuedAt(clock.millis())
                 .build();
+        int priority = priorityOf(cmd);
+        String batchId = slot == null ? null : slot.batchId();
+        int batchIndex = slot == null ? 0 : slot.batchIndex();
+        long notBeforeMs = (slot == null || priority <= CommandRepository.PRIORITY_CRITICAL) ? 0L : slot.notBeforeMs();
         repository.insert(cmdId, agentId, commandType(cmd),
-                com.alinksec.common.util.JsonUtils.write(payloadOf(cmd)), issuedBy);
+                com.alinksec.common.util.JsonUtils.write(payloadOf(cmd)), issuedBy,
+                priority, batchId, batchIndex, notBeforeMs);
         lifecycleListeners.forEach(listener -> listener.onDispatched(agentId, cmd));
         return cmd;
+    }
+
+    public static int priorityOf(Command cmd) {
+        return switch (cmd.getPayloadCase()) {
+            case PROTECT_ACTION, AGENT_CONTROL, VIRUS_ACTION -> CommandRepository.PRIORITY_CRITICAL;
+            case POLICY_SYNC, EVIDENCE_COLLECT, COLLECT_NOW -> CommandRepository.PRIORITY_HIGH;
+            case VULN_FIX, BASELINE_CHECK, SCAP_SCAN, VULN_SCAN, WINDOWS_UPDATE_SCAN -> CommandRepository.PRIORITY_NORMAL;
+            case VIRUS_SCAN, SIGNATURE_UPDATE, AGENT_UPGRADE -> CommandRepository.PRIORITY_BULK;
+            default -> CommandRepository.PRIORITY_NORMAL;
+        };
     }
 
     private boolean send(String agentId, Command cmd) { return send(agentId,cmd,null); }
@@ -156,7 +341,13 @@ public class CommandService {
 
     /** 策略版本同步指令（保留触发操作人 issuedBy 用于审计追溯） */
     public String dispatchPolicySync(String agentId, String policyVersion, String policyJson, Long issuedBy) {
-        return dispatchAfterCommit(agentId, Command.newBuilder()
+        return dispatchPolicySyncInBatch(activeBatch.get(), agentId, policyVersion, policyJson, issuedBy);
+    }
+
+    /** 批量策略同步指令 */
+    public String dispatchPolicySyncInBatch(DispatchBatch batch, String agentId, String policyVersion,
+                                            String policyJson, Long issuedBy) {
+        return dispatchAfterCommitInBatch(batch, agentId, Command.newBuilder()
                 .setPolicySync(CmdPolicySync.newBuilder()
                         .setPolicyVersion(policyVersion)
                         .setPolicyJson(policyJson == null ? "" : policyJson)), issuedBy);
@@ -185,24 +376,89 @@ public class CommandService {
 
     /** Bounded lookup for the gateway's current local stream batch. */
     public List<String> pendingAgents(List<String> localAgents) {
-        return repository.findPendingAgents(localAgents);
+        return duePendingAgents(localAgents);
+    }
+
+    public List<String> duePendingAgents(List<String> localAgents) {
+        return repository.findDuePendingAgents(localAgents, clock.millis());
+    }
+
+    public List<String> dueCriticalPendingAgents(List<String> localAgents) {
+        return repository.findDueCriticalPendingAgents(localAgents, clock.millis());
+    }
+
+    public boolean hasBulkRateBudget() {
+        return rateLimiter.hasBudget();
+    }
+
+    public long throttledTotal() {
+        return rateLimiter.throttledTotal();
+    }
+
+    public Map<String, Object> dispatchOverview() {
+        long nowMs = clock.millis();
+        Map<String, Object> summary = repository.dispatchQueueSummary(nowMs);
+        List<Map<String, Object>> batches = repository.recentBatches(20, nowMs);
+        var cfg = props.getCommandDispatch();
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("batchSize", cfg.getBatchSize());
+        config.put("batchIntervalMs", cfg.getBatchIntervalMs());
+        config.put("maxDispatchesPerSecond", cfg.getMaxDispatchesPerSecond());
+        config.put("pollIntervalMs", cfg.getPollIntervalMs());
+        config.put("reconnectBurstPerAgent", cfg.getReconnectBurstPerAgent());
+        config.put("maxPerAgentPerTick", cfg.getMaxPerAgentPerTick());
+        config.put("maxAgentsPerTick", cfg.getMaxAgentsPerTick());
+        config.put("maxTargetsPerUpgrade", cfg.getMaxTargetsPerUpgrade());
+
+        Map<String, Object> queue = new LinkedHashMap<>();
+        queue.put("pendingReady", asLong(summary.get("pending_ready")));
+        queue.put("pendingScheduled", asLong(summary.get("pending_scheduled")));
+        queue.put("pendingCritical", asLong(summary.get("pending_critical")));
+        queue.put("activeBatches", asLong(summary.get("active_batches")));
+        queue.put("sentInFlight", asLong(summary.get("sent_in_flight")));
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("checkedAt", Instant.ofEpochMilli(nowMs).toString());
+        out.put("config", config);
+        out.put("queue", queue);
+        out.put("rateLimiter", rateLimiter.snapshot());
+        out.put("recentBatches", batches);
+        return out;
+    }
+
+    private static long asLong(Object value) {
+        return value instanceof Number n ? n.longValue() : 0L;
+    }
+
+    /** Called on reconnect: bounds burst so heartbeats and security events are never starved. */
+    public void deliverPendingOnReconnect(String agentId) {
+        deliverPending(agentId, props.getCommandDispatch().getReconnectBurstPerAgent());
     }
 
     /** Called after stream registration or by the durable pending-command poll. */
     public void deliverPending(String agentId) {
-        var pending=sender.deferredDelivery() ? repository.findPendingByAgent(agentId,100) : repository.findPendingByAgent(agentId);
+        deliverPending(agentId, sender.deferredDelivery() ? 100 : 1000);
+    }
+
+    public void deliverPending(String agentId, int maxCommands) {
+        int bound = Math.max(1, Math.min(maxCommands, 1000));
+        var pending = repository.findPendingByAgent(agentId, bound, clock.millis());
         for (Map<String, Object> row : pending) {
             Command command;
             try {
                 command = refreshDownloadCredentials(agentId, rebuild(row));
             } catch (IllegalStateException e) {
                 String cmdId = (String) row.get("cmd_id");
-                failDelivery(agentId,cmdId,e.getMessage());
+                failDelivery(agentId, cmdId, e.getMessage());
                 log.error("Cannot deliver pending command: cmd_id={}", cmdId, e);
                 continue;
             }
-            Command ready=command;
-            if (!Boolean.TRUE.equals(deliverInIdentity(agentId,()->deliveryTransaction.execute(status -> send(agentId,ready))))) {
+            int priority = row.get("priority") instanceof Number n ? n.intValue() : priorityOf(command);
+            if (priority > CommandRepository.PRIORITY_CRITICAL && !rateLimiter.tryAcquire()) {
+                return;
+            }
+            Command ready = command;
+            if (!Boolean.TRUE.equals(deliverInIdentity(agentId, () -> deliveryTransaction.execute(status -> send(agentId, ready))))) {
                 return;
             }
         }

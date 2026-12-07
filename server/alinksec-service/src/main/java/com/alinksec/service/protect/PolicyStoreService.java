@@ -224,8 +224,10 @@ public class PolicyStoreService {
         String content=snapshot.get("content").toString();
         List<String> online = jdbc.queryForList(
                 "SELECT agent_id FROM t_agent WHERE status = 1", String.class);
-        for (String agentId : online) {
-            commandService.dispatchPolicySync(agentId, version, content, issuedBy);
+        try (var ignored = commandService.openBatch(online.size())) {
+            for (String agentId : online) {
+                commandService.dispatchPolicySync(agentId, version, content, issuedBy);
+            }
         }
         log.info("策略热下发: version={} 在线推送 {} 台 issued_by={}", version, online.size(), issuedBy);
     }

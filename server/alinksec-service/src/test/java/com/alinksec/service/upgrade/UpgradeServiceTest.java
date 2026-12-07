@@ -123,4 +123,38 @@ class UpgradeServiceTest {
         assertEquals("original bytes",java.nio.file.Files.readString(original));
         try(var files=java.nio.file.Files.list(root)) { assertEquals(1,files.count()); }
     }
+
+    @Test
+    void rejectsTargetsExceedingConfiguredUpgradeCap() {
+        packageFor("linux-amd64");
+        var props = new AlinkSecProperties();
+        props.getCommandDispatch().setMaxTargetsPerUpgrade(2);
+        var service = new UpgradeService(jdbc, commands, props, tokens);
+        assertThrows(IllegalArgumentException.class,
+                () -> service.dispatch(1L, List.of("h1", "h2", "h3"), null));
+        verifyNoInteractions(commands, tokens);
+    }
+
+    @Test
+    void multiHostDispatchOpensBatchAndReturnsWaveMetadata() {
+        packageFor("linux-amd64");
+        host("h1", 1, "amd64");
+        host("h2", 1, "amd64");
+        when(tokens.issue(anyString(), eq("agent-upgrade"), eq("agent.bin"))).thenReturn("tok");
+        var repo = org.mockito.Mockito.mock(com.alinksec.service.command.CommandRepository.class);
+        var sender = org.mockito.Mockito.mock(com.alinksec.service.command.CommandSender.class);
+        var txMgr = org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class);
+        var props = new AlinkSecProperties();
+        props.getCommandDispatch().setBatchSize(1);
+        props.getCommandDispatch().setBatchIntervalMs(5000L);
+        var realCommands = new CommandService(repo, sender, tokens, props, List.of(), txMgr);
+        var service = new UpgradeService(jdbc, realCommands, props, tokens);
+
+        Map<String, Object> out = service.dispatch(1L, List.of("h1", "h2"), 9L);
+        assertEquals(2, out.get("dispatched"));
+        assertEquals(2, out.get("batchCount"));
+        assertEquals(1, out.get("batchSize"));
+        assertEquals(5000L, out.get("batchIntervalMs"));
+        org.junit.jupiter.api.Assertions.assertNotNull(out.get("batchId"));
+    }
 }

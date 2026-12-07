@@ -59,14 +59,16 @@ public class ScapTaskService {
         jdbc.update("INSERT INTO t_scap_task(id,name,package_id,content_zip,content_sha256,snapshot,snapshot_sha256,test_mode,state,created_by) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 task,name==null||name.isBlank()?(test?"SCAP 内容测试":"SCAP 基线核查"):name.strip(),packageId,encoded,content.sha256(),saved,ScapStore.digest(saved),test,"running",actor);
         ByteString archive=ByteString.copyFrom(content.archive());
-        for (var target:targets) {
-            String agent=target.get("agent_id").toString();
-            String runtime=JsonUtils.read(target.get("coverage").toString()).path("runtime_sha256").asText();
-            var command=CmdScapScan.newBuilder().setTaskId(task).setExecutionContract(1).setContentZip(archive)
-                    .setContentSha256(content.sha256()).setBenchmarkId(manifest.path("benchmarkId").asText())
-                    .setProfileId(manifest.path("profileId").asText()).setRuntimeSha256(runtime);
-            String commandId=commands.dispatchAfterCommit(agent,Command.newBuilder().setScapScan(command),actor);
-            jdbc.update("INSERT INTO t_scap_task_agent(task_id,agent_id,command_id,runtime_sha256,state) VALUES(?,?,?,?,?)",task,agent,commandId,runtime,"pending");
+        try (var ignored = commands.openBatch(targets.size())) {
+            for (var target:targets) {
+                String agent=target.get("agent_id").toString();
+                String runtime=JsonUtils.read(target.get("coverage").toString()).path("runtime_sha256").asText();
+                var command=CmdScapScan.newBuilder().setTaskId(task).setExecutionContract(1).setContentZip(archive)
+                        .setContentSha256(content.sha256()).setBenchmarkId(manifest.path("benchmarkId").asText())
+                        .setProfileId(manifest.path("profileId").asText()).setRuntimeSha256(runtime);
+                String commandId=commands.dispatchAfterCommit(agent,Command.newBuilder().setScapScan(command),actor);
+                jdbc.update("INSERT INTO t_scap_task_agent(task_id,agent_id,command_id,runtime_sha256,state) VALUES(?,?,?,?,?)",task,agent,commandId,runtime,"pending");
+            }
         }
         return task;
     }

@@ -56,12 +56,14 @@ public class VirusTaskService {
         String no="VS-"+UUID.randomUUID();
         long task=jdbc.queryForObject("INSERT INTO t_virus_scan_task(task_no,name,mode,scope,status,created_by,started_at,expected_db_version,scan_engine) VALUES(?,?,?,?,1,?,CURRENT_TIMESTAMP,?,?) RETURNING id",Long.class,no,name==null || name.isBlank()?no+" 病毒扫描":name,mode,JsonUtils.write(Map.of("agent_ids",agents,"paths",clean,"time_limit_sec",7200,"max_files",100000,"max_total_bytes",20L<<30)),actor,version,engine);
         var scan=CmdVirusScan.newBuilder().setTaskId(Long.toString(task)).setMode(mode==2?CmdVirusScan.Mode.FULL:mode==3?CmdVirusScan.Mode.CUSTOM:CmdVirusScan.Mode.QUICK).addAllPaths(clean).setExecutionContract(yara?4:clamav?3:2).setEngine(engine).setTimeLimitSec(7200).setMaxFiles(100000).setMaxTotalBytes(20L<<30);
-        for(String agent:agents) {
-            String pinned=external?versions.get(agent):version;
-            scan.setExpectedDbVersion(pinned);
-            jdbc.update("INSERT INTO t_virus_task_agent(task_id,agent_id,expected_engine_version) VALUES(?,?,?)",task,agent,pinned);
-            String command=commands.dispatchAfterCommit(agent,Command.newBuilder().setVirusScan(scan),actor);
-            jdbc.update("UPDATE t_virus_task_agent SET command_id=? WHERE task_id=? AND agent_id=?",command,task,agent);
+        try (var ignored = commands.openBatch(agents.size())) {
+            for(String agent:agents) {
+                String pinned=external?versions.get(agent):version;
+                scan.setExpectedDbVersion(pinned);
+                jdbc.update("INSERT INTO t_virus_task_agent(task_id,agent_id,expected_engine_version) VALUES(?,?,?)",task,agent,pinned);
+                String command=commands.dispatchAfterCommit(agent,Command.newBuilder().setVirusScan(scan),actor);
+                jdbc.update("UPDATE t_virus_task_agent SET command_id=? WHERE task_id=? AND agent_id=?",command,task,agent);
+            }
         }
         return task;
     }

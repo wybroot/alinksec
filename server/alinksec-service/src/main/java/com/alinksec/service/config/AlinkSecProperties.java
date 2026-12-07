@@ -19,6 +19,7 @@ public class AlinkSecProperties {
     private Signature signature = new Signature();
     private Patch patch = new Patch();
     private Upgrade upgrade = new Upgrade();
+    private CommandDispatch commandDispatch = new CommandDispatch();
 
     public Server getServer() { return server; }
     public Database getDatabase() { return database; }
@@ -27,6 +28,10 @@ public class AlinkSecProperties {
     public Signature getSignature() { return signature; }
     public Patch getPatch() { return patch; }
     public Upgrade getUpgrade() { return upgrade; }
+    public CommandDispatch getCommandDispatch() { return commandDispatch; }
+    public void setCommandDispatch(CommandDispatch commandDispatch) {
+        this.commandDispatch = commandDispatch == null ? new CommandDispatch() : commandDispatch;
+    }
 
     /** 关系数据库后端：postgres / sqlite。 */
     public static class Database {
@@ -122,5 +127,49 @@ public class AlinkSecProperties {
         public void setStorageDir(String storageDir) { this.storageDir = storageDir; }
         public String getDownloadBaseUrl() { return downloadBaseUrl; }
         public void setDownloadBaseUrl(String downloadBaseUrl) { this.downloadBaseUrl = downloadBaseUrl; }
+    }
+
+    /** 统一指令分批调度、跨主机节流与重连积压控制（协议 §3.3，BKL-027）。 */
+    public static class CommandDispatch {
+        private int batchSize = 200;
+        private long batchIntervalMs = 5000L;
+        private int maxDispatchesPerSecond = 200;
+        private long pollIntervalMs = 500L;
+        private int reconnectBurstPerAgent = 16;
+        private int maxPerAgentPerTick = 8;
+        private int maxAgentsPerTick = 200;
+        private int maxTargetsPerUpgrade = 2000;
+
+        public int getBatchSize() { return clamp(batchSize, 1, 1000); }
+        public void setBatchSize(int batchSize) { this.batchSize = clamp(batchSize, 1, 1000); }
+
+        public long getBatchIntervalMs() { return clamp(batchIntervalMs, 0L, 300_000L); }
+        public void setBatchIntervalMs(long batchIntervalMs) { this.batchIntervalMs = clamp(batchIntervalMs, 0L, 300_000L); }
+
+        public int getMaxDispatchesPerSecond() { return clamp(maxDispatchesPerSecond, 1, 5000); }
+        public void setMaxDispatchesPerSecond(int maxDispatchesPerSecond) { this.maxDispatchesPerSecond = clamp(maxDispatchesPerSecond, 1, 5000); }
+
+        public long getPollIntervalMs() { return clamp(pollIntervalMs, 50L, 10_000L); }
+        public void setPollIntervalMs(long pollIntervalMs) { this.pollIntervalMs = clamp(pollIntervalMs, 50L, 10_000L); }
+
+        public int getReconnectBurstPerAgent() { return clamp(reconnectBurstPerAgent, 1, 100); }
+        public void setReconnectBurstPerAgent(int reconnectBurstPerAgent) { this.reconnectBurstPerAgent = clamp(reconnectBurstPerAgent, 1, 100); }
+
+        public int getMaxPerAgentPerTick() { return clamp(maxPerAgentPerTick, 1, 100); }
+        public void setMaxPerAgentPerTick(int maxPerAgentPerTick) { this.maxPerAgentPerTick = clamp(maxPerAgentPerTick, 1, 100); }
+
+        public int getMaxAgentsPerTick() { return clamp(maxAgentsPerTick, 1, 256); }
+        public void setMaxAgentsPerTick(int maxAgentsPerTick) { this.maxAgentsPerTick = clamp(maxAgentsPerTick, 1, 256); }
+
+        public int getMaxTargetsPerUpgrade() { return clamp(maxTargetsPerUpgrade, 1, 10_000); }
+        public void setMaxTargetsPerUpgrade(int maxTargetsPerUpgrade) { this.maxTargetsPerUpgrade = clamp(maxTargetsPerUpgrade, 1, 10_000); }
+
+        private static int clamp(int value, int min, int max) {
+            return Math.max(min, Math.min(max, value));
+        }
+
+        private static long clamp(long value, long min, long max) {
+            return Math.max(min, Math.min(max, value));
+        }
     }
 }
