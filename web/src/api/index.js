@@ -70,6 +70,8 @@ export const retryClusterReport = (id, body) => post(`/api/cluster/reports/${enc
 export const fetchOpsHealth = () => get('/api/ops/health')
 export const triggerOpsHealthCheck = () => post('/api/ops/health/check', {})
 export const fetchOpsDispatchStatus = () => get('/api/ops/health/dispatch')
+export const fetchOpsRetention = () => get('/api/ops/retention')
+export const triggerOpsRetentionRun = (body = {}) => post('/api/ops/retention/run', body)
 
 export const fetchEvidence = () => get('/api/evidence')
 export const fetchEvidenceTargets = () => get('/api/evidence/targets')

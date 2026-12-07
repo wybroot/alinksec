@@ -87,6 +87,7 @@ public class PlatformHealthService {
     private final DiskProbe diskProbe;
     private final Clock clock;
     private volatile CommandService commandService;
+    private volatile DataRetentionService retentionService;
 
     @Autowired
     public PlatformHealthService(
@@ -146,6 +147,11 @@ public class PlatformHealthService {
         this.commandService = commandService;
     }
 
+    @Autowired(required = false)
+    public void setRetentionService(@org.springframework.context.annotation.Lazy DataRetentionService retentionService) {
+        this.retentionService = retentionService;
+    }
+
     public Map<String, Object> snapshot() {
         Map<String, Map<String, Object>> checks = new LinkedHashMap<>();
         checks.put("database", checkDatabase());
@@ -154,6 +160,7 @@ public class PlatformHealthService {
         checks.put("audit", checkAudit());
         checks.put("engines", checkEngines());
         checks.put("backup", checkBackup());
+        checks.put("retention", checkRetention());
 
         String overall = "ok";
         for (Map<String, Object> check : checks.values()) {
@@ -307,6 +314,20 @@ public class PlatformHealthService {
         sb.append("# HELP alinksec_platform_backup_age_minutes Last successful backup age in minutes (-1 if external/unknown)\n");
         sb.append("# TYPE alinksec_platform_backup_age_minutes gauge\n");
         sb.append("alinksec_platform_backup_age_minutes ").append(asLong(backup.get("ageMinutes"), -1L)).append('\n');
+
+        Map<String, Object> retention = checks.get("retention");
+        sb.append("# HELP alinksec_platform_retention_expired_backlog Expired records awaiting retention cleanup\n");
+        sb.append("# TYPE alinksec_platform_retention_expired_backlog gauge\n");
+        sb.append("alinksec_platform_retention_expired_backlog ").append(asLong(retention.get("expiredBacklog"))).append('\n');
+        sb.append("# HELP alinksec_platform_retention_failures_total Retention domains whose latest run failed\n");
+        sb.append("# TYPE alinksec_platform_retention_failures_total gauge\n");
+        sb.append("alinksec_platform_retention_failures_total ").append(asLong(retention.get("failedDomains"))).append('\n');
+        sb.append("# HELP alinksec_platform_retention_quota_max_percent Maximum retention domain quota utilization percent\n");
+        sb.append("# TYPE alinksec_platform_retention_quota_max_percent gauge\n");
+        sb.append("alinksec_platform_retention_quota_max_percent ").append(asLong(retention.get("maxQuotaPercent"))).append('\n');
+        sb.append("# HELP alinksec_platform_retention_storage_bytes Total archived retention storage in bytes\n");
+        sb.append("# TYPE alinksec_platform_retention_storage_bytes gauge\n");
+        sb.append("alinksec_platform_retention_storage_bytes ").append(asLong(retention.get("archiveStorageBytes"))).append('\n');
 
         return sb.toString();
     }
@@ -790,6 +811,82 @@ public class PlatformHealthService {
             return out;
         } catch (Exception failure) {
             return backupFailure("backup_status_unreadable", "读取宿主机备份状态失败", -1L, 0L, false);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> checkRetention() {
+        DataRetentionService svc = this.retentionService;
+        if (svc == null) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("key", "retention");
+            out.put("title", "数据保留与归档清理");
+            out.put("status", "ok");
+            out.put("reason", "retention_service_not_configured");
+            out.put("expiredBacklog", 0L);
+            out.put("failedDomains", 0L);
+            out.put("maxQuotaPercent", 0L);
+            out.put("archiveStorageBytes", 0L);
+            out.put("summary", "保留生命周期服务未注入");
+            out.put("runbook", "检查 DataRetentionService 装配状态。");
+            return out;
+        }
+        try {
+            Map<String, Object> overview = svc.overview();
+            long failedDomains = asLong(overview.get("failedDomains"));
+            long expiredBacklog = asLong(overview.get("totalExpiredBacklog"));
+            long maxQuota = asLong(overview.get("maxQuotaPercent"));
+            long archiveBytes = asLong(overview.get("archiveStorageBytes"));
+            Map<String, Object> thresholds = (Map<String, Object>) overview.get("thresholds");
+            int quotaWarn = thresholds != null ? (int) asLong(thresholds.get("quotaWarnPercent"), 80L) : 80;
+            int quotaCrit = thresholds != null ? (int) asLong(thresholds.get("quotaCritPercent"), 95L) : 95;
+            long lagWarn = thresholds != null ? asLong(thresholds.get("lagWarnRows"), 500L) : 500L;
+            long lagCrit = thresholds != null ? asLong(thresholds.get("lagCritRows"), 5000L) : 5000L;
+
+            String status = "ok";
+            String reason = "retention_healthy";
+            if (failedDomains > 0L) {
+                status = "critical";
+                reason = "retention_cleanup_failed";
+            } else if (maxQuota >= quotaCrit) {
+                status = "critical";
+                reason = "retention_quota_critical";
+            } else if (expiredBacklog >= lagCrit) {
+                status = "critical";
+                reason = "retention_cleanup_lag_critical";
+            } else if (maxQuota >= quotaWarn) {
+                status = "degraded";
+                reason = "retention_quota_warn";
+            } else if (expiredBacklog >= lagWarn) {
+                status = "degraded";
+                reason = "retention_cleanup_lag_warn";
+            }
+
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("key", "retention");
+            out.put("title", "数据保留与归档清理");
+            out.put("status", status);
+            out.put("reason", reason);
+            out.put("expiredBacklog", expiredBacklog);
+            out.put("failedDomains", failedDomains);
+            out.put("maxQuotaPercent", maxQuota);
+            out.put("archiveStorageBytes", archiveBytes);
+            out.put("summary", "待清理过期记录 " + expiredBacklog + "，最大配额占用 " + maxQuota + "%，失败域 " + failedDomains);
+            out.put("runbook", "前往“系统管理 -> 平台健康 -> 数据保留与归档清理”检查归档目录可写性、执行试算或触发安全清理。");
+            return out;
+        } catch (RuntimeException failure) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("key", "retention");
+            out.put("title", "数据保留与归档清理");
+            out.put("status", "critical");
+            out.put("reason", "retention_probe_error");
+            out.put("expiredBacklog", 0L);
+            out.put("failedDomains", 1L);
+            out.put("maxQuotaPercent", 0L);
+            out.put("archiveStorageBytes", 0L);
+            out.put("summary", "读取数据保留状态失败");
+            out.put("runbook", "检查数据库连接及 t_retention_run 表迁移状态。");
+            return out;
         }
     }
 

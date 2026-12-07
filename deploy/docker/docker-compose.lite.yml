@@ -26,6 +26,11 @@ services:
     volumes:
       - server-data:/app/data
       - web-tls:/app/web-tls
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     restart: unless-stopped
     mem_limit: 512m
     memswap_limit: 768m
@@ -53,6 +58,11 @@ services:
       timeout: 3s
       retries: 24
       start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     restart: unless-stopped
     mem_limit: 96m
     memswap_limit: 128m

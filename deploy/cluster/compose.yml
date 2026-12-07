@@ -31,6 +31,11 @@ x-server: &server
     TZ: Asia/Shanghai
   volumes:
     - ${ALINKSEC_CLUSTER_SHARED_PATH:?set the shared POSIX storage mount}:/app/data
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
   restart: unless-stopped
 
 services:
@@ -73,6 +78,11 @@ services:
     ports:
       - ${ALINKSEC_BIND_ADDRESS:?set a specific local IPv4}:9443:9443
     depends_on: [server-a, server-b]
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     restart: unless-stopped
 
   web:
@@ -87,4 +97,9 @@ services:
     ports:
       - ${ALINKSEC_BIND_ADDRESS:?set a specific local IPv4}:8443:443
     depends_on: [entry]
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     restart: unless-stopped

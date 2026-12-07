@@ -84,6 +84,75 @@
           </el-table-column>
         </el-table>
       </div>
+
+      <div class="dispatch-section" aria-label="数据保留与归档清理">
+        <div class="dispatch-header">
+          <div>
+            <h4>数据保留与归档清理</h4>
+            <p class="hint">覆盖审计、告警、原始日志、指令、历史任务、报表快照、取证与临时物料；引用保护对象不会被误删，归档失败不删库。</p>
+          </div>
+          <div class="ops-actions">
+            <el-button size="small" :loading="retentionRunning" @click="runRetention(true)">试算清理 (Dry-Run)</el-button>
+            <el-button size="small" type="warning" :loading="retentionRunning" @click="runRetention(false)">立即执行归档清理</el-button>
+          </div>
+        </div>
+
+        <el-alert v-if="retentionError" :title="retentionError" type="warning" :closable="false" role="alert" style="margin-bottom:10px" />
+
+        <div v-if="retentionData" class="dispatch-pills" style="margin-bottom:10px">
+          <el-tag size="small" :type="tagType(retentionData.overallStatus)">整体 {{ statusLabel(retentionData.overallStatus) }}</el-tag>
+          <el-tag size="small" type="info">待清理积压 {{ retentionData.totalExpiredBacklog ?? 0 }} 条</el-tag>
+          <el-tag size="small" type="info">最高配额 {{ retentionData.maxQuotaPercent ?? 0 }}%</el-tag>
+          <el-tag size="small" type="info">归档占用 {{ fmtBytes(retentionData.archiveStorageBytes) }}</el-tag>
+          <el-tag v-if="(retentionData.failedDomains || 0) > 0" size="small" type="danger">失败域 {{ retentionData.failedDomains }}</el-tag>
+        </div>
+
+        <el-table v-if="retentionData" :data="retentionDomains" stripe size="small" empty-text="暂无保留域数据">
+          <el-table-column prop="title" label="数据域" min-width="130" />
+          <el-table-column prop="retentionDays" label="保留期(天)" width="90" />
+          <el-table-column label="先归档" width="75">
+            <template #default="{ row }">{{ row.archiveBeforeDelete ? '是' : '否' }}</template>
+          </el-table-column>
+          <el-table-column prop="rowCount" label="当前条数" width="90" />
+          <el-table-column prop="expiredRowsPending" label="待清理" width="80" />
+          <el-table-column label="占用估算" width="100">
+            <template #default="{ row }">{{ fmtBytes(row.storedBytes) }}</template>
+          </el-table-column>
+          <el-table-column label="配额占比" width="85">
+            <template #default="{ row }">{{ row.quotaPercent ?? 0 }}%</template>
+          </el-table-column>
+          <el-table-column label="最近状态" width="100">
+            <template #default="{ row }">
+              <el-tag v-if="row.lastRun" size="small" :type="runStatusTag(row.lastRun.status)">{{ row.lastRun.status }}</el-tag>
+              <span v-else>未运行</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="最近说明" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">
+              {{ row.lastRun?.error || (row.lastRun?.archive_sha256 ? `sha256:${String(row.lastRun.archive_sha256).slice(0, 12)}…` : '—') }}
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <el-table v-if="retentionRuns.length" :data="retentionRuns" stripe size="small" style="margin-top:10px" empty-text="暂无归档清理记录">
+          <el-table-column prop="domain" label="域" width="110" />
+          <el-table-column prop="trigger_type" label="触发方式" width="95" />
+          <el-table-column label="结果" width="95">
+            <template #default="{ row }">
+              <el-tag size="small" :type="runStatusTag(row.status)">{{ row.status }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="archived_rows" label="归档" width="70" />
+          <el-table-column prop="deleted_rows" label="清理" width="70" />
+          <el-table-column prop="skipped_referenced_rows" label="保护跳过" width="85" />
+          <el-table-column label="归档校验/异常" min-width="200" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.error || row.archive_sha256 || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="完成时间" width="165">
+            <template #default="{ row }">{{ fmtTime(row.finished_at_ms) }}</template>
+          </el-table-column>
+        </el-table>
+      </div>
     </template>
   </section>
 </template>
@@ -91,22 +160,43 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { fetchOpsDispatchStatus, fetchOpsHealth, triggerOpsHealthCheck } from '../api'
+import { fetchOpsDispatchStatus, fetchOpsHealth, fetchOpsRetention, triggerOpsHealthCheck, triggerOpsRetentionRun } from '../api'
 
 const data = ref(null)
 const dispatchData = ref(null)
+const retentionData = ref(null)
 const loading = ref(false)
 const checking = ref(false)
+const retentionRunning = ref(false)
 const error = ref('')
 const dispatchError = ref('')
+const retentionError = ref('')
 let alive = true
 
 const rows = computed(() => {
   const checks = data.value?.checks || {}
-  return ['database', 'disk', 'queue', 'audit', 'engines', 'backup']
+  return ['database', 'disk', 'queue', 'audit', 'engines', 'backup', 'retention']
     .map(key => checks[key])
     .filter(Boolean)
 })
+
+const retentionDomains = computed(() => retentionData.value?.domains || [])
+const retentionRuns = computed(() => retentionData.value?.runs || [])
+
+const runStatusTag = status => ({
+  succeeded: 'success',
+  dry_run: 'info',
+  failed: 'danger'
+}[status] || 'info')
+
+const fmtBytes = bytes => {
+  const n = Number(bytes || 0)
+  if (!Number.isFinite(n) || n <= 0) return '0 B'
+  if (n >= 1073741824) return `${(n / 1073741824).toFixed(2)} GiB`
+  if (n >= 1048576) return `${(n / 1048576).toFixed(2)} MiB`
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KiB`
+  return `${n} B`
+}
 
 const dispatchConfig = computed(() => dispatchData.value?.config || {})
 const dispatchQueue = computed(() => dispatchData.value?.queue || {})
@@ -172,13 +262,39 @@ async function refreshDispatch() {
   }
 }
 
+async function refreshRetention() {
+  retentionError.value = ''
+  try {
+    const res = await fetchOpsRetention()
+    if (alive) retentionData.value = res
+  } catch (e) {
+    if (alive) retentionError.value = e?.message || '读取数据保留状态失败'
+  }
+}
+
+async function runRetention(dryRun) {
+  retentionRunning.value = true
+  retentionError.value = ''
+  try {
+    const res = await triggerOpsRetentionRun({ domain: 'all', dryRun })
+    if (alive) {
+      retentionData.value = res?.overview || retentionData.value
+      ElMessage.success(dryRun ? '已完成保留清理试算' : '已完成数据归档与安全清理')
+    }
+  } catch (e) {
+    if (alive) retentionError.value = e?.message || '执行数据保留清理失败'
+  } finally {
+    if (alive) retentionRunning.value = false
+  }
+}
+
 async function refresh() {
   loading.value = true
   error.value = ''
   try {
     const res = await fetchOpsHealth()
     if (alive) data.value = res
-    await refreshDispatch()
+    await Promise.all([refreshDispatch(), refreshRetention()])
   } catch (e) {
     if (alive) error.value = e?.message || '读取平台健康状态失败'
   } finally {
@@ -195,7 +311,7 @@ async function runCheckNow() {
       data.value = res
       ElMessage.success('已完成巡检并同步告警状态')
     }
-    await refreshDispatch()
+    await Promise.all([refreshDispatch(), refreshRetention()])
   } catch (e) {
     if (alive) error.value = e?.message || '触发巡检失败'
   } finally {

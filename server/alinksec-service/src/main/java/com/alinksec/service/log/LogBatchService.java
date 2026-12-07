@@ -4,6 +4,8 @@ import com.alinksec.common.util.JsonUtils;
 import com.alinksec.proto.*;
 import com.alinksec.service.config.DatabaseDialect;
 import com.alinksec.service.evidence.EvidenceService;
+import com.alinksec.service.ops.RetentionProperties;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -20,7 +22,13 @@ public class LogBatchService {
     public static final long MAX_ROWS=200000, MAX_STORED_BYTES=1L<<30;
     private final JdbcTemplate jdbc;
     private final DatabaseDialect database;
+    private volatile RetentionProperties retention;
     public LogBatchService(JdbcTemplate jdbc,DatabaseDialect database) {this.jdbc=jdbc;this.database=database;}
+    @Autowired(required = false)
+    public void setRetentionProperties(RetentionProperties retention) { this.retention = retention; }
+    private long maxRows() { return retention == null ? MAX_ROWS : retention.getRawLogMaxRows(); }
+    private long maxStoredBytes() { return retention == null ? MAX_STORED_BYTES : retention.getRawLogMaxBytes(); }
+    private int retentionDays() { return retention == null ? 30 : retention.getRawLogRetentionDays(); }
     public static int bytes(String s){return s.getBytes(StandardCharsets.UTF_8).length;}
     public static String sha(String s){return EvidenceService.sha(s.getBytes(StandardCharsets.UTF_8));}
     private record Row(String content,String fields,long ts,String key,String digest,String kind,int bytes){}
@@ -61,7 +69,7 @@ public class LogBatchService {
                 if(!existing.getFirst().equals(row.digest()))throw new IllegalArgumentException("同一日志身份的原文发生变化");
                 continue;
             }
-            if(count+1>MAX_ROWS || size+row.bytes()>MAX_STORED_BYTES)throw new IllegalArgumentException("日志存储已达到容量上限，请清理保留记录");
+            if(count+1>maxRows() || size+row.bytes()>maxStoredBytes())throw new IllegalArgumentException("日志存储已达到容量上限，请清理保留记录");
             String preview=row.content().substring(0,Math.min(4000,row.content().length()));
             if(!preview.isEmpty() && Character.isHighSurrogate(preview.charAt(preview.length()-1)))preview=preview.substring(0,preview.length()-1);
             jdbc.update("INSERT INTO t_agent_log(agent_id,source,content,raw_content,fields,log_ts,event_key,content_sha256,time_kind,stored_bytes) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -72,7 +80,7 @@ public class LogBatchService {
     }
     /** Small, independently committed batches keep live intake available. */
     @Scheduled(fixedDelay=60000,initialDelay=60000)
-    @Transactional public void cleanup() {cleanupBefore(database.timestampBefore(Duration.ofDays(30)));}
+    @Transactional public void cleanup() {cleanupBefore(database.timestampBefore(Duration.ofDays(retentionDays())));}
     public int cleanupBefore(Object cutoff) {
         gate(jdbc);
         var rows=jdbc.queryForList("SELECT id,stored_bytes FROM t_agent_log WHERE "+(database.isSqlite()?"julianday(created_at)<julianday(?)":"created_at<?")+" ORDER BY created_at,id LIMIT 500",cutoff);

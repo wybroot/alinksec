@@ -85,9 +85,10 @@ try:
     _, snap_body = api_call('/api/ops/health', token=admin_token)
     snap = json.loads(snap_body)['data']
     assert snap['overall'] == 'ok', snap
-    assert set(snap['checks'].keys()) == {'database', 'disk', 'queue', 'audit', 'engines', 'backup'}
+    assert set(snap['checks'].keys()) == {'database', 'disk', 'queue', 'audit', 'engines', 'backup', 'retention'}
     assert snap['checks']['backup']['status'] == 'external'
-    result['checks'].append('ops health snapshot reports ok with all 6 domains')
+    assert snap['checks']['retention']['status'] == 'ok'
+    result['checks'].append('ops health snapshot reports ok with all 7 domains')
 
     _, check_body = api_call('/api/ops/health/check', method='POST', token=admin_token, body={})
     assert json.loads(check_body)['data']['overall'] == 'ok'

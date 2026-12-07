@@ -41,7 +41,7 @@ public class AuditService {
             "report_export", "report_snapshot_export",
             "scap_export", "scap_package_download", "advisory_raw_read",
             "notify_channel_create", "notify_channel_update", "notify_channel_delete",
-            "source_policy_update", "cve_decision", "ops_health_check"
+            "source_policy_update", "cve_decision", "ops_health_check", "ops_retention_run"
     );
 
     private final JdbcTemplate jdbc;

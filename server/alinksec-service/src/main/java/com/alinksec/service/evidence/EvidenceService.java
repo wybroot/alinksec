@@ -6,6 +6,7 @@ import com.alinksec.service.audit.AuditPersistenceException;
 import com.alinksec.service.audit.AuditService;
 import com.alinksec.service.command.CommandService;
 import com.alinksec.service.config.DatabaseDialect;
+import com.alinksec.service.ops.RetentionProperties;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -31,6 +32,7 @@ public class EvidenceService {
     private final CommandService commands;
     private final TransactionTemplate tx;
     private volatile AuditService auditService;
+    private volatile RetentionProperties retention;
     public EvidenceService(JdbcTemplate jdbc,DatabaseDialect database,CommandService commands,PlatformTransactionManager manager) {
         this.jdbc=jdbc;this.database=database;this.commands=commands;this.tx=new TransactionTemplate(manager);
     }
@@ -38,6 +40,13 @@ public class EvidenceService {
     public void setAuditService(AuditService auditService) {
         this.auditService = auditService;
     }
+    @Autowired(required = false)
+    public void setRetentionProperties(RetentionProperties retention) {
+        this.retention = retention;
+    }
+    private int retentionDays() { return retention == null ? 30 : retention.getEvidenceRetentionDays(); }
+    private int maxRequests() { return retention == null ? MAX_REQUESTS : retention.getEvidenceMaxRequests(); }
+    private long maxStoredBytes() { return retention == null ? MAX_STORED_BYTES : retention.getEvidenceMaxStoredBytes(); }
     public record Request(String agentId,String kind,Long findingId,String reason){}
     public record Download(byte[] bytes,String sha256,String filename){}
     public static void admin(JdbcTemplate jdbc,Long actor) {
@@ -67,7 +76,7 @@ public class EvidenceService {
         return tx.execute(s->{admin(jdbc,actor);return jdbc.queryForList("SELECT f.id,f.path,f.sha256,f.size,f.quarantine_id,f.created_at FROM t_virus_finding f JOIN t_agent a ON a.agent_id=f.agent_id WHERE f.agent_id=? AND a.deleted=false AND a.status<>4 AND f.status=1 AND f.quarantine_id<>'' ORDER BY f.id DESC LIMIT 200",agent);});
     }
     public List<Map<String,Object>> history(Long actor) {
-        return tx.execute(s->{admin(jdbc,actor);gate(jdbc);clean(System.currentTimeMillis());return jdbc.queryForList("SELECT "+COLUMNS+" FROM t_evidence_request ORDER BY created_at DESC,id DESC LIMIT "+MAX_REQUESTS);});
+        return tx.execute(s->{admin(jdbc,actor);gate(jdbc);clean(System.currentTimeMillis());return jdbc.queryForList("SELECT "+COLUMNS+" FROM t_evidence_request ORDER BY created_at DESC,id DESC LIMIT "+maxRequests());});
     }
     public Map<String,Object> create(Request body,Long actor) {
         if(body==null || body.agentId()==null || body.agentId().isBlank() || body.agentId().length()>64
@@ -77,7 +86,8 @@ public class EvidenceService {
         if(body.kind().equals("diagnostic") && body.findingId()!=null)throw new IllegalArgumentException("诊断包不能指定样本");
         return tx.execute(s->{
             admin(jdbc,actor);gate(jdbc);long now=System.currentTimeMillis();clean(now);
-            if(jdbc.queryForObject("SELECT COUNT(*) FROM t_evidence_request",Integer.class)>=MAX_REQUESTS)throw new IllegalArgumentException("取证记录已达 200 条，请先清理旧记录");
+            int cap = maxRequests();
+            if(jdbc.queryForObject("SELECT COUNT(*) FROM t_evidence_request",Integer.class)>=cap)throw new IllegalArgumentException("取证记录已达 " + cap + " 条，请先清理旧记录");
             if(jdbc.queryForObject("SELECT COUNT(*) FROM t_agent WHERE agent_id=? AND deleted=false AND status=1 AND evidence_contract=1 AND os_type IN (1,2) AND last_heartbeat>=?",Integer.class,
                     body.agentId(),database.timestampBefore(Duration.ofMinutes(2)))!=1)throw new IllegalArgumentException("需要最近在线且支持取证协议的 Linux／Windows Agent");
             if(jdbc.queryForObject("SELECT COUNT(*) FROM t_evidence_request WHERE agent_id=? AND state='pending'",Integer.class,body.agentId())>0)throw new IllegalArgumentException("该主机已有待完成取证");
@@ -92,7 +102,7 @@ public class EvidenceService {
             }
             String key=UUID.randomUUID().toString();long deadline=now+Duration.ofMinutes(10).toMillis();
             jdbc.update("INSERT INTO t_evidence_request(id,agent_id,kind,finding_id,quarantine_id,original_path,expected_sha256,reason,actor,created_at,deadline,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                    key,body.agentId(),body.kind(),body.findingId(),capture,path,digest,body.reason().trim(),actor,now,deadline,now+Duration.ofDays(30).toMillis());
+                    key,body.agentId(),body.kind(),body.findingId(),capture,path,digest,body.reason().trim(),actor,now,deadline,now+Duration.ofDays(retentionDays()).toMillis());
             String command=commands.dispatchAfterCommit(body.agentId(),Command.newBuilder().setEvidenceCollect(CmdEvidenceCollect.newBuilder()
                     .setRequestId(key).setExecutionContract(1).setKind(body.kind()).setQuarantineId(capture).setOriginalPath(path).setExpectedSha256(digest).setDeadline(deadline)),actor);
             jdbc.update("UPDATE t_evidence_request SET command_id=? WHERE id=?",command,key);
@@ -125,7 +135,7 @@ public class EvidenceService {
             if(result.getKind().equals("quarantine_sample") && !hash.equals(row.get("expected_sha256")))throw new IllegalArgumentException("样本与请求时捕获身份不符");
             if(result.getKind().equals("diagnostic"))diagnostic(bytes,result.getRequestId(),agent);
             long stored=jdbc.queryForObject("SELECT COALESCE(SUM(size_bytes),0) FROM t_evidence_request",Long.class);
-            if(stored+bytes.length>MAX_STORED_BYTES) {jdbc.update("UPDATE t_evidence_request SET state='failed',error_code='storage_quota_exceeded',received_at=? WHERE id=?",now,result.getRequestId());return;}
+            if(stored+bytes.length>maxStoredBytes()) {jdbc.update("UPDATE t_evidence_request SET state='failed',error_code='storage_quota_exceeded',received_at=? WHERE id=?",now,result.getRequestId());return;}
             jdbc.update("UPDATE t_evidence_request SET state='ready',content_b64=?,content_sha256=?,size_bytes=?,collected_at=?,received_at=? WHERE id=? AND state='pending'",
                     Base64.getEncoder().encodeToString(bytes),hash,bytes.length,result.getCollectedAt(),now,result.getRequestId());
         });
