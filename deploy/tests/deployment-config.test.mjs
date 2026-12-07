@@ -27,6 +27,13 @@ for (const file of ['docker-compose.yml', 'docker-compose.lite.yml']) {
     assert.ok(services.server.environment.ALINKSEC_SERVER_TLS_SANS.split(',').includes(environment.HOST_IP))
     assert.equal(services.server.environment.ALINKSEC_SIG_BASE, `${environment.HOST_IP}:8443`)
     assert.equal(services.web.volumes.find(volume => volume.target === '/etc/nginx/tls').read_only, true)
+    for (const name of ['server', 'web', 'postgres', 'victoriametrics']) {
+      if (services[name]) {
+        assert.equal(services[name].logging?.driver, 'json-file', `${file} ${name} logging driver`)
+        assert.equal(services[name].logging?.options?.['max-size'], '20m', `${file} ${name} max-size`)
+        assert.equal(services[name].logging?.options?.['max-file'], '5', `${file} ${name} max-file`)
+      }
+    }
   })
   test(`${file}: image digest overrides are preserved`, () => {
     const overrides = { ALINKSEC_SERVER_IMAGE: `wangyanbiao/alinksec@sha256:${'a'.repeat(64)}`,

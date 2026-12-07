@@ -19,6 +19,11 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     restart: unless-stopped
     # 注意：不映射 5432 到宿主机（仅 compose 内网访问），验证 SQL 用 docker exec
 
@@ -50,6 +55,11 @@ services:
     command: ["-retentionPeriod=90d", "-storageDataPath=/storage"]
     volumes:
       - vm-data:/storage
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     restart: unless-stopped
     # 不映射 8422/8428 到宿主机：查询统一经 server REST 出口（/api/metrics/*）
 
@@ -92,6 +102,11 @@ services:
     volumes:
       - server-data:/app/data            # 证书 + 状态持久化
       - web-tls:/app/web-tls             # only server leaf TLS material for nginx
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     restart: unless-stopped
 
   # ---------- 前端 ----------
@@ -108,6 +123,11 @@ services:
       - server
     volumes:
       - web-tls:/etc/nginx/tls:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     restart: unless-stopped
 
 volumes:

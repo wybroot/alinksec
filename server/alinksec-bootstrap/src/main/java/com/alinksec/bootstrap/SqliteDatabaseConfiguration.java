@@ -83,7 +83,8 @@ public class SqliteDatabaseConfiguration {
                 "db/common/V041__process_instance_binding.sql",
                 "db/common/V042__agent_identity_lifecycle.sql",
                 "db/common/V043__webhook_receipt_visibility.sql",
-                "db/common/V044__command_dispatch_scheduler.sql"
+                "db/common/V044__command_dispatch_scheduler.sql",
+                "db/common/V045__data_retention_lifecycle.sql"
         );
 
         private final AtomicBoolean initialized = new AtomicBoolean();

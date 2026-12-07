@@ -2,7 +2,9 @@ package com.alinksec.service.report;
 
 import com.alinksec.common.util.JsonUtils;
 import com.alinksec.service.config.DatabaseDialect;
+import com.alinksec.service.ops.RetentionProperties;
 import com.alinksec.service.scan.VulnerabilityEvidence;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -19,10 +21,15 @@ public class ComplianceReportService {
     private final JdbcTemplate jdbc;
     private final DatabaseDialect database;
     private final TransactionTemplate tx;
+    private volatile RetentionProperties retention;
     public ComplianceReportService(JdbcTemplate jdbc,DatabaseDialect database,PlatformTransactionManager manager) {
         this.jdbc=jdbc;this.database=database;tx=new TransactionTemplate(manager);
         if(!database.isSqlite())tx.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
     }
+    @Autowired(required = false)
+    public void setRetentionProperties(RetentionProperties retention) { this.retention = retention; }
+    private int retentionDays() { return retention == null ? 30 : retention.getReportRetentionDays(); }
+    private int maxSnapshots() { return retention == null ? MAX_SNAPSHOTS : retention.getReportMaxSnapshots(); }
     public Map<String,Object> preview(ReportQuery query) {
         Instant now=Instant.now();ReportQuery q=query.checked(now);return tx.execute(s->capture(q,now));
     }
@@ -150,16 +157,18 @@ public class ComplianceReportService {
         return tx.execute(s->{writer(actor,false);gate();prune(now);return store(capture(q,now),name,actor,null,null,now);});
     }
     private Map<String,Object> store(Map<String,Object> report,String title,Long actor,String schedule,Long due,Instant now) {
-        if(jdbc.queryForObject("SELECT COUNT(*) FROM t_report_snapshot",Integer.class)>=MAX_SNAPSHOTS)throw new IllegalArgumentException("报表历史已达 200 份，请由管理员删除旧快照或等待到期");
-        String id=UUID.randomUUID().toString();report.put("title",title);report.put("snapshotId",id);report.put("createdBy",actor);report.put("expiresAt",now.plus(Duration.ofDays(30)).toString());String document=JsonUtils.write(report);
+        int cap = maxSnapshots();
+        int days = retentionDays();
+        if(jdbc.queryForObject("SELECT COUNT(*) FROM t_report_snapshot",Integer.class)>=cap)throw new IllegalArgumentException("报表历史已达 " + cap + " 份，请由管理员删除旧快照或等待到期");
+        String id=UUID.randomUUID().toString();report.put("title",title);report.put("snapshotId",id);report.put("createdBy",actor);report.put("expiresAt",now.plus(Duration.ofDays(days)).toString());String document=JsonUtils.write(report);
         if(document.getBytes(StandardCharsets.UTF_8).length>MAX_BYTES)throw new IllegalArgumentException("报表快照超过 2 MiB 上限");
         jdbc.update("INSERT INTO t_report_snapshot(id,title,created_by,generated_at,expires_at,schedule_id,scheduled_at,document,sha256) VALUES (?,?,?,?,?,?,?,?,?)",
-                id,title,actor,now.toEpochMilli(),now.plus(Duration.ofDays(30)).toEpochMilli(),schedule,due,document,VulnerabilityEvidence.sha256(document));
+                id,title,actor,now.toEpochMilli(),now.plus(Duration.ofDays(days)).toEpochMilli(),schedule,due,document,VulnerabilityEvidence.sha256(document));
         return snapshot(id);
     }
     public Map<String,Object> history(int page,int size) {
         page(page,size);long now=Instant.now().toEpochMilli();return tx.execute(s->Map.of("total",jdbc.queryForObject("SELECT COUNT(*) FROM t_report_snapshot WHERE expires_at>?",Long.class,now),
-                "list",jdbc.queryForList("SELECT id,title,created_by,generated_at,expires_at,schedule_id,scheduled_at,sha256 FROM t_report_snapshot WHERE expires_at>? ORDER BY generated_at DESC,id LIMIT ? OFFSET ?",now,size,com.alinksec.common.web.PageBounds.offset(page,size)),"retentionDays",30,"capacity",MAX_SNAPSHOTS));
+                "list",jdbc.queryForList("SELECT id,title,created_by,generated_at,expires_at,schedule_id,scheduled_at,sha256 FROM t_report_snapshot WHERE expires_at>? ORDER BY generated_at DESC,id LIMIT ? OFFSET ?",now,size,com.alinksec.common.web.PageBounds.offset(page,size)),"retentionDays",retentionDays(),"capacity",maxSnapshots()));
     }
     private static void page(int page,int size){if(page<1 || page>10000 || size<1 || size>50)throw new IllegalArgumentException("分页范围无效");}
     private static void id(String id){try{if(!UUID.fromString(id).toString().equals(id))throw new IllegalArgumentException();}catch(RuntimeException e){throw new IllegalArgumentException("报表标识无效");}}

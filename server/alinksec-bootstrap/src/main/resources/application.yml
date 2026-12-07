@@ -85,6 +85,31 @@ alinksec:
     poll-interval-ms: ${ALINKSEC_OPS_HEALTH_POLL_MS:60000}
     backup-status-file: ${ALINKSEC_OPS_BACKUP_STATUS_FILE:}
     backup-max-age-minutes: ${ALINKSEC_OPS_BACKUP_MAX_AGE_MINUTES:1500}
+  retention:
+    enabled: ${ALINKSEC_RETENTION_ENABLED:true}
+    poll-interval-ms: ${ALINKSEC_RETENTION_POLL_MS:3600000}
+    archive-dir: ${ALINKSEC_RETENTION_ARCHIVE_DIR:./data/archives}
+    audit-retention-days: ${ALINKSEC_RETENTION_AUDIT_DAYS:180}
+    audit-archive-before-delete: ${ALINKSEC_RETENTION_AUDIT_ARCHIVE:true}
+    alert-retention-days: ${ALINKSEC_RETENTION_ALERT_DAYS:180}
+    alert-archive-before-delete: ${ALINKSEC_RETENTION_ALERT_ARCHIVE:true}
+    raw-log-retention-days: ${ALINKSEC_RETENTION_RAW_LOG_DAYS:30}
+    raw-log-max-rows: ${ALINKSEC_RETENTION_RAW_LOG_MAX_ROWS:200000}
+    raw-log-max-bytes: ${ALINKSEC_RETENTION_RAW_LOG_MAX_BYTES:1073741824}
+    raw-log-archive-before-delete: ${ALINKSEC_RETENTION_RAW_LOG_ARCHIVE:false}
+    command-retention-days: ${ALINKSEC_RETENTION_COMMAND_DAYS:90}
+    task-retention-days: ${ALINKSEC_RETENTION_TASK_DAYS:180}
+    report-retention-days: ${ALINKSEC_RETENTION_REPORT_DAYS:30}
+    report-max-snapshots: ${ALINKSEC_RETENTION_REPORT_MAX_SNAPSHOTS:200}
+    evidence-retention-days: ${ALINKSEC_RETENTION_EVIDENCE_DAYS:30}
+    evidence-max-requests: ${ALINKSEC_RETENTION_EVIDENCE_MAX_REQUESTS:200}
+    evidence-max-stored-bytes: ${ALINKSEC_RETENTION_EVIDENCE_MAX_BYTES:67108864}
+    retain-upgrade-versions-per-platform: ${ALINKSEC_RETENTION_UPGRADE_VERSIONS:5}
+    batch-delete-size: ${ALINKSEC_RETENTION_BATCH_DELETE_SIZE:500}
+    quota-warn-percent: ${ALINKSEC_RETENTION_QUOTA_WARN_PERCENT:80}
+    quota-crit-percent: ${ALINKSEC_RETENTION_QUOTA_CRIT_PERCENT:95}
+    lag-warn-rows: ${ALINKSEC_RETENTION_LAG_WARN_ROWS:500}
+    lag-crit-rows: ${ALINKSEC_RETENTION_LAG_CRIT_ROWS:5000}
 
 logging:
   level:

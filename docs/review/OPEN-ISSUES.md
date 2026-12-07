@@ -23,7 +23,8 @@
 | [BKL-026](backlog/BKL-026.md) | WAIT_VALIDATION | 已补 14 类静态矩阵和 SQL 探针；通用终态、业务收尾及中断执行的真实对账待验 |
 | BKL-039 | IN_PROGRESS | 已经 PR #68 合入 `main`（CI `47587105770` 27/27 通过）；跨主机异地实操待后续现场验收 |
 | BKL-037 | IN_PROGRESS | 已经 PR #73 合入 `main`（`97a9767`，`main` CI `47723962054` 27/27 通过）；真实外网机器人收信待现场验收 |
-| BKL-027 | IN_PROGRESS | 分支 `feat/bkl-027-command-batch-scheduler` 实现统一分批波次持久化、优先级公平性、全局节流与重连突限；200/2000 台规模现场压测待续 |
+| BKL-027 | IN_PROGRESS | 已经 PR #74 合入 `main`（`5676566cc8349192b3292be4e87e06765905c910`，分支 CI `47819290900` 27/27 通过）；200/2000 台规模现场压测待续 |
+| BKL-047 | IN_PROGRESS | 分支 `feat/bkl-047-data-retention-lifecycle` 实现全平台八域保留、先归档后删除、引用完整性保护、容量告警与容器日志轮转；大规模长周期归档待现场验收 |
 | BKL-038 | IN_PROGRESS | 已经 PR #72 合入 `main`（`5d05d3379cc1358f01b355126af570a26b1ee577`，分支 CI `47714247784` 27/27 通过）；超大数据规模现场验收待续 |
 | BKL-055 | IN_PROGRESS | 已经 PR #71 合入 `main`（`ac141a98b6c969463be5636858ce2538ca6aed70`，CI `47676831518` 27/27 通过）；多发行版与现场效果验收待续 |
 | BKL-044～046 | WAIT_VALIDATION | 系统适配、规模稳定性及现场外部服务，保留用户延期范围 |
