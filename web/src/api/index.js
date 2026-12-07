@@ -980,6 +980,28 @@ export function removeNotifyChannel(id) {
   return del(`/api/notify/channels/${id}`)
 }
 
+export function testNotifyChannel(id, body) {
+  return post(`/api/notify/channels/${encodeURIComponent(id)}/test`, body)
+}
+
+export function fetchNotifyDeliveries({ channelId = '', status = '', page = 1, size = 20 } = {}) {
+  const params = new URLSearchParams({
+    page: String(Math.max(1, Number(page) || 1)),
+    size: String(Math.max(1, Math.min(Number(size) || 20, 100))),
+  })
+  if (channelId !== '' && channelId !== null && channelId !== undefined) {
+    params.set('channelId', String(channelId))
+  }
+  if (status && String(status).trim()) {
+    params.set('status', String(status).trim())
+  }
+  return get(`/api/notify/deliveries?${params.toString()}`)
+}
+
+export function retryNotifyDelivery(id) {
+  return post(`/api/notify/deliveries/${encodeURIComponent(id)}/retry`, {})
+}
+
 /* ---------------- 报表预览、历史与定时生成 ---------------- */
 const reportParams = query => new URLSearchParams(Object.entries(query || {}).filter(([, value]) => value !== null && value !== undefined && value !== '')).toString()
 export const fetchReportGroups = () => get('/api/hosts/groups')

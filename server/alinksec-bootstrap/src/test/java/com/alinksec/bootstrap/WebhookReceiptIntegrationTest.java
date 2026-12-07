@@ -1,0 +1,267 @@
+package com.alinksec.bootstrap;
+
+import com.alinksec.gateway.rest.NotifyChannelController;
+import com.alinksec.gateway.rest.NotifyDeliveryController;
+import com.alinksec.gateway.rest.RestExceptionHandler;
+import com.alinksec.service.notify.NotifyChannelService;
+import com.alinksec.service.notify.NotifyService;
+import com.sun.net.httpserver.HttpServer;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Webhook 业务回执校验、限流退避、最终耗尽可见性与手动重试/测试发送集成测试（BKL-037）。
+ */
+class WebhookReceiptIntegrationTest {
+
+    @TempDir
+    Path root;
+
+    HikariDataSource pool;
+    JdbcTemplate jdbc;
+    NotifyChannelService channelService;
+    NotifyService notifyService;
+    MockMvc mockMvc;
+
+    String agentId;
+    final List<String> alertNos = new ArrayList<>();
+    final List<Long> channelIds = new ArrayList<>();
+
+    @BeforeEach
+    void setup() throws Exception {
+        boolean pg = "postgres".equals(System.getProperty("alinksec.integration.database"));
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl(pg ? System.getenv("ALINKSEC_INTEGRATION_PG_URL") : "jdbc:sqlite:" + root.resolve("webhook-receipt.db"));
+        if (pg) {
+            cfg.setUsername(System.getenv("ALINKSEC_INTEGRATION_PG_USER"));
+            cfg.setPassword(System.getenv("ALINKSEC_INTEGRATION_PG_PASSWORD"));
+        } else {
+            cfg.addDataSourceProperty("transaction_mode", "IMMEDIATE");
+            cfg.addDataSourceProperty("busy_timeout", 10000);
+            cfg.addDataSourceProperty("foreign_keys", true);
+        }
+        cfg.setMaximumPoolSize(2);
+        cfg.setMinimumIdle(1);
+        pool = new HikariDataSource(cfg);
+        if (!pg) {
+            new SqliteDatabaseConfiguration.SqliteMigrationBeanPostProcessor()
+                    .postProcessAfterInitialization(pool, "dataSource");
+        }
+        jdbc = new JdbcTemplate(pool);
+        channelService = new NotifyChannelService(jdbc);
+        notifyService = new NotifyService(jdbc);
+
+        var channelController = new NotifyChannelController(channelService);
+        channelController.setNotifyService(notifyService);
+        var deliveryController = new NotifyDeliveryController(notifyService);
+        mockMvc = MockMvcBuilders.standaloneSetup(channelController, deliveryController)
+                .setControllerAdvice(new RestExceptionHandler())
+                .build();
+
+        agentId = "bkl037-" + UUID.randomUUID().toString().substring(0, 8);
+        jdbc.update("INSERT INTO t_agent(agent_id, hostname, ip, os_type, status) VALUES(?, ?, '192.0.2.37', 1, 1)",
+                agentId, agentId);
+    }
+
+    @AfterEach
+    void cleanup() {
+        if (jdbc != null) {
+            for (String alertNo : alertNos) {
+                jdbc.update("DELETE FROM t_alert_notify_delivery WHERE alert_no = ?", alertNo);
+                jdbc.update("DELETE FROM t_alert WHERE alert_no = ?", alertNo);
+            }
+            for (Long chId : channelIds) {
+                jdbc.update("DELETE FROM t_alert_notify_delivery WHERE channel_id = ?", chId);
+                jdbc.update("DELETE FROM t_notify_channel WHERE id = ?", chId);
+            }
+            jdbc.update("DELETE FROM t_agent WHERE agent_id = ?", agentId);
+        }
+        if (pool != null) {
+            pool.close();
+        }
+    }
+
+    private String insertAlert(String tag) {
+        String alertNo = "BKL037-" + tag + "-" + UUID.randomUUID().toString().substring(0, 8);
+        jdbc.update("""
+                INSERT INTO t_alert(alert_no, agent_id, event_type, severity, title, detail)
+                VALUES(?, ?, 'fixture', 4, ?, '{}')
+                """, alertNo, agentId, "Alert " + tag);
+        alertNos.add(alertNo);
+        return alertNo;
+    }
+
+    @Test
+    void provider2xxRejectionStaysUndeliveredUntilAcceptedAndRateLimitRespectsRetryAfter() throws Exception {
+        var httpStatus = new AtomicInteger(200);
+        var bodyRef = new AtomicReference<>("{\"errcode\":310000,\"errmsg\":\"invalid sign token=abc123\"}");
+        var retryAfterRef = new AtomicReference<String>(null);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/dingtalk", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if (retryAfterRef.get() != null) {
+                exchange.getResponseHeaders().set("Retry-After", retryAfterRef.get());
+            }
+            byte[] resp = bodyRef.get().getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(httpStatus.get(), resp.length);
+            exchange.getResponseBody().write(resp);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var ch = channelService.create(Map.of(
+                    "name", "dt-" + agentId,
+                    "provider", "dingtalk",
+                    "webhookUrl", "http://127.0.0.1:" + server.getAddress().getPort() + "/dingtalk",
+                    "minSeverity", 3,
+                    "enabled", true));
+            long chId = ((Number) ch.get("id")).longValue();
+            channelIds.add(chId);
+
+            String alertNo = insertAlert("dt");
+            notifyService.onAlert(alertNo);
+
+            var row1 = jdbc.queryForMap("SELECT * FROM t_alert_notify_delivery WHERE alert_no = ? AND channel_id = ?", alertNo, chId);
+            assertNull(row1.get("delivered_at"), "2xx with errcode!=0 must NOT mark delivered");
+            assertEquals("retrying", row1.get("delivery_status"));
+            assertEquals(200, ((Number) row1.get("http_status")).intValue());
+            assertEquals("310000", row1.get("receipt_code"));
+            assertFalse(String.valueOf(row1.get("receipt_excerpt")).contains("abc123"));
+
+            // Next attempt hits HTTP 429 with Retry-After: 7
+            httpStatus.set(429);
+            bodyRef.set("{\"errcode\":130101,\"errmsg\":\"rate limited\"}");
+            retryAfterRef.set("7");
+            jdbc.update("UPDATE t_alert_notify_delivery SET next_attempt_at = 0 WHERE alert_no = ? AND channel_id = ?", alertNo, chId);
+            long before429 = System.currentTimeMillis();
+            notifyService.onAlert(alertNo);
+
+            var row2 = jdbc.queryForMap("SELECT * FROM t_alert_notify_delivery WHERE alert_no = ? AND channel_id = ?", alertNo, chId);
+            assertNull(row2.get("delivered_at"));
+            assertEquals("rate_limited", row2.get("delivery_status"));
+            assertEquals(429, ((Number) row2.get("http_status")).intValue());
+            assertTrue(((Number) row2.get("next_attempt_at")).longValue() >= before429 + 6_500L);
+
+            // Final attempt succeeds with errcode=0
+            httpStatus.set(200);
+            bodyRef.set("{\"errcode\":0,\"errmsg\":\"ok\"}");
+            retryAfterRef.set(null);
+            jdbc.update("UPDATE t_alert_notify_delivery SET next_attempt_at = 0 WHERE alert_no = ? AND channel_id = ?", alertNo, chId);
+            notifyService.onAlert(alertNo);
+
+            var row3 = jdbc.queryForMap("SELECT * FROM t_alert_notify_delivery WHERE alert_no = ? AND channel_id = ?", alertNo, chId);
+            assertNotNull(row3.get("delivered_at"));
+            assertEquals("delivered", row3.get("delivery_status"));
+            assertEquals("0", row3.get("receipt_code"));
+            assertEquals(3, ((Number) row3.get("attempts")).intValue());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void exhaustedDeliveryAppearsInQueriesAndManualRetryPreservesIdempotencyKey() throws Exception {
+        var httpStatus = new AtomicInteger(200);
+        var bodyRef = new AtomicReference<>("{\"code\":19001,\"msg\":\"rejected\"}");
+        var keys = new CopyOnWriteArrayList<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/feishu", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            keys.add(exchange.getRequestHeaders().getFirst("Idempotency-Key"));
+            byte[] resp = bodyRef.get().getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(httpStatus.get(), resp.length);
+            exchange.getResponseBody().write(resp);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var ch = channelService.create(Map.of(
+                    "name", "fs-" + agentId,
+                    "provider", "feishu",
+                    "webhookUrl", "http://127.0.0.1:" + server.getAddress().getPort() + "/feishu",
+                    "minSeverity", 3,
+                    "enabled", true));
+            long chId = ((Number) ch.get("id")).longValue();
+            channelIds.add(chId);
+
+            String alertNo = insertAlert("exhausted");
+            for (int i = 0; i < 5; i++) {
+                jdbc.update("UPDATE t_alert_notify_delivery SET next_attempt_at = 0 WHERE alert_no = ?", alertNo);
+                notifyService.onAlert(alertNo);
+            }
+
+            long deliveryId = jdbc.queryForObject(
+                    "SELECT id FROM t_alert_notify_delivery WHERE alert_no = ? AND channel_id = ?",
+                    Long.class, alertNo, chId);
+
+            mockMvc.perform(get("/api/notify/deliveries").param("channelId", String.valueOf(chId)).param("status", "exhausted").param("page", "-1").param("size", "200"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code", is(0)))
+                    .andExpect(jsonPath("$.data.total", is(1)))
+                    .andExpect(jsonPath("$.data.list", hasSize(1)))
+                    .andExpect(jsonPath("$.data.list[0].delivery_status", is("exhausted")))
+                    .andExpect(jsonPath("$.data.list[0].attempts", is(5)))
+                    .andExpect(jsonPath("$.data.list[0].receipt_code", is("19001")));
+
+            // Channel list exposes exhausted_count
+            mockMvc.perform(get("/api/notify/channels"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data[0].exhausted_count", is(1)));
+
+            // Manual test requires recipientConfirmed=true
+            mockMvc.perform(post("/api/notify/channels/{id}/test", chId)
+                            .contentType("application/json")
+                            .content("{}"))
+                    .andExpect(status().isBadRequest());
+
+            // Recover provider and confirm test + manual retry
+            bodyRef.set("{\"code\":0,\"msg\":\"ok\"}");
+            mockMvc.perform(post("/api/notify/channels/{id}/test", chId)
+                            .contentType("application/json")
+                            .content("{\"recipientConfirmed\":true,\"recipient\":\"ops-oncall\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.accepted", is(true)))
+                    .andExpect(jsonPath("$.data.provider", is("feishu")))
+                    .andExpect(jsonPath("$.data.receiptCode", is("0")));
+
+            mockMvc.perform(post("/api/notify/deliveries/{id}/retry", deliveryId))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.delivery_status", is("delivered")))
+                    .andExpect(jsonPath("$.data.receipt_code", is("0")));
+
+            // All alert delivery attempts share 1 Idempotency-Key (excluding the separate test- send)
+            var alertKeys = keys.stream().filter(k -> k != null && !k.startsWith("test-")).toList();
+            assertEquals(6, alertKeys.size());
+            assertEquals(1, new HashSet<>(alertKeys).size());
+        } finally {
+            server.stop(0);
+        }
+    }
+}

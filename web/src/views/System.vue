@@ -1,6 +1,6 @@
 <template>
   <div class="panel">
-    <el-tabs v-model="tab">
+    <el-tabs v-model="tab" @tab-change="onTabChange">
       <!-- ============ Agent 升级 ============ -->
       <el-tab-pane label="Agent 升级" name="upgrade">
         <div class="row" style="margin-bottom:12px;display:flex;gap:8px;align-items:center">
@@ -77,24 +77,70 @@
       <el-tab-pane v-if="isAdmin" label="告警通道" name="notify">
         <div class="row" style="margin-bottom:12px;display:flex;gap:8px;align-items:center">
           <el-button type="primary" size="small" @click="openChannel()">新增 Webhook</el-button>
-          <span class="hint">仅推送达到通道设定等级的告警。Webhook 返回 2xx 才会视为投递成功。</span>
+          <span class="hint">按通道厂商校验业务回执（HTTP 429 与厂商业务拒绝均视为未送达并进入退避重试；最多 5 次后标记为已耗尽）。</span>
         </div>
         <el-table :data="channels" stripe size="small">
-          <el-table-column prop="name" label="名称" min-width="140" />
-          <el-table-column prop="webhook_url" label="Webhook 地址" min-width="280" show-overflow-tooltip />
-          <el-table-column label="最低等级" width="110">
+          <el-table-column prop="name" label="名称" min-width="130" />
+          <el-table-column label="通道类型" width="110">
+            <template #default="{ row }">{{ providerLabel(row.provider) }}</template>
+          </el-table-column>
+          <el-table-column prop="webhook_url" label="Webhook 地址" min-width="240" show-overflow-tooltip />
+          <el-table-column label="最低等级" width="105">
             <template #default="{ row }">{{ severityName(row.min_severity) }}</template>
           </el-table-column>
-          <el-table-column label="状态" width="90">
+          <el-table-column label="投递统计" min-width="180">
+            <template #default="{ row }">
+              <span>送达 {{ row.delivered_count || 0 }} / 重试 {{ row.retrying_count || 0 }} / 限流 {{ row.rate_limited_count || 0 }} / 耗尽 {{ row.exhausted_count || 0 }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="80">
             <template #default="{ row }"><el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '停用' }}</el-tag></template>
           </el-table-column>
-          <el-table-column label="操作" width="120">
+          <el-table-column label="操作" width="190">
             <template #default="{ row }">
+              <el-button link type="success" size="small" :loading="testingChannelId === row.id" @click="runChannelTest(row)">测试发送</el-button>
               <el-button link type="primary" size="small" @click="openChannel(row)">编辑</el-button>
               <el-button link type="danger" size="small" @click="deleteChannel(row)">删除</el-button>
             </template>
           </el-table-column>
         </el-table>
+
+        <h4 style="margin:18px 0 8px">投递与业务回执记录</h4>
+        <div class="row" style="margin-bottom:10px;display:flex;gap:8px;align-items:center">
+          <el-select v-model="deliveryFilter.status" size="small" clearable placeholder="全部状态" style="width:140px" @change="resetAndLoadDeliveries">
+            <el-option label="已送达" value="delivered" />
+            <el-option label="重试中" value="retrying" />
+            <el-option label="限流退避" value="rate_limited" />
+            <el-option label="已耗尽" value="exhausted" />
+          </el-select>
+          <el-button size="small" :loading="deliveriesLoading" @click="loadDeliveries">刷新</el-button>
+          <span class="hint">送达 {{ deliverySummary.delivered || 0 }} · 重试中 {{ deliverySummary.retrying || 0 }} · 限流 {{ deliverySummary.rate_limited || 0 }} · 已耗尽 {{ deliverySummary.exhausted || 0 }}</span>
+        </div>
+        <el-alert v-if="deliveryError" type="error" :title="deliveryError" :closable="false" style="margin-bottom:8px" />
+        <el-table :data="deliveries" v-loading="deliveriesLoading" stripe size="small">
+          <el-table-column prop="alert_no" label="告警号" width="150" show-overflow-tooltip />
+          <el-table-column prop="channel_name" label="通道" width="120" show-overflow-tooltip />
+          <el-table-column label="类型" width="96">
+            <template #default="{ row }">{{ providerLabel(row.provider) }}</template>
+          </el-table-column>
+          <el-table-column label="投递状态" width="100">
+            <template #default="{ row }">
+              <el-tag size="small" :type="deliveryStatusTag(row.delivery_status).type">{{ deliveryStatusTag(row.delivery_status).label }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="attempts" label="尝试" width="60" />
+          <el-table-column prop="http_status" label="HTTP" width="70" />
+          <el-table-column prop="receipt_code" label="回执码" width="110" show-overflow-tooltip />
+          <el-table-column prop="receipt_excerpt" label="回执摘要" min-width="180" show-overflow-tooltip />
+          <el-table-column prop="last_error" label="最近错误" min-width="150" show-overflow-tooltip />
+          <el-table-column label="操作" width="90" fixed="right">
+            <template #default="{ row }">
+              <el-button v-if="row.delivery_status !== 'delivered'" link type="primary" size="small" :loading="retryingDeliveryId === row.id" @click="doRetryDelivery(row)">重新投递</el-button>
+              <span v-else class="hint">—</span>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-pagination v-if="deliveryTotal > 0" v-model:current-page="deliveryFilter.page" :page-size="deliveryFilter.size" :total="deliveryTotal" layout="total, prev, pager, next" style="margin-top:12px" @current-change="loadDeliveries" />
       </el-tab-pane>
       <el-tab-pane v-if="isAdmin" label="用户管理" name="users" lazy><UserPanel /></el-tab-pane>
     </el-tabs>
@@ -112,6 +158,14 @@
     <el-dialog v-model="channelDlg" :title="channelForm.id ? '编辑告警通道' : '新增告警通道'" width="500px">
       <el-form label-width="96px">
         <el-form-item label="名称" required><el-input v-model="channelForm.name" maxlength="64" /></el-form-item>
+        <el-form-item label="通道类型">
+          <el-select v-model="channelForm.provider" style="width:180px">
+            <el-option label="通用网关 (generic)" value="generic" />
+            <el-option label="钉钉机器人 (dingtalk)" value="dingtalk" />
+            <el-option label="企业微信 (wecom)" value="wecom" />
+            <el-option label="飞书机器人 (feishu)" value="feishu" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="Webhook" required><el-input v-model="channelForm.webhookUrl" placeholder="https://example.com/webhook" /></el-form-item>
         <el-form-item label="最低等级">
           <el-select v-model="channelForm.minSeverity" style="width:160px">
@@ -139,7 +193,7 @@ import EvidencePanel from '../components/EvidencePanel.vue'
 import ClusterPanel from '../components/ClusterPanel.vue'
 import PlatformHealthPanel from '../components/PlatformHealthPanel.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getUser, fetchUpgradePackages, uploadUpgradePackage, dispatchUpgrade, fetchAgentVersions, fetchAuditLogs, fetchNotifyChannels, createNotifyChannel, updateNotifyChannel, removeNotifyChannel } from '../api'
+import { getUser, fetchUpgradePackages, uploadUpgradePackage, dispatchUpgrade, fetchAgentVersions, fetchAuditLogs, fetchNotifyChannels, createNotifyChannel, updateNotifyChannel, removeNotifyChannel, testNotifyChannel, fetchNotifyDeliveries, retryNotifyDelivery } from '../api'
 import { formatAuditAction, formatAuditTarget, formatBusinessOutcome, formatAuditHealthWarning, isCriticalAudit } from '../utils/auditLog'
 
 const tab = ref('upgrade')
@@ -246,21 +300,68 @@ const fmtTime = (iso) => {
 
 const methodType = (m) => ({ POST: 'primary', PUT: 'warning', DELETE: 'danger' }[m] || 'info')
 
-/* ---- 告警通道 ---- */
+/* ---- 告警通道与回执 ---- */
 const channels = ref([])
 const channelDlg = ref(false)
 const channelBusy = ref(false)
-const channelForm = ref({ id: null, name: '', webhookUrl: '', minSeverity: 3, enabled: true })
+const channelForm = ref({ id: null, name: '', provider: 'generic', webhookUrl: '', minSeverity: 3, enabled: true })
+const testingChannelId = ref(null)
+const deliveries = ref([])
+const deliveryTotal = ref(0)
+const deliverySummary = ref({ delivered: 0, retrying: 0, rate_limited: 0, exhausted: 0 })
+const deliveryFilter = ref({ status: '', page: 1, size: 20 })
+const deliveriesLoading = ref(false)
+const deliveryError = ref('')
+const retryingDeliveryId = ref(null)
 const severityName = (value) => ({ 1: '低危及以上', 2: '中危及以上', 3: '高危及以上', 4: '严重' }[Number(value)] || '高危及以上')
+const providerLabel = (provider) => ({ generic: '通用网关', dingtalk: '钉钉', wecom: '企业微信', feishu: '飞书' }[provider || 'generic'] || provider || '通用网关')
+const deliveryStatusTag = (st) => ({
+  delivered: { type: 'success', label: '已送达' },
+  retrying: { type: 'warning', label: '重试中' },
+  rate_limited: { type: 'warning', label: '限流退避' },
+  exhausted: { type: 'danger', label: '已耗尽' },
+}[st] || { type: 'info', label: st || '未知' })
 
 async function loadChannels() {
   if (isAdmin) channels.value = await fetchNotifyChannels()
 }
 
+async function loadDeliveries() {
+  if (!isAdmin) return
+  deliveriesLoading.value = true
+  try {
+    const res = await fetchNotifyDeliveries({
+      status: deliveryFilter.value.status,
+      page: deliveryFilter.value.page,
+      size: deliveryFilter.value.size,
+    })
+    deliveries.value = res?.list || []
+    deliveryTotal.value = Number(res?.total ?? deliveries.value.length)
+    deliverySummary.value = res?.summary || { delivered: 0, retrying: 0, rate_limited: 0, exhausted: 0 }
+    deliveryError.value = ''
+  } catch (e) {
+    deliveryError.value = e?.message || '投递记录加载失败'
+  } finally {
+    deliveriesLoading.value = false
+  }
+}
+
+function resetAndLoadDeliveries() {
+  deliveryFilter.value.page = 1
+  loadDeliveries()
+}
+
+function onTabChange(name) {
+  if (name === 'notify' && isAdmin) {
+    loadChannels()
+    loadDeliveries()
+  }
+}
+
 function openChannel(row) {
   channelForm.value = row
-    ? { id: row.id, name: row.name, webhookUrl: row.webhook_url, minSeverity: Number(row.min_severity), enabled: !!row.enabled }
-    : { id: null, name: '', webhookUrl: '', minSeverity: 3, enabled: true }
+    ? { id: row.id, name: row.name, provider: row.provider || 'generic', webhookUrl: row.webhook_url, minSeverity: Number(row.min_severity), enabled: !!row.enabled }
+    : { id: null, name: '', provider: 'generic', webhookUrl: '', minSeverity: 3, enabled: true }
   channelDlg.value = true
 }
 
@@ -278,6 +379,43 @@ async function saveChannel() {
     msg(e?.message || '保存失败', 'error')
   } finally {
     channelBusy.value = false
+  }
+}
+
+async function runChannelTest(row) {
+  try {
+    await ElMessageBox.confirm(
+      `确认向已登记的测试接收方（通道“${row.name}”，类型 ${providerLabel(row.provider)}）发送一条连通性测试消息？`,
+      '确认测试接收方',
+      { confirmButtonText: '确认发送', cancelButtonText: '取消', type: 'info' },
+    )
+  } catch { return }
+  testingChannelId.value = row.id
+  try {
+    const res = await testNotifyChannel(row.id, { recipientConfirmed: true, recipient: row.name })
+    if (res?.accepted) {
+      msg(`通道测试成功（HTTP ${res.httpStatus} / 回执码 ${res.receiptCode || 'OK'}）`)
+    } else {
+      msg(`通道测试被拒绝：${res?.error || '未知原因'}`, 'error')
+    }
+  } catch (e) {
+    msg(e?.message || '通道测试失败', 'error')
+  } finally {
+    testingChannelId.value = null
+  }
+}
+
+async function doRetryDelivery(row) {
+  retryingDeliveryId.value = row.id
+  try {
+    const updated = await retryNotifyDelivery(row.id)
+    if (updated?.delivery_status === 'delivered') msg(`告警 ${row.alert_no} 重新投递已确认送达`)
+    else msg(`告警 ${row.alert_no} 重新投递仍未确认：${updated?.last_error || updated?.delivery_status}`, 'warning')
+    await Promise.all([loadChannels(), loadDeliveries()])
+  } catch (e) {
+    msg(e?.message || '重新投递失败', 'error')
+  } finally {
+    retryingDeliveryId.value = null
   }
 }
 

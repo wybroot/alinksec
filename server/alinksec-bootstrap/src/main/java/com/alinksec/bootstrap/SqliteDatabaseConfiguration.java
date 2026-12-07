@@ -81,7 +81,8 @@ public class SqliteDatabaseConfiguration {
                 "db/common/V039__protection_status_coverage.sql",
                 "db/common/V040__audit_enrichment_and_reliability.sql",
                 "db/common/V041__process_instance_binding.sql",
-                "db/common/V042__agent_identity_lifecycle.sql"
+                "db/common/V042__agent_identity_lifecycle.sql",
+                "db/common/V043__webhook_receipt_visibility.sql"
         );
 
         private final AtomicBoolean initialized = new AtomicBoolean();
