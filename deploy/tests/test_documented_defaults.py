@@ -12,6 +12,7 @@ AGENT_DESIGN = "docs/04-Agent设计与策略规范.md"
 EXTENSIONS = "docs/05-扩展能力设计.md"
 DEPLOYMENT = "docs/06-部署文档.md"
 DATABASE = "docs/03-数据库设计.md"
+DELIVERY = "docs/80-发版准备与现场交付.md"
 LINUX_PROTECTION = "docs/11-登录与文件防护.md"
 BASELINE = "docs/18-基线模板审核与系统适配.md"
 REPORTS = "docs/73-报表增强与历史快照.md"
@@ -25,7 +26,8 @@ AGENT_CONFIG = "agent/internal/config/config.go"
 AGENT_COMM = "agent/internal/comm/comm.go"
 GATEWAY = "server/alinksec-gateway/src/main/java/com/alinksec/gateway/rest"
 SERVICE = "server/alinksec-service/src/main/java/com/alinksec/service"
-APPLICATION = "server/alinksec-bootstrap/src/main/resources/application.yml"
+BOOTSTRAP = "server/alinksec-bootstrap/src/main"
+APPLICATION = f"{BOOTSTRAP}/resources/application.yml"
 
 
 class DocumentedDefaultsTest(unittest.TestCase):
@@ -124,14 +126,17 @@ class DocumentedDefaultsTest(unittest.TestCase):
 
     def test_database_migration_index(self):
         migrations = sorted((ROOT / "deploy/migrations").glob("V*.sql"))
+        self.assertTrue(migrations, "Expected PostgreSQL migration files")
         version = migrations[-1].name.split("__", 1)[0]
-        for path in (DATABASE, DEPLOYMENT, CLUSTER):
-            self.assert_documented(path, f"当前主线迁移截至 `{version}`")
+        for path in (DATABASE, DEPLOYMENT, CLUSTER, DELIVERY):
+            with self.subTest(document=path):
+                self.assert_documented(path, f"当前主线迁移截至 `{version}`")
+        self.assert_documented(DATABASE, f"PostgreSQL 初始 SQL 和 V001～{version} 中")
 
         source_tables = {}
         for path in [ROOT / "deploy/sql/001_init.sql", *migrations]:
             for name in re.findall(
-                r"^\s*CREATE TABLE (?:IF NOT EXISTS )?(t_\w+)\s*\(",
+                r"^[ \t]*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(t_\w+)\s*\(",
                 path.read_text(encoding="utf-8"),
                 re.IGNORECASE | re.MULTILINE,
             ):
@@ -140,6 +145,21 @@ class DocumentedDefaultsTest(unittest.TestCase):
         entries = re.findall(r"^\| `(t_\w+)` \| \[[^]]+\]\(\.\./([^)]+)\)", doc, re.MULTILINE)
         self.assertEqual(len(entries), len(dict(entries)), "Duplicate table in the database index")
         self.assertDictEqual(source_tables, dict(entries))
+
+    def test_sqlite_migration_registration(self):
+        source = ROOT / BOOTSTRAP / "java/com/alinksec/bootstrap/SqliteDatabaseConfiguration.java"
+        registry = re.search(r"\bMIGRATIONS\s*=\s*List\.of\(([^)]*)\)", source.read_text(encoding="utf-8"))
+        self.assertIsNotNone(registry, "Expected SQLite startup migration registry")
+        sqlite_migrations = re.findall(r'"(db/(?:common|sqlite)/V\d+__\w+\.sql)"', registry.group(1))
+        for migration in sqlite_migrations:
+            with self.subTest(migration=migration):
+                self.assertTrue((ROOT / BOOTSTRAP / "resources" / migration).is_file())
+        postgres_migrations = sorted((ROOT / "deploy/migrations").glob("V*.sql"))
+        self.assertEqual(
+            [path.name.split("__", 1)[0] for path in postgres_migrations],
+            [Path(path).name.split("__", 1)[0] for path in sqlite_migrations],
+            "SQLite startup and PostgreSQL deployment must cover the same migration versions in order",
+        )
 
     def test_asset_software_pagination(self):
         controller = f"{GATEWAY}/HostsController.java"

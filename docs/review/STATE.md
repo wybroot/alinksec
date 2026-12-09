@@ -4,7 +4,7 @@
 
 ## 角色与源码基线
 
-- BKL-051 的六批文档修改进入 `VERIFY`，等待复核。工作分支为 `docs/bkl-051-source-contracts`，起点为 `main` `216aa6ec6d2596698f54063345bed78d9b4d1cfd`。本批更新中英文 README、文档索引、发布流程和现场交付清单，并校正文档中的 Agent 版本输出。
+- BKL-051 的六批文档已在本地复核，修正 TLS 排障、停机快照和数据库迁移说明，仍为 `VERIFY`。工作分支为 `docs/bkl-051-source-contracts`，起点为 `main` `216aa6ec6d2596698f54063345bed78d9b4d1cfd`。
 - `main` 最新软件合并基线：`e60505c0034ad60bbb4bac4055c1d5fa7413a968`（PR #75，`BKL-047`）。本轮只核对同步、合并及 CI 证据，逐项源码审查与验收结论仍以对应缺陷卡为准。
 - BKL-051 本轮变更仅在本机。前一任务分支 `feat/bkl-047-data-retention-lifecycle`（`3e9327a741878d47e615a4f84751736a0b8dbe16`）已推送并经 PR #75 合入 `main`，任务分支与合并提交的文件树一致。
 
@@ -21,11 +21,11 @@
 - `BKL-027` 合并后 `main` CI [47823682587](https://github.com/wybroot/alinksec/actions/runs/47823682587)：SHA `5676566cc8349192b3292be4e87e06765905c910`，已完成，27/27 作业成功。
 - `BKL-047` 分支 CI [47829247030](https://github.com/wybroot/alinksec/actions/runs/47829247030)：SHA `3e9327a741878d47e615a4f84751736a0b8dbe16`，已完成，27/27 作业成功；合并后 `main` CI [47835136285](https://github.com/wybroot/alinksec/actions/runs/47835136285)：SHA `e60505c0034ad60bbb4bac4055c1d5fa7413a968`，已完成，27/27 作业成功。
 - `BKL-047` 实现阶段的本地串行验证记录保留在 [112 号 §4](../112-全平台数据保留生命周期、容量监控与安全归档清理规范.md#4-合并与交接证据)。
-- BKL-051 第六批本地通过 19 项文档检查及 13 项发布门禁、架构与模拟附件测试。真实 GitHub Release 附件和现场环境未重新验收。
+- BKL-051 本地复核通过 20 项文档检查，新检查可检出 SQLite 注册表遗漏 `V045`。第六批通过的 13 项发布门禁、架构与模拟附件测试仍对应原提交 `f11031c`。真实 GitHub Release 附件和现场环境未重新验收。
 
 ## 下一步
 
-1. 复核 BKL-051 本地分支与上述起点的差异及检查结果。进程样本上传和 Agent 本地 CVE 评估分别由 BKL-004、BKL-018 跟踪，现场验收按交付清单另行记录。
+1. BKL-051 待合入并核对相应提交的 CI。进程样本上传和 Agent 本地 CVE 评估分别由 BKL-004、BKL-018 跟踪，现场验收按交付清单记录。
 2. 审查 Agent 可按单项卡复核 `REV-015～023`。后续实现从最新已合并 `main` 开始，其他 P2 待办包括 `BKL-008`、`BKL-013`、`BKL-015`。
 
 ## 同步检查

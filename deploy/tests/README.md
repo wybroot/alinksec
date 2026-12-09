@@ -56,7 +56,9 @@ validation, and stop one scenario before starting another.
 
 Run `python3 -B -m unittest discover -s deploy/tests -p test_documented_defaults.py -v`
 to compare documented defaults and limits against their source definitions.
-It also checks the PostgreSQL schema index and the Compose image examples.
+It also checks the PostgreSQL schema index, SQLite startup migration coverage,
+and the Compose image examples. The Linux build jobs run it on pull requests,
+including ones that only change Markdown.
 The check reads files and requires no build or running services.
 
 ## Startup and restore material
