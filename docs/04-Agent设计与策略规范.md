@@ -4,7 +4,7 @@
 
 > 本文描述当前主线 Agent 的实现和保留的设计目标。
 
-当前 Agent 源码产品版本为 `0.0.4`，可执行 `alinksec-agent version` 查询。构建目标为 Linux amd64、Linux arm64 和 Windows amd64 原生二进制；Linux 使用随包 systemd 单元，Windows `run` 自动接入 SCM。安装与服务配置见 [部署文档第 8 节](06-部署文档.md)。内置默认告警策略、实际 Linux 文件/SSH 防护配置见 [防护说明](11-登录与文件防护.md)。本文资源指标是设计目标，已测资源与平台覆盖以 [原生 Agent 验收](12-原生Agent本机验收记录.md)和 [ARM64 验收](14-ARM64支持.md)为准。
+当前 Agent 源码产品版本为 `0.0.4`，可执行 `alinksec-agent version` 查询。构建目标为 Linux amd64、Linux arm64 和 Windows amd64 原生二进制，分别接入 systemd 和 SCM。Linux 文件完整性与 SSH 的默认规则见防护说明。本文资源指标是设计目标，已测范围见原生 Agent 与 ARM64 验收记录。 [部署文档](06-部署文档.md) · [Linux 默认规则](11-登录与文件防护.md) · [原生 Agent 验收](12-原生Agent本机验收记录.md) · [ARM64 验收](14-ARM64支持.md)
 > 语言/运行时：Go 1.24+，CGO_ENABLED=0 原生成品（linux/amd64、linux/arm64、windows/amd64）。
 
 `linux/arm64` 构建与原生 CI 已合并；Agent 按自身构建架构上报 `amd64` / `arm64`，平台兼容旧版本上报的 `x86_64` / `aarch64`。升级下发核对整批目标的 OS 与架构，Agent 替换自身前再次校验包内构建平台。ARM64 从 v0.0.2 提供，v0.0.1 成品不包含 ARM64，见 [ARM64 部署](14-ARM64支持.md)。
@@ -172,40 +172,11 @@ Linux 固定读取本地 passwd/shadow，使用版本化 100 项字典核对 MD5
 
 ## 5. 实时防护引擎（guard）
 
-### 5.1 规则规范（对应 t_protect_rule）
+### 5.1 规则配置与下发
 
-```yaml
-rules:
-  - id: PR-0001
-    name: 挖矿进程阻断
-    type: process
-    match:
-      exe_regex: "(?i)(/tmp/.*xmrig|minerd|kdevtmpfsi|kinsing)"
-      # 可选：cmdline_regex、user_exclude: [root]
-    actions: [kill, alert]
-    severity: critical
+在「主机防护」保存规则后，平台从 `t_protect_rule` 生成策略快照。进程、文件和登录规则分别下发为 `process_rules`、`file_rules` 和 `login_rules`。Linux 文件和 SSH 示例使用实际下发字段。Windows 登录规则单独配置。 [Linux 策略示例](11-登录与文件防护.md) · [Windows 登录防护](60-Windows登录防护与覆盖状态.md)
 
-  - id: PR-0002
-    name: 关键文件防篡改
-    type: file_integrity
-    match:
-      paths: ["/etc/passwd", "/etc/shadow", "/etc/sudoers", "/etc/ssh/sshd_config"]
-      recursive: false
-    actions: [alert, restore]       # 从本地基线备份恢复
-    severity: high
-
-  - id: PR-0003
-    name: SSH 暴力破解封禁
-    type: login
-    match:
-      service: sshd                 # sshd / rdp / smb
-      window_sec: 60                # 滑动窗口
-      threshold: 5                  # 失败次数阈值
-      whitelist: ["10.0.0.0/8"]     # 白名单网段不封禁
-    actions: [block_ip, alert]
-    severity: high
-    duration_sec: 1800              # 封禁时长，0=永久
-```
+逐主机防护页面分别展示平台期望策略、Agent 已应用版本、引擎与单条规则的有效动作。 [逐主机防护覆盖](102-逐主机防护策略应用与引擎覆盖状态.md)
 
 ### 5.2 进程防护实现
 
@@ -214,9 +185,8 @@ rules:
 
 ### 5.3 文件完整性实现
 
-- 首次启用：对 match.paths 建基线（SHA256+size+mtime）存本地 + 上报 `t_file_baseline`。
-- 监听变更（inotify / ReadDirectoryChangesW）→ 重算哈希比对 → 告警；`restore` 动作从本地备份目录恢复（备份于基线建立时）。
-- 自我豁免：Agent 自身二进制与工作目录变更由 selfprotect 处理，不触发防篡改告警。
+- 首次启用时为配置路径建立本地基准。平台接收篡改事件与处置结果，基准内容保存在 Agent 私有工作目录。
+- Linux 文件完整性防护由文件事件触发复核，并保留周期检查。启用 `restore` 时使用本地基准备份恢复。 [Linux 文件完整性防护](11-登录与文件防护.md)
 
 ### 5.4 登录防护实现
 
@@ -241,13 +211,9 @@ rules:
 - `RESTORE_ISOLATION` 等待本机清理完成才成功；清理失败保留记录、提示失败并重试。卸载在隔离尚未清理时拒绝，持有隔离事务锁直到 Agent 服务确认停止。
 - 适用性、失败边界与验收入口见 [主机隔离租约与失联撤销](56-主机隔离租约与失联撤销.md)。
 
-### 5.6 勒索诱饵防护（decoy，详见 05-扩展能力设计 §2）
+### 5.6 勒索诱饵与行为防护
 
-- **诱饵文件由 Agent 本地生成**（文件名模板池随机组合，随机字节 + 合理文件头，不依赖平台下载），投放目录与数量由防护策略下发（默认用户文档/共享目录，每目录 4 个）。
-- **双触发**：诱饵被写入/篡改（高置信）+ 受监听目录写速率异常（10s 窗口 >50 文件重命名且扩展变化率 >80%，典型加密拖尾特征）。
-- **归因**：Linux 暂无可信写入者证据，跳过进程终止（`kill_and_isolate` 仍按配置隔离）；Windows amd64 通过内核文件 ETW 的成功操作与原生进程实例关联，无法核实时跳过终止，见 [归因与安全响应](61-Windows勒索进程归因与安全响应.md)。
-- **本地响应链**（不依赖服务端在线）：Linux 当前没有可信写入者证据时保留告警／取证并拒绝终止；Windows 只终止已核实的写入进程（保留进程链取证）→ 主机隔离（复用 §5.5 的 10 秒认证租约；离线不续租自动解除）→ 证据快照 → `RptSecurityEvent(type=decoy_tamper/ransom_behavior, severity=critical)`。
-- **误报防护**：备份/杀毒/索引类进程按 exe 路径排除（策略可配）；诱饵目录避开业务工作区；响应级别可配（alert_only / kill / kill_and_isolate，默认 kill_and_isolate）。
+诱饵规则和行为规则分别启用并配置响应。当前主线支持 Linux fanotify 和 Windows amd64 ETW 写入者归因。Agent 在执行进程终止前核对可信写入证据、当前策略和进程实例，证据不足时保留告警与取证。配置的主机隔离由独立的认证租约约束。 [防护规则与响应](05-扩展能力设计.md#2-勒索诱饵防护)
 
 ## 6. 本地自治与策略缓存
 
@@ -307,9 +273,6 @@ queue/pending.jsonl            业务报告队列，使用稳定 report_id
 
 ## 10. 漏洞修复执行器（fixer，详见 05-扩展能力设计 §3）
 
-- **配置类**：按 `fix_spec` 步骤执行（sysctl_set / file_line_ensure / file_replace / chmod / chown / service_restart / registry_set / audit_rule），事务化：全量备份 → 按序执行 → 复核（重跑 check）→ 失败自动回滚 → 上报 rolled_back；`requires_restart` 服务重启默认仅提示不执行（可配）。
-- **Linux 软件包类**：前置检查（磁盘/依赖）→ 临时仓库源安装（yum `--repofrompath` / 临时 sources.list.d，**不污染客户 repo 配置**）→ 修复后自动重扫关联 CVE → 需重启标记 `reboot_required`，**不自动重启主机**。
-- **Windows 更新**：使用当前 Windows Update/WSUS 的 WUA 接口发现适用更新，固定 UpdateID、修订与来源证据，经指定账号审批后静默安装；中断后只读复核，不自动重装或重启，结果不直接关闭 CVE。任意上传 MSU 不作为自动安装目标，范围见 [Windows 更新发现与自动修复](62-Windows更新发现与自动修复.md)。
-- **回滚策略**：配置类自动回滚；包类不自动回滚（降级风险大于收益），rpm 环境记录旧版本号供人工降级参考。
+配置修复、Linux 软件包修复和 Windows 更新使用不同的执行及复核流程。控制台以对应任务的结果和证据确认操作状态。 [修复能力与审批流程](05-扩展能力设计.md#3-漏洞一键修复)
 
-文件事件监听的数量、深度、溢出恢复和心跳覆盖状态见[事件驱动实时监控](63-事件驱动实时监控与覆盖状态.md)。进程规则仍按原周期轮询，Windows ETW 写入者归因独立运行。
+文件事件监听和覆盖状态见 [事件驱动实时监控](63-事件驱动实时监控与覆盖状态.md)。进程事件与轮询补偿见 [进程实时事件监测](101-进程实时事件监测与短命进程覆盖.md)。

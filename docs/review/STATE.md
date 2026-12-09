@@ -4,7 +4,7 @@
 
 ## 角色与源码基线
 
-- BKL-051 在本地分支 `docs/bkl-051-source-contracts` 进行。起点 `main` `216aa6ec6d2596698f54063345bed78d9b4d1cfd`，首批提交 `64cde39`。第二批核对部署配置、数据库迁移、数据保留与 TLS 恢复，区分 v0.0.4 发布包和当前主线。
+- BKL-051 在本地分支 `docs/bkl-051-source-contracts` 进行，起点 `main` `216aa6ec6d2596698f54063345bed78d9b4d1cfd`。前两批提交为 `64cde39` 和 `65f9760`。第三批核对默认防护动作、逐主机覆盖、病毒扫描和文件处置，以及 Linux 软件包和 Windows 更新的执行边界。
 - `main` 最新软件合并基线：`e60505c0034ad60bbb4bac4055c1d5fa7413a968`（PR #75，`BKL-047`）。本轮只核对同步、合并及 CI 证据，逐项源码审查与验收结论仍以对应缺陷卡为准。
 - BKL-051 本轮变更仅在本机。前一任务分支 `feat/bkl-047-data-retention-lifecycle`（`3e9327a741878d47e615a4f84751736a0b8dbe16`）已推送并经 PR #75 合入 `main`，任务分支与合并提交的文件树一致。
 
@@ -21,11 +21,11 @@
 - `BKL-027` 合并后 `main` CI [47823682587](https://github.com/wybroot/alinksec/actions/runs/47823682587)：SHA `5676566cc8349192b3292be4e87e06765905c910`，已完成，27/27 作业成功。
 - `BKL-047` 分支 CI [47829247030](https://github.com/wybroot/alinksec/actions/runs/47829247030)：SHA `3e9327a741878d47e615a4f84751736a0b8dbe16`，已完成，27/27 作业成功；合并后 `main` CI [47835136285](https://github.com/wybroot/alinksec/actions/runs/47835136285)：SHA `e60505c0034ad60bbb4bac4055c1d5fa7413a968`，已完成，27/27 作业成功。
 - `BKL-047` 实现阶段的本地串行验证记录保留在 [112 号 §4](../112-全平台数据保留生命周期、容量监控与安全归档清理规范.md#4-合并与交接证据)。
-- BKL-051 第二批本地运行 `python3 -B -m unittest discover -s deploy/tests -p test_documented_defaults.py -v`，11 项通过。`node --test --test-concurrency=1 deploy/tests/deployment-config.test.mjs` 读取 Compose 配置，通过。未启动容器、执行恢复或运行远端 CI。
+- BKL-051 第三批本地运行 `python3 -B -m unittest discover -s deploy/tests -p test_documented_defaults.py -v`，12 项通过。`node web/test/protection-coverage.test.js` 通过 2 项。平台和主机处置场景沿用原验收证据。
 
 ## 下一步
 
-1. BKL-051 下一批核对防护、扫描和处置文档。进程样本上传和 Agent 本地 CVE 评估分别由 BKL-004、BKL-018 跟踪。
+1. BKL-051 下一批核对资产、外部安全来源与集群文档。进程样本上传和 Agent 本地 CVE 评估分别由 BKL-004、BKL-018 跟踪。
 2. 审查 Agent 可按单项卡复核 `REV-015～023`。后续实现从最新已合并 `main` 开始，其他 P2 待办包括 `BKL-008`、`BKL-013`、`BKL-015`。
 
 ## 同步检查

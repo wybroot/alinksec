@@ -9,8 +9,10 @@ ROOT = Path(__file__).resolve().parents[2]
 ARCHITECTURE = "docs/01-总体架构与技术选型.md"
 PROTOCOL = "docs/02-通信协议设计.md"
 AGENT_DESIGN = "docs/04-Agent设计与策略规范.md"
+EXTENSIONS = "docs/05-扩展能力设计.md"
 DEPLOYMENT = "docs/06-部署文档.md"
 DATABASE = "docs/03-数据库设计.md"
+LINUX_PROTECTION = "docs/11-登录与文件防护.md"
 RETENTION = "docs/112-全平台数据保留生命周期、容量监控与安全归档清理规范.md"
 AGENT_CONFIG = "agent/internal/config/config.go"
 AGENT_COMM = "agent/internal/comm/comm.go"
@@ -79,6 +81,23 @@ class DocumentedDefaultsTest(unittest.TestCase):
         self.assert_documented(
             AGENT_DESIGN, f"启动约 {seconds} 秒后首次尝试。`collect_interval` 默认 {hours} 小时"
         )
+
+    def test_builtin_protection_defaults(self):
+        policy = (ROOT / SERVICE / "protect/PolicyStoreService.java").read_text(encoding="utf-8")
+        for rule_id in ("PR-0002", "PR-0003"):
+            with self.subTest(rule=rule_id):
+                self.assertRegex(
+                    policy,
+                    rf"VALUES \('{rule_id}',[^\n]+\n\s+'[^'\n]+',\n\s+'\[\"alert\"\]',\s*\d+,\s*true,\s*true\)",
+                )
+        self.assert_documented(LINUX_PROTECTION, "默认启用，仅告警")
+        self.assert_documented(PROTOCOL, "Linux 文件完整性和 SSH 内置规则默认仅告警")
+
+        migration = ROOT / "deploy/migrations/V015__detection_execution_evidence.sql"
+        sql = migration.read_text(encoding="utf-8")
+        self.assertRegex(sql, r"realtime_enabled\s+INTEGER\s+NOT NULL\s+DEFAULT\s+1\b")
+        self.assertRegex(sql, r"realtime_action\s+VARCHAR\(\d+\)\s+NOT NULL\s+DEFAULT\s+'quarantine'")
+        self.assert_documented(EXTENSIONS, "平台实时防护默认启用，动作默认为「检出后隔离」")
 
     def test_command_retries(self):
         repository = f"{SERVICE}/command/CommandRepository.java"
