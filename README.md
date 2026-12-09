@@ -39,7 +39,7 @@ security dashboard at `/screen` for an at-a-glance view of the environment.
 | 💻 Native Agents | 📡 Observable Commands | 🛂 Access Control |
 | :---: | :---: | :---: |
 | **Linux & Windows**<br/>Single binary · systemd / Windows SCM | **14 task commands**<br/>Receipt, execution and terminal ACKs | **3 roles**<br/>Administrator · Operator · Viewer |
-| **2 deployment modes**<br/>PostgreSQL or lightweight SQLite | **500 MiB offline queue**<br/>Persistent reports · 24-hour retention limit | **15-minute uninstall token**<br/>Authorized · Expiring · Single use |
+| **2 deployment modes**<br/>PostgreSQL or lightweight SQLite | **256 MiB offline queue**<br/>Persistent reports · 24-hour retention limit | **15-minute uninstall token**<br/>Authorized · Expiring · Single use |
 
 > **Lightweight by design:** short native Linux measurements recorded about
 > **20 MiB idle RSS** and **0.80% of one CPU core** at idle. These are measured
@@ -217,7 +217,7 @@ rate after reconnecting. Report IDs support deduplication on the server.
 flowchart LR
     REPORT["Asset / Scan / Security Report"] --> SEND{"Channel available?"}
     SEND -->|Yes| STREAM["Send over mTLS"]
-    SEND -->|No| QUEUE[("Persistent JSONL Queue<br/>500 MiB · up to 24 hours")]
+    SEND -->|No| QUEUE[("Persistent JSONL Queue<br/>256 MiB · up to 24 hours")]
     STREAM -->|Send failure| QUEUE
     QUEUE -->|Reconnect / Rate-limited replay| STREAM
     STREAM -->|Report ID deduplication| SERVER["Platform Results"]

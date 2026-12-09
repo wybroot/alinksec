@@ -1,0 +1,99 @@
+"""Compare operator-facing defaults with their Go, Java and YAML definitions."""
+
+import re
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+ARCHITECTURE = "docs/01-总体架构与技术选型.md"
+PROTOCOL = "docs/02-通信协议设计.md"
+AGENT_DESIGN = "docs/04-Agent设计与策略规范.md"
+DEPLOYMENT = "docs/06-部署文档.md"
+AGENT_CONFIG = "agent/internal/config/config.go"
+AGENT_COMM = "agent/internal/comm/comm.go"
+GATEWAY = "server/alinksec-gateway/src/main/java/com/alinksec/gateway/rest"
+SERVICE = "server/alinksec-service/src/main/java/com/alinksec/service"
+APPLICATION = "server/alinksec-bootstrap/src/main/resources/application.yml"
+
+
+class DocumentedDefaultsTest(unittest.TestCase):
+    def source_number(self, path, pattern):
+        matches = re.findall(pattern, (ROOT / path).read_text(encoding="utf-8"))
+        self.assertEqual(1, len(matches), f"{path}: expected one definition for {pattern}")
+        return int(matches[0])
+
+    def assert_documented(self, path, passage):
+        self.assertIn(passage, (ROOT / path).read_text(encoding="utf-8"), path)
+
+    def test_offline_queue(self):
+        queue = "agent/internal/comm/queue.go"
+        limit = self.source_number(queue, r"\bmaxQueueBytes\s*=\s*(\d+)\s*<<\s*20\b")
+        reserve = self.source_number(queue, r"\bdefaultCriticalReserveBytes\s*=\s*(\d+)\s*<<\s*20\b")
+        hours = self.source_number(queue, r"\bmaxEntryAge\s*=\s*(\d+)\s*\*\s*time\.Hour\b")
+        self.assert_documented(AGENT_DESIGN, f"队列上限 {limit} MiB，其中 {reserve} MiB 为关键报告预留。单条最长保留 {hours} 小时")
+        self.assert_documented(ARCHITECTURE, f"队列上限 {limit} MiB、单条最长保留 {hours} 小时")
+        self.assert_documented(DEPLOYMENT, f"上限 {limit} MiB，按优先级淘汰，单条最长保留 {hours} 小时")
+        self.assert_documented("README.md", f"**{limit} MiB offline queue**<br/>Persistent reports · {hours}-hour retention limit")
+        self.assert_documented("README.md", f"Persistent JSONL Queue<br/>{limit} MiB · up to {hours} hours")
+        self.assert_documented("README-cn.md", f"**{limit} MiB 断网队列**<br/>报告落盘 · 最长保留 {hours} 小时")
+        self.assert_documented("README-cn.md", f"JSONL 持久化队列<br/>{limit} MiB · 最长 {hours} 小时")
+
+    def test_login_token_lifetime(self):
+        hours = self.source_number(f"{GATEWAY}/AuthController.java", r"\bTOKEN_TTL_SECONDS\s*=\s*(\d+)\s*\*\s*3600\b")
+        self.assert_documented(ARCHITECTURE, f"JWT 有效期 {hours} 小时")
+
+    def test_enrollment_defaults(self):
+        controller = f"{GATEWAY}/HostsController.java"
+        uses = self.source_number(controller, r'@RequestParam\(defaultValue\s*=\s*"(\d+)"\)\s*int maxUses')
+        days = self.source_number(controller, r'@RequestParam\(defaultValue\s*=\s*"(\d+)"\)\s*int validDays')
+        self.assert_documented(ARCHITECTURE, f"普通注册码默认可使用 {uses} 次，有效期 {days} 天")
+
+    def test_uninstall_token_lifetime_and_flag(self):
+        minutes = self.source_number(AGENT_COMM, r"\bUninstallExpire\s*=\s*time\.Now\(\)\.Add\((\d+)\s*\*\s*time\.Minute\)")
+        seconds = self.source_number(f"{GATEWAY}/HostsController.java", r'"validForSec",\s*(\d+)\s*,')
+        self.assertEqual(minutes * 60, seconds, "Uninstall API and Agent report different lifetimes")
+        self.assert_documented(AGENT_DESIGN, f"目标 Agent 布防后 {minutes} 分钟有效")
+        self.assert_documented(DEPLOYMENT, f"布防后 {minutes} 分钟内")
+        self.assert_documented("README.md", f"**{minutes}-minute uninstall token**")
+        self.assert_documented("README-cn.md", f"**{minutes} 分钟卸载口令**")
+        self.assert_documented(AGENT_DESIGN, "alinksec-agent uninstall --token <口令>")
+        source = (ROOT / "agent/cmd/agent/main.go").read_text(encoding="utf-8")
+        self.assertRegex(source, r'(?s)func cmdUninstall\([^}]+?fs\.String\("token",')
+
+    def test_heartbeat_and_offline_scan(self):
+        heartbeat = self.source_number(AGENT_CONFIG, r"\bc\.HeartbeatInterval\s*=\s*(\d+)\s*\*\s*time\.Second\b")
+        service = f"{SERVICE}/heartbeat/HeartbeatService.java"
+        threshold = self.source_number(service, r"\bOFFLINE_SECONDS\s*=\s*(\d+)\s*;")
+        interval = self.source_number(service, r"fixedDelay\s*=\s*(\d+)_000,\s*initialDelay\s*=\s*\d+_000\)\s*public void markOfflineAgents")
+        initial = self.source_number(service, r"initialDelay\s*=\s*(\d+)_000\)\s*public void markOfflineAgents")
+        self.assert_documented(ARCHITECTURE, f"Agent 默认每 {heartbeat} 秒上报")
+        self.assert_documented(ARCHITECTURE, f"服务端离线阈值为 {threshold} 秒；启动后首次扫描等待 {initial} 秒，每次扫描完成后间隔 {interval} 秒")
+        self.assert_documented(PROTOCOL, f"心跳默认间隔 {heartbeat} 秒。服务端离线阈值 {threshold} 秒，每轮离线扫描完成后间隔 {interval} 秒")
+
+    def test_asset_collection(self):
+        hours = self.source_number(AGENT_CONFIG, r"\bc\.CollectInterval\s*=\s*(\d+)\s*\*\s*time\.Hour\b")
+        seconds = self.source_number(AGENT_COMM, r"\binitialAt\s*:=\s*time\.Now\(\)\.Add\((\d+)\s*\*\s*time\.Second\)")
+        self.assert_documented(
+            AGENT_DESIGN, f"启动约 {seconds} 秒后首次尝试。`collect_interval` 默认 {hours} 小时"
+        )
+
+    def test_command_retries(self):
+        repository = f"{SERVICE}/command/CommandRepository.java"
+        timeout = self.source_number(repository, r"\bACK_TIMEOUT_SECONDS\s*=\s*(\d+)\s*;")
+        retries = self.source_number(repository, r"\bMAX_RETRY\s*=\s*(\d+)\s*;")
+        interval = self.source_number(
+            f"{SERVICE}/command/CommandService.java",
+            r"fixedDelay\s*=\s*(\d+)_000,\s*initialDelay\s*=\s*\d+_000\)\s*public void sweepTimeout",
+        )
+        self.assert_documented(PROTOCOL, f"每轮完成后等待 {interval} 秒扫描")
+        self.assert_documented(PROTOCOL, f"ACK 超过 {timeout} 秒未到时尝试重推。最多重推 {retries} 次")
+
+    def test_command_batches(self):
+        size = self.source_number(APPLICATION, r"\$\{ALINKSEC_CMD_BATCH_SIZE:(\d+)\}")
+        interval = self.source_number(APPLICATION, r"\$\{ALINKSEC_CMD_BATCH_INTERVAL_MS:(\d+)\}")
+        self.assert_documented(PROTOCOL, f"默认每波 {size} 台，波次间隔 {interval / 1000:g} 秒")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -33,7 +33,7 @@ ALinkSec 将主机资产、安全检查、威胁检测和响应处置汇集到�
 | 💻 原生 Agent | 📡 指令全程可观测 | 🛂 分级权限 |
 | :---: | :---: | :---: |
 | **Linux & Windows**<br/>单二进制 · systemd / Windows SCM | **14 种任务指令**<br/>接收、执行与终态 ACK | **3 类角色**<br/>管理员 · 操作员 · 只读用户 |
-| **2 种部署模式**<br/>PostgreSQL / 轻量 SQLite | **500 MiB 断网队列**<br/>报告落盘 · 最长保留 24 小时 | **15 分钟卸载口令**<br/>平台授权 · 限时有效 · 一次性消费 |
+| **2 种部署模式**<br/>PostgreSQL / 轻量 SQLite | **256 MiB 断网队列**<br/>报告落盘 · 最长保留 24 小时 | **15 分钟卸载口令**<br/>平台授权 · 限时有效 · 一次性消费 |
 
 > **轻量化设计，已有实测**：原生 Linux Agent 短时采样的空闲 RSS 约 **20 MiB**，空闲 CPU 约为单核的 **0.80%**。这是采样结果，具体负载随主机和任务变化，详见[验证范围](#validation)。
 
@@ -196,7 +196,7 @@ sequenceDiagram
 flowchart LR
     REPORT["资产 / 扫描 / 安全报告"] --> SEND{"通道可用？"}
     SEND -->|是| STREAM["通过 mTLS 发送"]
-    SEND -->|否| QUEUE[("JSONL 持久化队列<br/>500 MiB · 最长 24 小时")]
+    SEND -->|否| QUEUE[("JSONL 持久化队列<br/>256 MiB · 最长 24 小时")]
     STREAM -->|发送失败| QUEUE
     QUEUE -->|重连 / 限速补传| STREAM
     STREAM -->|报告 ID 去重| SERVER["平台结果"]

@@ -2,7 +2,7 @@
 
 > 版本基线：v0.0.4。已按本版核对「ALinkSec Agent 详细设计与策略规范」的操作、实现引用与适用边界；历史日期及验证结果仍只对应其原始提交。版本差异见[发布说明](releases/v0.0.4.md)，全部资料见[文档索引](README.md)。
 
-> 适用版本：v0.0.4；更新日期：2026-10-25。
+> 本文描述当前主线 Agent 的实现和保留的设计目标。
 
 当前 Agent 源码产品版本为 `0.0.4`，可执行 `alinksec-agent version` 查询。构建目标为 Linux amd64、Linux arm64 和 Windows amd64 原生二进制；Linux 使用随包 systemd 单元，Windows `run` 自动接入 SCM。安装与服务配置见 [部署文档第 8 节](06-部署文档.md)。内置默认告警策略、实际 Linux 文件/SSH 防护配置见 [防护说明](11-登录与文件防护.md)。本文资源指标是设计目标，已测资源与平台覆盖以 [原生 Agent 验收](12-原生Agent本机验收记录.md)和 [ARM64 验收](14-ARM64支持.md)为准。
 > 语言/运行时：Go 1.24+，CGO_ENABLED=0 原生成品（linux/amd64、linux/arm64、windows/amd64）。
@@ -53,7 +53,7 @@ agent/
 
 ### 2.2 scheduler（采集调度）
 
-- 六类资产由统一循环采集，启动约 15 秒后首次尝试，默认周期 6 小时（`collect_interval`），资源反馈可延长周期；不是逐类别独立定时器。
+- 六类资产由统一循环采集，启动约 15 秒后首次尝试。`collect_interval` 默认 6 小时，资源反馈可延长周期。即时采集和逐类别状态见[资产采集时效与磁盘查询](95-资产采集时效与磁盘查询.md)。
 - 支持 `CmdCollectNow` 立即触发；支持 `PAUSE_COLLECT` 全局暂停（防护不暂停）。
 
 ### 2.3 采集项清单
@@ -141,7 +141,7 @@ agent/
 - 单项超时 5s（可覆写）；单项 panic recover，异常记为 `failed(unknown)` 不影响其余项。
 - `cmd_output` 的命令值必须与 Agent 内置基线命令逐字匹配；服务端下发的未知或被篡改命令在创建进程前被拒绝。新增命令型检查必须随 Agent 版本发布，不提供通用 Shell 或脚本下发能力。
 - 结果必须带 `actual`（取证值），供报告展示。
-- 模板全量下发至 Agent 本地执行（SQLite 缓存），核查在 **Agent 本地完成**，只回传结果——避免每项一次交互。
+- 平台随 `CmdBaselineCheck.items` 下发本次任务的检查项。Agent 在本地按任务执行并回传 `RptBaselineResult`，无需本地模板库或逐项网络交互。
 
 ### 3.3 内置模板规划
 
@@ -153,17 +153,11 @@ agent/
 
 ## 4. 安全扫描引擎（task/scan）
 
-### 4.1 漏洞扫描（本地比对，不联网）
+### 4.1 漏洞扫描（服务端比对）
 
-```
-① 软件清单（collector/software 产出本地缓存）
-② Agent 从平台拉取 CVE 特征库增量（t_cve_db 导出物，含 affected JSON）
-③ 本地比对：name 匹配 + 版本区间比较（dpkg/rpm 语义版本比较器）
-④ 产出 VulnFinding 列表上报
-```
+Agent 上报软件资产，服务端用最近可用的资产快照和平台的 CVE 数据执行适用性比对。Agent 断网时，平台仍可基于已收到的快照比对，断网后的软件变化要等新快照上报。当前 Agent 承担本地弱口令和端口识别。
 
-- 特征库按平台（centos7/ubuntu2204/win2019…）分片，Agent 只拉本机 OS 对应分片，控制包体 < 5MB。
-- 版本比较实现 rpm-evr / dpkg 语义（epoch、tilde 规则），不使用字符串比较。
+早期目标是按平台分发 CVE 库分片，由 Agent 在断网期间对本机软件重新评估。该能力仍由 [BKL-018](85-设计目标覆盖与补齐总台账.md#b-引擎资产漏洞基线与修复) 跟踪。
 
 ### 4.2 弱口令检测（本机离线有限字典）
 
@@ -188,7 +182,7 @@ rules:
     match:
       exe_regex: "(?i)(/tmp/.*xmrig|minerd|kdevtmpfsi|kinsing)"
       # 可选：cmdline_regex、user_exclude: [root]
-    actions: [kill, alert]          # kill / alert / quarantine(隔离样本到证据目录)
+    actions: [kill, alert]
     severity: critical
 
   - id: PR-0002
@@ -197,7 +191,7 @@ rules:
     match:
       paths: ["/etc/passwd", "/etc/shadow", "/etc/sudoers", "/etc/ssh/sshd_config"]
       recursive: false
-    actions: [alert, restore]       # restore: 从 MinIO/本地基线备份恢复
+    actions: [alert, restore]       # 从本地基线备份恢复
     severity: high
 
   - id: PR-0003
@@ -215,9 +209,8 @@ rules:
 
 ### 5.2 进程防护实现
 
-- **Linux / Windows**：2s 轮询进程表；仅对 Agent 启动或策略热更新后的新增进程执行规则匹配，按 PID + 创建时间识别 PID 复用。Linux 通过进程接口读取 `exe`、`cmdline` 与父链；ETW / auditd 订阅为后续事件驱动增强项。
-- **处置**：`kill`（Linux: SIGKILL；Windows: TerminateProcess）；`quarantine`：进程二进制复制到证据目录并上报 MinIO。
-- **取证**：命中时采集进程五元组（pid、ppid、exe、cmdline、user）+ 文件 SHA256 + 最多 8 层父进程链，写入事件 detail 与证据文件。
+- Linux 和 Windows amd64 使用内核事件并保留轮询补偿，按 PID 和创建时间区分进程实例。事件源不可用时降级为轮询，已退出的进程可能只留下告警和有限观测。详见[进程实时事件监测](101-进程实时事件监测与短命进程覆盖.md)。
+- 现行规则动作是告警和 `kill`。事件可附进程与父链信息，字段取决于读取结果。原目标中的进程二进制隔离和样本上传继续由 [BKL-004](85-设计目标覆盖与补齐总台账.md#a-进程勒索文件和登录防护) 跟踪。
 
 ### 5.3 文件完整性实现
 
@@ -256,21 +249,16 @@ rules:
 - **本地响应链**（不依赖服务端在线）：Linux 当前没有可信写入者证据时保留告警／取证并拒绝终止；Windows 只终止已核实的写入进程（保留进程链取证）→ 主机隔离（复用 §5.5 的 10 秒认证租约；离线不续租自动解除）→ 证据快照 → `RptSecurityEvent(type=decoy_tamper/ransom_behavior, severity=critical)`。
 - **误报防护**：备份/杀毒/索引类进程按 exe 路径排除（策略可配）；诱饵目录避开业务工作区；响应级别可配（alert_only / kill / kill_and_isolate，默认 kill_and_isolate）。
 
-## 6. 本地自治与策略缓存（policystore / offlineq）
+## 6. 本地自治与策略缓存
 
 ```
-policy-store（SQLite 表）
-├─ meta(key=version)                 -- 当前策略版本
-├─ baseline_items(json)              -- 核查项缓存
-├─ protect_rules(json)               -- 防护规则缓存
-└─ config(采集频率/限流参数)
-
-offline-queue（queue/pending.jsonl，稳定 report_id 与 protobuf JSON）
+config-integrity/record.json   可信配置及最近生效的策略快照和版本
+queue/pending.jsonl            业务报告队列，使用稳定 report_id
 ```
 
-- 策略同步：心跳发现版本不一致 → 收 `CmdPolicySync` → 全量写入 → 原子替换（事务）。
-- **断网语义**：guard 读 policystore 启动，断网期间规则持续生效；事件写 offlineq；重连协商持久回执后按序补传，服务端按 Agent 与 report_id 幂等；发送成功不等于出队，须收到持久回执。
-- 环形清理：offlineq 超过 500MiB 或 24h 数据自动淘汰最旧；指标直接使用可丢弃通道，不进入业务持久队列。
+- 心跳上报的策略版本与服务端不一致时，服务端派发 `CmdPolicySync`。Agent 校验快照，原子保存可信配置记录，再更新运行中的策略。从旧版升级时可迁移 `policy.json`。详见[配置防篡改与可信恢复](57-Agent配置防篡改与可信恢复.md)。
+- 断网期间本地规则继续运行。重连协商持久回执后按队列顺序补传，服务端按 Agent 和 `report_id` 幂等，Agent 收到持久回执后推进游标。
+- 队列上限 256 MiB，其中 64 MiB 为关键报告预留。单条最长保留 24 小时，容量淘汰按报告优先级处理。心跳和指标使用独立的临时通道。详见[离线队列分级与预算](98-离线队列分级淘汰与工作目录预算.md)。
 
 ## 7. 自升级与自我保护
 
@@ -291,7 +279,7 @@ offline-queue（queue/pending.jsonl，稳定 report_id 与 protobuf JSON）
 | 项 | 实现 |
 |----|------|
 | 崩溃拉起 | systemd Restart=always（RestartSec=5）；Windows 服务恢复策略（失败 5000ms 重启，无限次） |
-| 防卸载 | 卸载子命令需 `--uninstall-token`（平台动态生成，5min 有效） |
+| 防卸载 | `alinksec-agent uninstall --token <口令>`。平台授权的口令在目标 Agent 布防后 15 分钟有效，仅消费一次 |
 | 配置防篡改 | agent.yml 与平台策略使用私有可信留存和 SHA256 检查；异常恢复可信配置、保留管理连接与证书并持久上报事件 |
 | 资源反馈 | 每 10s 读取 Agent 进程 CPU/RSS；单核口径 CPU 连续 5min 超 3% 逐级降频，RSS 达 100MiB（主动病毒扫描期间 250MiB）触发回收及上报；恢复带滞回，阈值不构成 OS 硬限制 |
 
@@ -305,7 +293,7 @@ offline-queue（queue/pending.jsonl，稳定 report_id 与 protobuf JSON）
 |------|------|
 | 常驻内存 RSS | 性能验收目标 < 100MiB，主动扫描峰值 < 250MiB；自适应阈值不证明该目标在任意工作负载均成立 |
 | CPU 平均占用 | 性能验收目标 < 2%（8C 参考机，需注明口径）；反馈控制按单逻辑核口径计算，规模和长稳性能另行验收 |
-| 磁盘占用 | 工作目录 < 500MB（含缓存，环形覆盖） |
+| 磁盘占用 | 工作目录受 480 MiB 总预算约束，具体计费和清理边界见[工作目录预算](98-离线队列分级淘汰与工作目录预算.md) |
 | 断网数据保全 | 安全事件 ≥ 24h，指标 ≥ 1h |
 | 重启恢复 | JSONL 业务队列重新加载，持久化策略与证书保持 |
 
