@@ -6,7 +6,7 @@
 
 - BKL-051 的六批文档已在本地复核，修正 TLS 排障、停机快照和数据库迁移说明，仍为 `VERIFY`。工作分支为 `docs/bkl-051-source-contracts`，起点为 `main` `216aa6ec6d2596698f54063345bed78d9b4d1cfd`。
 - `main` 最新软件合并基线：`e60505c0034ad60bbb4bac4055c1d5fa7413a968`（PR #75，`BKL-047`）。本轮只核对同步、合并及 CI 证据，逐项源码审查与验收结论仍以对应缺陷卡为准。
-- BKL-051 本轮变更仅在本机。前一任务分支 `feat/bkl-047-data-retention-lifecycle`（`3e9327a741878d47e615a4f84751736a0b8dbe16`）已推送并经 PR #75 合入 `main`，任务分支与合并提交的文件树一致。
+- BKL-051 通过草稿 [PR #76](https://github.com/wybroot/alinksec/pull/76) 交接。前一任务分支 `feat/bkl-047-data-retention-lifecycle`（`3e9327a741878d47e615a4f84751736a0b8dbe16`）经 PR #75 合入 `main`，任务分支与合并提交的文件树一致。
 
 ## 当前结论
 
@@ -22,6 +22,7 @@
 - `BKL-047` 分支 CI [47829247030](https://github.com/wybroot/alinksec/actions/runs/47829247030)：SHA `3e9327a741878d47e615a4f84751736a0b8dbe16`，已完成，27/27 作业成功；合并后 `main` CI [47835136285](https://github.com/wybroot/alinksec/actions/runs/47835136285)：SHA `e60505c0034ad60bbb4bac4055c1d5fa7413a968`，已完成，27/27 作业成功。
 - `BKL-047` 实现阶段的本地串行验证记录保留在 [112 号 §4](../112-全平台数据保留生命周期、容量监控与安全归档清理规范.md#4-合并与交接证据)。
 - BKL-051 本地复核通过 20 项文档检查，新检查可检出 SQLite 注册表遗漏 `V045`。第六批通过的 13 项发布门禁、架构与模拟附件测试仍对应原提交 `f11031c`。真实 GitHub Release 附件和现场环境未重新验收。
+- BKL-051 的 `dc825da` 在 [PR CI 第二次运行](https://github.com/wybroot/alinksec/actions/runs/48225159990/attempts/2) 中通过 25/27 作业。两种架构的 rsyslog 夹具在下载 Ubuntu 快照索引时遇到 HTTP 503，未执行原生测试。后续夹具从 Ubuntu Launchpad 获取原版本包并校验固定 SHA256，原生测试结果以该改动对应提交的 CI 为准。
 
 ## 下一步
 
