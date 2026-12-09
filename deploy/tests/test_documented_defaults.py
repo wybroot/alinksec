@@ -10,6 +10,8 @@ ARCHITECTURE = "docs/01-总体架构与技术选型.md"
 PROTOCOL = "docs/02-通信协议设计.md"
 AGENT_DESIGN = "docs/04-Agent设计与策略规范.md"
 DEPLOYMENT = "docs/06-部署文档.md"
+DATABASE = "docs/03-数据库设计.md"
+RETENTION = "docs/112-全平台数据保留生命周期、容量监控与安全归档清理规范.md"
 AGENT_CONFIG = "agent/internal/config/config.go"
 AGENT_COMM = "agent/internal/comm/comm.go"
 GATEWAY = "server/alinksec-gateway/src/main/java/com/alinksec/gateway/rest"
@@ -93,6 +95,50 @@ class DocumentedDefaultsTest(unittest.TestCase):
         size = self.source_number(APPLICATION, r"\$\{ALINKSEC_CMD_BATCH_SIZE:(\d+)\}")
         interval = self.source_number(APPLICATION, r"\$\{ALINKSEC_CMD_BATCH_INTERVAL_MS:(\d+)\}")
         self.assert_documented(PROTOCOL, f"默认每波 {size} 台，波次间隔 {interval / 1000:g} 秒")
+
+    def test_database_migration_index(self):
+        migrations = sorted((ROOT / "deploy/migrations").glob("V*.sql"))
+        version = migrations[-1].name.split("__", 1)[0]
+        for path in (DATABASE, DEPLOYMENT):
+            self.assert_documented(path, f"当前主线迁移截至 `{version}`")
+
+        source_tables = {}
+        for path in [ROOT / "deploy/sql/001_init.sql", *migrations]:
+            for name in re.findall(
+                r"^\s*CREATE TABLE (?:IF NOT EXISTS )?(t_\w+)\s*\(",
+                path.read_text(encoding="utf-8"),
+                re.IGNORECASE | re.MULTILINE,
+            ):
+                source_tables.setdefault(name, path.relative_to(ROOT).as_posix())
+        doc = (ROOT / DATABASE).read_text(encoding="utf-8")
+        entries = re.findall(r"^\| `(t_\w+)` \| \[[^]]+\]\(\.\./([^)]+)\)", doc, re.MULTILINE)
+        self.assertEqual(len(entries), len(dict(entries)), "Duplicate table in the database index")
+        self.assertDictEqual(source_tables, dict(entries))
+
+    def test_compose_image_examples(self):
+        for suffix in ("", ".lite"):
+            directory = ROOT / "deploy/docker"
+            compose = (directory / f"docker-compose{suffix}.yml").read_text(encoding="utf-8")
+            example = (directory / f".env{suffix}.example").read_text(encoding="utf-8")
+            defaults = re.findall(r"image:\s*\$\{(ALINKSEC_\w+_IMAGE):-([^}]+)\}", compose)
+            overrides = re.findall(r"^#\s*(ALINKSEC_\w+_IMAGE)=(\S+)$", example, re.MULTILINE)
+            with self.subTest(compose=suffix or "standard"):
+                self.assertTrue(defaults, "Expected published image defaults")
+                self.assertDictEqual(dict(defaults), dict(overrides))
+
+    def test_retention_schedule_and_archive_defaults(self):
+        application = (ROOT / APPLICATION).read_text(encoding="utf-8")
+        defaults = dict(re.findall(r"\$\{(ALINKSEC_RETENTION_\w+):([^}]+)\}", application))
+        for key in ("ENABLED", "POLL_MS", "ARCHIVE_DIR", "BATCH_DELETE_SIZE"):
+            variable = f"ALINKSEC_RETENTION_{key}"
+            with self.subTest(variable=variable):
+                self.assert_documented(RETENTION, f"| `{variable}` | `{defaults[variable]}` |")
+        initial_seconds = self.source_number(
+            f"{SERVICE}/ops/DataRetentionService.java",
+            r"initialDelay\s*=\s*(\d+)_000L\)\s*public void scheduledRun",
+        )
+        hours = int(defaults["ALINKSEC_RETENTION_POLL_MS"]) / 3_600_000
+        self.assert_documented(RETENTION, f"首次等待 {initial_seconds} 秒，默认在上一轮完成后等待 {hours:g} 小时")
 
 
 if __name__ == "__main__":
