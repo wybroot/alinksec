@@ -14,6 +14,8 @@ DEPLOYMENT = "docs/06-部署文档.md"
 DATABASE = "docs/03-数据库设计.md"
 LINUX_PROTECTION = "docs/11-登录与文件防护.md"
 RETENTION = "docs/112-全平台数据保留生命周期、容量监控与安全归档清理规范.md"
+ASSET_COLLECTION = "docs/95-资产采集时效与磁盘查询.md"
+CLUSTER = "deploy/cluster/README.md"
 AGENT_CONFIG = "agent/internal/config/config.go"
 AGENT_COMM = "agent/internal/comm/comm.go"
 GATEWAY = "server/alinksec-gateway/src/main/java/com/alinksec/gateway/rest"
@@ -118,7 +120,7 @@ class DocumentedDefaultsTest(unittest.TestCase):
     def test_database_migration_index(self):
         migrations = sorted((ROOT / "deploy/migrations").glob("V*.sql"))
         version = migrations[-1].name.split("__", 1)[0]
-        for path in (DATABASE, DEPLOYMENT):
+        for path in (DATABASE, DEPLOYMENT, CLUSTER):
             self.assert_documented(path, f"当前主线迁移截至 `{version}`")
 
         source_tables = {}
@@ -133,6 +135,22 @@ class DocumentedDefaultsTest(unittest.TestCase):
         entries = re.findall(r"^\| `(t_\w+)` \| \[[^]]+\]\(\.\./([^)]+)\)", doc, re.MULTILINE)
         self.assertEqual(len(entries), len(dict(entries)), "Duplicate table in the database index")
         self.assertDictEqual(source_tables, dict(entries))
+
+    def test_asset_software_pagination(self):
+        controller = f"{GATEWAY}/HostsController.java"
+        size = self.source_number(controller, r'@RequestParam\(defaultValue = "(\d+)"\) int size\) \{\s*int safePage')
+        maximum = self.source_number(controller, r"int safeSize = Math\.max\(1, Math\.min\(size, (\d+)\)\);")
+        self.assert_documented(ASSET_COLLECTION, f"默认每页 {size} 条，最多 {maximum} 条")
+
+    def test_cluster_dispatch_and_ingress_defaults(self):
+        interval = self.source_number(APPLICATION, r"\$\{ALINKSEC_CMD_POLL_MS:(\d+)\}")
+        config = f"{SERVICE}/cluster/ClusterProperties.java"
+        report_mib = self.source_number(config, r"\bmaxReportBytes\s*=\s*(\d+)\s*<<\s*20;")
+        pending = self.source_number(config, r"\bmaxPendingReports\s*=\s*([\d_]+);")
+        pending_mib = self.source_number(config, r"\bmaxPendingBytes\s*=\s*(\d+)L\s*<<\s*20;")
+        history = self.source_number(config, r"\bmaxHistoryReports\s*=\s*([\d_]+);")
+        self.assert_documented(CLUSTER, f"上一轮结束后等待 {interval} 毫秒")
+        self.assert_documented(CLUSTER, f"每报告 {report_mib} MiB、待处理 {pending:,} 条／{pending_mib} MiB、历史 {history:,} 条")
 
     def test_compose_image_examples(self):
         for suffix in ("", ".lite"):
