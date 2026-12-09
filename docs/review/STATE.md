@@ -4,9 +4,8 @@
 
 ## 角色与源码基线
 
-- BKL-051 的六批文档已在本地复核，修正 TLS 排障、停机快照和数据库迁移说明，仍为 `VERIFY`。工作分支为 `docs/bkl-051-source-contracts`，起点为 `main` `216aa6ec6d2596698f54063345bed78d9b4d1cfd`。
+- BKL-051 本批文档核对完成，经 PR #76 合入 `main` `34325e8240b6a16fa0dfb7441d1be41e91c67e6d`。已验证的分支提交为 `1cd034125087430164f8e7c12ed02a75ec797e6a`，与合并提交的文件树相同。本地 `main` 已同步到该合并提交，本次交接在其后仅更新 Markdown。 [PR #76](https://github.com/wybroot/alinksec/pull/76)
 - `main` 最新软件合并基线：`e60505c0034ad60bbb4bac4055c1d5fa7413a968`（PR #75，`BKL-047`）。本轮只核对同步、合并及 CI 证据，逐项源码审查与验收结论仍以对应缺陷卡为准。
-- BKL-051 通过草稿 [PR #76](https://github.com/wybroot/alinksec/pull/76) 交接。前一任务分支 `feat/bkl-047-data-retention-lifecycle`（`3e9327a741878d47e615a4f84751736a0b8dbe16`）经 PR #75 合入 `main`，任务分支与合并提交的文件树一致。
 
 ## 当前结论
 
@@ -22,11 +21,12 @@
 - `BKL-047` 分支 CI [47829247030](https://github.com/wybroot/alinksec/actions/runs/47829247030)：SHA `3e9327a741878d47e615a4f84751736a0b8dbe16`，已完成，27/27 作业成功；合并后 `main` CI [47835136285](https://github.com/wybroot/alinksec/actions/runs/47835136285)：SHA `e60505c0034ad60bbb4bac4055c1d5fa7413a968`，已完成，27/27 作业成功。
 - `BKL-047` 实现阶段的本地串行验证记录保留在 [112 号 §4](../112-全平台数据保留生命周期、容量监控与安全归档清理规范.md#4-合并与交接证据)。
 - BKL-051 本地复核通过 20 项文档检查，新检查可检出 SQLite 注册表遗漏 `V045`。第六批通过的 13 项发布门禁、架构与模拟附件测试仍对应原提交 `f11031c`。真实 GitHub Release 附件和现场环境未重新验收。
-- BKL-051 的 `dc825da` 在 [PR CI 第二次运行](https://github.com/wybroot/alinksec/actions/runs/48225159990/attempts/2) 中通过 25/27 作业。两种架构的 rsyslog 夹具在下载 Ubuntu 快照索引时遇到 HTTP 503，未执行原生测试。后续夹具从 Ubuntu Launchpad 获取原版本包并校验固定 SHA256，原生测试结果以该改动对应提交的 CI 为准。
+- BKL-051 的 `dc825da` 曾因 Ubuntu 快照源下载失败停在 25/27。修正后的 `1cd0341` 使用 Launchpad 原版本包并校验固定 SHA256，两种架构的 rsyslog 和 APT 原生检查通过。分支和 PR 最终均为 27/27。 [早期失败](https://github.com/wybroot/alinksec/actions/runs/48225159990/attempts/2) · [分支 CI](https://github.com/wybroot/alinksec/actions/runs/48275390623) · [PR CI](https://github.com/wybroot/alinksec/actions/runs/48275405071/attempts/3)
+- 合并提交 `34325e8` 的 `main` CI 首次为 26/27，Ubuntu 22.04 arm64 隔离状态校验失败。单独重跑后为 27/27。该现象在 PR 和合并后均出现过，根因待查，归入 BKL-044。 [首次运行](https://github.com/wybroot/alinksec/actions/runs/48290336475/attempts/1) · [复验结果](https://github.com/wybroot/alinksec/actions/runs/48290336475/attempts/2) · [系统验收记录](../76-系统适配与规模验收.md#原生稳定性回归)
 
 ## 下一步
 
-1. BKL-051 待合入并核对相应提交的 CI。进程样本上传和 Agent 本地 CVE 评估分别由 BKL-004、BKL-018 跟踪，现场验收按交付清单记录。
+1. 从 `main` 的本交接记录恢复。先对照 Ubuntu 22.04 arm64 隔离验收的失败与通过记录，保留环境、测试阶段和脱敏状态证据，确认问题属于产品行为还是测试环境。现场验收继续按交付清单记录。 [系统验收记录](../76-系统适配与规模验收.md#原生稳定性回归) · [交付清单](../80-发版准备与现场交付.md#现场待验收记录)
 2. 审查 Agent 可按单项卡复核 `REV-015～023`。后续实现从最新已合并 `main` 开始，其他 P2 待办包括 `BKL-008`、`BKL-013`、`BKL-015`。
 
 ## 同步检查
