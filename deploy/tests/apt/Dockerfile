@@ -1,13 +1,11 @@
 FROM ubuntu:24.04
-# This isolated oracle validates exactly APT 2.8.3. Keep all three binary
-# packages available after the live archive supersedes its development package.
-# https://snapshot.ubuntu.com/
-ARG APT_FIXTURE_SNAPSHOT=20261001T000000Z
+# The isolated oracle uses the matching APT 2.8.3 binaries and headers.
+COPY deploy/tests/install-pinned-ubuntu-packages.sh /tmp/install-pinned-ubuntu-packages.sh
+COPY deploy/tests/apt/packages.sha256 /tmp/packages.sha256
 RUN apt-get -o APT::Update::Error-Mode=any update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates g++ acl zlib1g-dev \
-    && apt-get -o APT::Update::Error-Mode=any --snapshot "$APT_FIXTURE_SNAPSHOT" update \
-    && DEBIAN_FRONTEND=noninteractive apt-get --snapshot "$APT_FIXTURE_SNAPSHOT" install -y --allow-downgrades --no-install-recommends apt=2.8.3 libapt-pkg6.0t64=2.8.3 libapt-pkg-dev=2.8.3 \
-    && rm -rf /var/lib/apt/lists/* \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl g++ acl zlib1g-dev \
+    && sh /tmp/install-pinned-ubuntu-packages.sh /tmp/packages.sha256 \
+    && rm -rf /var/lib/apt/lists/* /tmp/install-pinned-ubuntu-packages.sh /tmp/packages.sha256 \
     && printf 'isolated-apt-install-policy-v1\n' > /usr/local/lib/alinksec-apt-fixture \
     && printf '# foreign owner fixture\n' > /usr/local/lib/alinksec-apt-foreign \
     && chown 1000:0 /usr/local/lib/alinksec-apt-foreign

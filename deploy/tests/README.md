@@ -52,6 +52,15 @@ When testing a locally built maintenance image, set
 Run checks serially on low-memory machines. Build the server before starting API
 validation, and stop one scenario before starting another.
 
+## Documented defaults
+
+Run `python3 -B -m unittest discover -s deploy/tests -p test_documented_defaults.py -v`
+to compare documented defaults and limits against their source definitions.
+It also checks the PostgreSQL schema index, SQLite startup migration coverage,
+and the Compose image examples. The Linux build jobs run it on pull requests,
+including ones that only change Markdown.
+The check reads files and requires no build or running services.
+
 ## Startup and restore material
 
 `JwtSecretHolderTest` and `CertServiceTest` execute nine tests against real

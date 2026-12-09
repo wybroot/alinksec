@@ -39,7 +39,7 @@ security dashboard at `/screen` for an at-a-glance view of the environment.
 | 💻 Native Agents | 📡 Observable Commands | 🛂 Access Control |
 | :---: | :---: | :---: |
 | **Linux & Windows**<br/>Single binary · systemd / Windows SCM | **14 task commands**<br/>Receipt, execution and terminal ACKs | **3 roles**<br/>Administrator · Operator · Viewer |
-| **2 deployment modes**<br/>PostgreSQL or lightweight SQLite | **500 MiB offline queue**<br/>Persistent reports · 24-hour retention limit | **15-minute uninstall token**<br/>Authorized · Expiring · Single use |
+| **2 deployment modes**<br/>PostgreSQL or lightweight SQLite | **256 MiB offline queue**<br/>Persistent reports · 24-hour retention limit | **15-minute uninstall token**<br/>Authorized · Expiring · Single use |
 
 > **Lightweight by design:** short native Linux measurements recorded about
 > **20 MiB idle RSS** and **0.80% of one CPU core** at idle. These are measured
@@ -102,7 +102,7 @@ flowchart LR
     WINDOWS -->|HTTPS downloads| WEB
 ```
 
-**Latest published version: [v0.0.4](https://github.com/wybroot/alinksec/releases/tag/v0.0.4), released on 2026-10-25.** Use its [versioned deployment guide](https://github.com/wybroot/alinksec/blob/v0.0.4/docs/06-部署文档.md) and verify the six release assets against `SHA256SUMS` and `release-manifest.json`. The [handoff checklist](docs/80-发版准备与现场交付.md) records the publication evidence and the field checks deferred by the project owner.
+The deployment instructions below use **v0.0.4**. Verify its six attachments using `SHA256SUMS` and `release-manifest.json`, and follow the guide from the same tag. For development from `main`, see the current handoff. [v0.0.4 release](https://github.com/wybroot/alinksec/releases/tag/v0.0.4) · [Versioned deployment guide](https://github.com/wybroot/alinksec/blob/v0.0.4/docs/06-部署文档.md) · [Current handoff](docs/review/STATE.md)
 
 The Agent is a native single binary. Managed hosts do not need Docker, a JRE,
 Node.js or a Go toolchain. **v0.0.4** supports Linux
@@ -217,7 +217,7 @@ rate after reconnecting. Report IDs support deduplication on the server.
 flowchart LR
     REPORT["Asset / Scan / Security Report"] --> SEND{"Channel available?"}
     SEND -->|Yes| STREAM["Send over mTLS"]
-    SEND -->|No| QUEUE[("Persistent JSONL Queue<br/>500 MiB · up to 24 hours")]
+    SEND -->|No| QUEUE[("Persistent JSONL Queue<br/>256 MiB · up to 24 hours")]
     STREAM -->|Send failure| QUEUE
     QUEUE -->|Reconnect / Rate-limited replay| STREAM
     STREAM -->|Report ID deduplication| SERVER["Platform Results"]
@@ -425,7 +425,7 @@ Server versions, both Linux architectures, database, cluster and module checks. 
 image digest; see the [release notes](docs/releases/v0.0.4.md) and
 [ARM64 evidence](docs/14-ARM64支持.md).
 
-Post-release review acceptance is tracked separately: all 14 items are CLOSED against their original conditions after the engine status correction; the 55 separately tracked capability and field items retain their existing status. See the [original conditions](docs/89-复查缺陷关闭证据核对.md) and the [data boundary](docs/90-复查数据边界补证.md), [runtime evidence](docs/91-复查进程与过载补证.md), [console evidence](docs/92-复查控制台与分页补证.md) and [operations evidence](docs/93-复查运行维护与大屏补证.md).
+The original 14 review findings were closed against their recorded conditions. For the status of later findings and outstanding field work, see the current handoff. [Original closure evidence](docs/89-复查缺陷关闭证据核对.md) · [Current review status](docs/review/STATE.md)
 
 | Verified Area | Evidence |
 | --- | --- |
@@ -557,7 +557,7 @@ validation reference is in English.
 - Sustained scan workloads and larger managed-host deployments.
 - Real private intelligence sources, a selected Windows patch installation and reboot.
 
-These field checks remain open; the planned software development is complete.
+The field checklist records which tests and evidence are still due. [Field acceptance checklist](docs/80-发版准备与现场交付.md#现场待验收记录)
 
 ### 🤝 License & Contributions
 

@@ -33,7 +33,7 @@ ALinkSec 将主机资产、安全检查、威胁检测和响应处置汇集到�
 | 💻 原生 Agent | 📡 指令全程可观测 | 🛂 分级权限 |
 | :---: | :---: | :---: |
 | **Linux & Windows**<br/>单二进制 · systemd / Windows SCM | **14 种任务指令**<br/>接收、执行与终态 ACK | **3 类角色**<br/>管理员 · 操作员 · 只读用户 |
-| **2 种部署模式**<br/>PostgreSQL / 轻量 SQLite | **500 MiB 断网队列**<br/>报告落盘 · 最长保留 24 小时 | **15 分钟卸载口令**<br/>平台授权 · 限时有效 · 一次性消费 |
+| **2 种部署模式**<br/>PostgreSQL / 轻量 SQLite | **256 MiB 断网队列**<br/>报告落盘 · 最长保留 24 小时 | **15 分钟卸载口令**<br/>平台授权 · 限时有效 · 一次性消费 |
 
 > **轻量化设计，已有实测**：原生 Linux Agent 短时采样的空闲 RSS 约 **20 MiB**，空闲 CPU 约为单核的 **0.80%**。这是采样结果，具体负载随主机和任务变化，详见[验证范围](#validation)。
 
@@ -92,7 +92,7 @@ flowchart LR
     WINDOWS -->|HTTPS 下载| WEB
 ```
 
-**最新正式版本为 [v0.0.4](https://github.com/wybroot/alinksec/releases/tag/v0.0.4)，于 2026-10-25 发布。** 安装请使用其[固定版本部署文档](https://github.com/wybroot/alinksec/blob/v0.0.4/docs/06-部署文档.md)，并按 `SHA256SUMS` 和 `release-manifest.json` 核对六个附件。发布证据及用户留待后续的真机验收项目见[发版与现场清单](docs/80-发版准备与现场交付.md)。
+下方部署示例使用 **v0.0.4**。安装请按同一标签的部署文档操作，并用 `SHA256SUMS` 和 `release-manifest.json` 核对六个附件。主线开发进展见当前交接记录。 [v0.0.4 发布页](https://github.com/wybroot/alinksec/releases/tag/v0.0.4) · [固定版本部署文档](https://github.com/wybroot/alinksec/blob/v0.0.4/docs/06-部署文档.md) · [当前交接](docs/review/STATE.md)
 
 Agent 为原生单二进制，目标主机不需要 Docker、JRE、Node.js 或 Go 工具链。**v0.0.4** 支持 Linux amd64 / **ARM64（aarch64）** 双架构容器，以及 Linux amd64 / arm64 / Windows amd64 Agent，详见 [v0.0.4 发布说明](docs/releases/v0.0.4.md)。
 
@@ -196,7 +196,7 @@ sequenceDiagram
 flowchart LR
     REPORT["资产 / 扫描 / 安全报告"] --> SEND{"通道可用？"}
     SEND -->|是| STREAM["通过 mTLS 发送"]
-    SEND -->|否| QUEUE[("JSONL 持久化队列<br/>500 MiB · 最长 24 小时")]
+    SEND -->|否| QUEUE[("JSONL 持久化队列<br/>256 MiB · 最长 24 小时")]
     STREAM -->|发送失败| QUEUE
     QUEUE -->|重连 / 限速补传| STREAM
     STREAM -->|报告 ID 去重| SERVER["平台结果"]
@@ -359,7 +359,7 @@ systemctl status alinksec-agent
 
 **v0.0.4 包含已完成模块及四项启动凭据修正。**发布提交必须先通过精确 `main` 提交的全部 27 个作业，包含两个 Windows Server 版本、两个 Linux 架构、数据库、集群与专项检查；附件 `release-manifest.json` 记录该提交、验收 CI 和各镜像摘要，见 [发布说明](docs/releases/v0.0.4.md)及 [ARM64 验收证据](docs/14-ARM64支持.md)。
 
-发布后的复查验收独立记账：14 项 CLOSED，0 项 VERIFY；原条件见 [89 号](docs/89-复查缺陷关闭证据核对.md)，分批逐项证据见 [90 号](docs/90-复查数据边界补证.md)、[91 号](docs/91-复查进程与过载补证.md)、[92 号](docs/92-复查控制台与分页补证.md)及 [93 号](docs/93-复查运行维护与大屏补证.md)。
+首轮 14 项复查缺陷已按原条件关闭。后续缺陷和现场待验收项见当前交接记录。 [首轮关闭证据](docs/89-复查缺陷关闭证据核对.md) · [当前复查状态](docs/review/STATE.md)
 
 | 验证领域 | 证据 |
 | --- | --- |
@@ -465,7 +465,7 @@ cd ../web && npm ci && npm test && npm run build
 - 完成长时间扫描负载与更大规模受控主机验证。
 - 验证真实私有情报源、指定 Windows 补丁安装及实际重启。
 
-原计划软件开发已完成；上述现场项目仍保留待验收。
+各项待验范围和所需证据见现场验收清单。 [现场待验收记录](docs/80-发版准备与现场交付.md#现场待验收记录)
 
 ### 🤝 开源协议与贡献
 
