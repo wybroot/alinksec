@@ -20,6 +20,7 @@ WEBHOOK = "docs/110-Webhook业务回执校验、限流退避与失败可见性�
 RETENTION = "docs/112-全平台数据保留生命周期、容量监控与安全归档清理规范.md"
 ASSET_COLLECTION = "docs/95-资产采集时效与磁盘查询.md"
 CLUSTER = "deploy/cluster/README.md"
+DEPLOYMENT_CHECKLIST = "deploy/部署检查清单.md"
 AGENT_CONFIG = "agent/internal/config/config.go"
 AGENT_COMM = "agent/internal/comm/comm.go"
 GATEWAY = "server/alinksec-gateway/src/main/java/com/alinksec/gateway/rest"
@@ -202,6 +203,10 @@ class DocumentedDefaultsTest(unittest.TestCase):
             with self.subTest(compose=suffix or "standard"):
                 self.assertTrue(defaults, "Expected published image defaults")
                 self.assertDictEqual(dict(defaults), dict(overrides))
+
+    def test_checklist_agent_version(self):
+        version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        self.assert_documented(DEPLOYMENT_CHECKLIST, f"`version` 输出为 `alinksec-agent {version}`")
 
     def test_retention_schedule_and_archive_defaults(self):
         application = (ROOT / APPLICATION).read_text(encoding="utf-8")
