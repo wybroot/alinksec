@@ -13,6 +13,10 @@ EXTENSIONS = "docs/05-扩展能力设计.md"
 DEPLOYMENT = "docs/06-部署文档.md"
 DATABASE = "docs/03-数据库设计.md"
 LINUX_PROTECTION = "docs/11-登录与文件防护.md"
+BASELINE = "docs/18-基线模板审核与系统适配.md"
+REPORTS = "docs/73-报表增强与历史快照.md"
+EVIDENCE = "docs/74-集中取证与自动恢复点.md"
+WEBHOOK = "docs/110-Webhook业务回执校验、限流退避与失败可见性规范.md"
 RETENTION = "docs/112-全平台数据保留生命周期、容量监控与安全归档清理规范.md"
 ASSET_COLLECTION = "docs/95-资产采集时效与磁盘查询.md"
 CLUSTER = "deploy/cluster/README.md"
@@ -151,6 +155,42 @@ class DocumentedDefaultsTest(unittest.TestCase):
         history = self.source_number(config, r"\bmaxHistoryReports\s*=\s*([\d_]+);")
         self.assert_documented(CLUSTER, f"上一轮结束后等待 {interval} 毫秒")
         self.assert_documented(CLUSTER, f"每报告 {report_mib} MiB、待处理 {pending:,} 条／{pending_mib} MiB、历史 {history:,} 条")
+
+    def test_baseline_task_limits(self):
+        service = f"{SERVICE}/baseline/BaselineTaskService.java"
+        hosts = self.source_number(service, r"\bagentIds\.size\(\)\s*>\s*(\d+)")
+        checks = self.source_number(service, r'\.get\("itemCount"\)\)\.intValue\(\)\s*>\s*(\d+)')
+        self.assert_documented(BASELINE, f"普通核查每次最多选择 {hosts} 台主机")
+        self.assert_documented(BASELINE, f"每台主机单次最多下发 {checks} 项检查")
+
+    def test_report_and_evidence_retention_defaults(self):
+        report_days = self.source_number(APPLICATION, r"\$\{ALINKSEC_RETENTION_REPORT_DAYS:(\d+)\}")
+        snapshots = self.source_number(APPLICATION, r"\$\{ALINKSEC_RETENTION_REPORT_MAX_SNAPSHOTS:(\d+)\}")
+        self.assert_documented(REPORTS, f"默认保留 {report_days} 天，全平台默认最多 {snapshots} 份")
+
+        evidence_days = self.source_number(APPLICATION, r"\$\{ALINKSEC_RETENTION_EVIDENCE_DAYS:(\d+)\}")
+        requests = self.source_number(APPLICATION, r"\$\{ALINKSEC_RETENTION_EVIDENCE_MAX_REQUESTS:(\d+)\}")
+        bytes_limit = self.source_number(APPLICATION, r"\$\{ALINKSEC_RETENTION_EVIDENCE_MAX_BYTES:(\d+)\}")
+        self.assert_documented(
+            EVIDENCE,
+            f"全平台默认最多 {requests} 条请求及 {bytes_limit / (1 << 20):g} MiB 文件字节，默认保留 {evidence_days} 天",
+        )
+
+    def test_backup_schedule_defaults(self):
+        script = "deploy/backup_schedule.py"
+        minutes = self.source_number(script, r"configure\.add_argument\('--interval-minutes', type=int, default=(\d+)\)")
+        keep = self.source_number(script, r"configure\.add_argument\('--keep', type=int, default=(\d+)\)")
+        self.assert_documented(EVIDENCE, f"默认每 {minutes} 分钟备份一次，保留 {keep} 个自动检查点")
+
+    def test_webhook_delivery_limits(self):
+        page_size = self.source_number(
+            f"{GATEWAY}/NotifyDeliveryController.java", r'@RequestParam\(defaultValue = "(\d+)"\) int size'
+        )
+        service = f"{SERVICE}/notify/NotifyService.java"
+        page_max = self.source_number(service, r"\bint safeSize = Math\.max\(1, Math\.min\(size, (\d+)\)\);")
+        attempts = self.source_number(service, r"\bMAX_ATTEMPTS\s*=\s*(\d+);")
+        self.assert_documented(WEBHOOK, f"默认每页 {page_size} 条，最多 {page_max} 条")
+        self.assert_documented(WEBHOOK, f"第 {attempts} 次失败标记为 `exhausted`")
 
     def test_compose_image_examples(self):
         for suffix in ("", ".lite"):

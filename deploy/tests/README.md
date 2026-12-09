@@ -55,9 +55,9 @@ validation, and stop one scenario before starting another.
 ## Documented defaults
 
 Run `python3 -B -m unittest discover -s deploy/tests -p test_documented_defaults.py -v`
-to compare the documented Agent, login, command and retention defaults against
-the current source. It also checks the PostgreSQL schema index and the Compose
-image examples. The check reads files and requires no build or running services.
+to compare documented defaults and limits against their source definitions.
+It also checks the PostgreSQL schema index and the Compose image examples.
+The check reads files and requires no build or running services.
 
 ## Startup and restore material
 
