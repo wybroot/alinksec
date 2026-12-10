@@ -62,6 +62,21 @@
 
 补传产物各 2 种故障断点及重放，已核对汇总计数。升级契约校验在 SQLite 与 PostgreSQL 各 1/1。升级页缺口来自源码核对。 [SQLite amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16382640250) · [SQLite arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16382865135) · [PostgreSQL 产物](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379309762) · [SQLite 测试日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503797) · [PostgreSQL 测试日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503757)
 
+## 集中取证、报表与恢复切换
+
+2026-12-10 第五轮以 `main` 的 `9b99d35` 为基线，与 `662ec12` 仅有 Markdown 差异。按第 19～23 项核对取证和报表交付、恢复后的业务与身份，以及应用副本切换后的状态。 [报表设计](../73-报表增强与历史快照.md) · [取证与备份设计](../74-集中取证与自动恢复点.md) · [新机恢复指南](../105-离线冷恢复与新机灾备恢复指南.md) · [集群设计](../../deploy/cluster/README.md)
+
+| 用户场景与设计要求 | 实际表现与判定 | 余项及验收条件 |
+| --- | --- | --- |
+| 管理员向最近在线的主机发起取证，能核对持久化结果和下载文件。 | **采集和下载通过，主机选择部分达到。** SQLite 与 PostgreSQL 各通过 12 项集成测试。四个原生环境各 7/7，覆盖进程重启后的原文件补传、持久回执和导出后保留隔离状态。生产页面 8/8，覆盖状态回显、下载校验、权限和窄屏操作。页面打开后，已有选项可在心跳过期后继续选择，提交才被 API 拒绝。 | REV-024 跟踪页面与提交条件；用同一目标验证心跳到期和恢复。BKL-052 保留固定诊断包及已有隔离样本之外的取证范围决定。 [缺陷证据](issues/REV-024.md) |
+| 按日期、主机组与系统生成报表，导出可核对的文件，之后可从历史找回同一快照。 | **所验场景达到。** SQLite 与 PostgreSQL 各通过 21 项报表集成测试。浏览器 9/9，覆盖统计分母及未知项、条件变化后清空旧预览、快照保存、四种下载格式与摘要校验、定时配置及失败可见、权限和窄屏。生产页面输出的 PDF 通过内容检查，双库文档读取器检查通过。 | 统计及报表验证使用受控数据。现场存量、长周期留存与超大查询继续按 BKL-038／047 的已登记范围验收。 |
+| 选取时间并恢复同一检查点的数据库及部署材料，源部署不可启动或丢失时能恢复业务与 Agent 身份。 | **完整检查点与受控新机恢复通过。** 两架构双库各 7/7 自动快照和恢复检查，恢复后原会话和核心主机可用。离线冷恢复、新部署、重发服务端证书后原 Agent mTLS 和旧 JWT 有效、意外中断后续跑，两架构双库各 4/4。工具恢复到指定时间之前最近的完整检查点，期间事务缺少连续回放。 | BKL-039 仍待跨主机异地恢复和实际业务数据下的 RPO／RTO。BKL-040 需确认允许的数据丢失量和停机时间，以及是否要求 PostgreSQL 连续 WAL 恢复。 |
+| 应用节点故障后 Agent 重连，已接纳的指令及报告可以继续处理，控制台能解释失败状态。 | **同宿主双副本所验故障通过。** 两架构各 12 项原生场景和 15 项集群集成测试通过。覆盖 HAProxy 切换后 Agent 重连、待处理指令恢复、Redis／RabbitMQ 重启后恢复持久命令。集群页面 8/8，覆盖依赖故障、刷新失败时标记旧数据、队列失败详情及重试结果。 | BKL-041 待验跨宿主、数据库／Redis／RabbitMQ 的高可用接入、共享卷和入口故障切换，并核对业务数据。 |
+
+CI 的报表和取证集成测试明确区分 SQLite 与 PostgreSQL。原生取证验证覆盖 Linux amd64／arm64、Windows Server 2022／2025。 [双库日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503989) · [报表产物](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381005709) · [取证页面](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380134049) · [Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381886235) · [Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16382461276) · [Windows Server 2022](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379504247) · [Windows Server 2025](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379274554)
+
+从归档逐项核对恢复与集群判定。本机串行通过备份调度 8 项、离线灾备单测 6 项与文档默认值检查 20 项。主机选项缺口用页面实际判断与内存 SQLite 谓词复现，浏览器断线场景待验。 [恢复 amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16382121216) · [恢复 arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381927556) · [集群 amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380932919) · [集群 arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16382200130)
+
 ## 后续功能验收入口
 
 | 使用场景 | 计划与设计入口 | 优先核对的实际结果 |
@@ -70,4 +85,5 @@
 | 部署与维护 Agent，断网期间持续保护 | 模块 1、3、4、24 | 真实服务升级失败后回退，配置恢复，断线补传与预算边界，恢复后控制台事实一致。 [模块计划](../19-模块完善计划.md) |
 | 核对基线、漏洞与来源，再执行修复 | 模块 8、13～18 | 目标适用性、来源可信度、审批、实际执行，以及复测后状态是否有证据。 [修复闭环设计](../51-漏洞覆盖历史与审批派发闭环.md) |
 | 取证、报表、恢复与服务切换 | 模块 19～23 | 同一条证据的查询和导出，备份恢复后的身份与业务可用性，单节点故障后的指令和回执。 [部署与验证索引](../README.md#部署与验证) |
+| 审查安全库来源、候选变更和原始日志 | 模块 15～18、24 | 核对来源冲突、候选发布与撤回能否追溯，以及断线和恢复后能否查回原始日志。 [模块计划](../19-模块完善计划.md) |
 | 现场交付 | 模块 25～29 | 25～27 现场延期，28 在全新部署范围不适用，29 按发布及交接要求单独核对。 [交付清单](../80-发版准备与现场交付.md) |
