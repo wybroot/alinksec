@@ -173,6 +173,9 @@ func TestNativeIsolationLifecycle(t *testing.T) {
 		t.Fatal("fresh confirmations did not sustain isolation past its original deadline", err)
 	}
 	if connects() {
+		if runtime.GOOS == "linux" {
+			logLinuxIsolationProbeFailure(t, lease)
+		}
 		t.Fatal("business TCP bypassed isolation despite a pre-existing allow rule")
 	}
 	assertIsolationNativeRules(t, lease)
@@ -255,6 +258,44 @@ func TestNativeIsolationLifecycle(t *testing.T) {
 		if err := os.WriteFile(path, append(data, '\n'), 0600); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func logLinuxIsolationProbeFailure(t *testing.T, lease *isolation.Lease) {
+	t.Helper()
+	t.Logf("isolation probe connected: phase=%s revision=%d confirmed=%t remaining=%s",
+		lease.Phase, lease.Revision, !lease.Confirmed.IsZero(), time.Until(lease.Deadline).Round(time.Millisecond))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	chain := "ALKISO_" + lease.ID[:16]
+	tag := "alinksec-isolation:" + lease.ID
+	// Report rule presence and position without logging unrelated rules.
+	output, err := exec.CommandContext(ctx, "iptables", "-w", "1", "-S", "OUTPUT").Output()
+	if err != nil {
+		t.Logf("isolation OUTPUT inspection failed: %v", err)
+	} else {
+		position := 0
+		ownedJump := 0
+		for _, line := range strings.Split(string(output), "\n") {
+			if !strings.HasPrefix(line, "-A OUTPUT ") {
+				continue
+			}
+			position++
+			if ownedJump == 0 && strings.HasSuffix(line, " -j "+chain) && strings.Contains(line, tag) {
+				ownedJump = position
+			}
+		}
+		t.Logf("isolation OUTPUT rules=%d owned_jump_position=%d (0 means absent)", position, ownedJump)
+	}
+	deny := exec.CommandContext(ctx, "iptables", "-w", "1", "-C", chain, "-m", "comment", "--comment", tag, "-j", "DROP")
+	t.Logf("isolation owned deny check: %v (nil means present)", deny.Run())
+	state, err := exec.CommandContext(ctx, "systemctl", "show", "--property=ActiveState,SubState,MainPID,NRestarts",
+		"alinksec-agent-isolation-watchdog.service").Output()
+	if err != nil {
+		t.Logf("isolation watchdog inspection failed: %v", err)
+	} else {
+		t.Logf("isolation watchdog: %s", strings.Join(strings.Fields(string(state)), " "))
 	}
 }
 
