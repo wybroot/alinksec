@@ -5,7 +5,7 @@
 ## 角色与源码基线
 
 - BKL-051 本批文档核对完成，经 PR #76 合入 `main` `34325e8240b6a16fa0dfb7441d1be41e91c67e6d`。已验证的分支提交为 `1cd034125087430164f8e7c12ed02a75ec797e6a`，与合并提交的文件树相同。 [PR #76](https://github.com/wybroot/alinksec/pull/76)
-- BKL-044 诊断已通过 PR #77 合入 `main` `662ec12f1c947b4159489681ffa5ed1ac97649e0`。合并只增加 Linux 原生测试失败时的状态记录。合并后 CI 已启动，待通过后快进本地 `main`。 [PR #77](https://github.com/wybroot/alinksec/pull/77) · [合并后 CI](https://github.com/wybroot/alinksec/actions/runs/48501457626)
+- BKL-044 诊断已通过 PR #77 合入 `main` `662ec12f1c947b4159489681ffa5ed1ac97649e0`。合并只增加 Linux 原生测试失败时的状态记录。该提交的 `main` CI 首轮 27/27 通过，本地 `main` 已快进，后续交接提交只更新 Markdown。 [PR #77](https://github.com/wybroot/alinksec/pull/77) · [合并后 CI](https://github.com/wybroot/alinksec/actions/runs/48501457626)
 - `main` 最新软件合并基线：`e60505c0034ad60bbb4bac4055c1d5fa7413a968`（PR #75，`BKL-047`）。本轮只核对同步、合并及 CI 证据，逐项源码审查与验收结论仍以对应缺陷卡为准。
 
 ## 当前结论
@@ -28,7 +28,7 @@
 
 ## 下一步
 
-1. 核对 `662ec12` 的合并后 CI，并在通过后同步两端 `main`。BKL-044 保持 `WAIT_VALIDATION`，后续原生验收若再次失败，先保留本次新增的租约、规则位置和看护状态记录。根因和现场验收仍待查。 [系统验收记录](../76-系统适配与规模验收.md#原生稳定性回归) · [合并后 CI](https://github.com/wybroot/alinksec/actions/runs/48501457626)
+1. BKL-044 保持 `WAIT_VALIDATION`。分支、PR 和合并后 CI 均通过，Ubuntu 22.04 arm64 未再出现异常。后续原生验收若再次失败，保留租约、规则位置和看护状态记录。根因和现场验收仍待查。 [系统验收记录](../76-系统适配与规模验收.md#原生稳定性回归)
 2. 审查 Agent 可按单项卡复核 `REV-015～023`。后续实现从最新已合并 `main` 开始，其他 P2 待办包括 `BKL-008`、`BKL-013`、`BKL-015`。
 
 ## 同步检查
