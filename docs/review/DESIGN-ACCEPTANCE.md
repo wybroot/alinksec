@@ -110,6 +110,20 @@ CI 的报表和取证集成测试明确区分 SQLite 与 PostgreSQL。原生取�
 
 原生产物按平台保存。 [文件事件 Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381206454) · [ClamAV Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16382390628) · [YARA Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380955064) · [YARA Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379883352) · [YARA Windows amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381435119) · [增量 Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381596668) · [增量 Windows Server 2025](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379679053)
 
+## 合规规则包与 SCAP 原生核查
+
+2026-12-10 第八轮以 `main` 的 `71388d1` 为基线，与 `662ec12` 仅有 Markdown 差异。验收覆盖第 13～14 项。 [主机合规规则包](../67-等保2.0主机合规规则包.md) · [XCCDF／OVAL 设计](../68-XCCDF与OVAL原生解释.md)
+
+| 用户场景与设计要求 | 实际表现与判定 | 余项及验收条件 |
+| --- | --- | --- |
+| 为适用主机审核、测试和发布二级或三级包，查看自动证据及需现场取证的条款。 | **规则包与审核门槛达到所验范围，原生执行覆盖仍待补证。** 四份包的本地重建检查通过。原生归档中，两种 Linux 架构各返回 56 项，分别为 18 项通过、15 项未通过、23 项执行异常。Windows Server 2022／2025 各返回 17 项，分别为 9 项通过、6 项未通过、2 项执行异常。Linux 异常包括日志路径缺失或无法取得元数据，以及 PAM 模块和 rsyslog 配置超出支持范围。双库 API 检查覆盖适用性、完整结果和异常阻断发布。 | BKL-021／022。在拟交付主机运行完整包，逐项对账执行异常、实际不合格和人工证据，再核对测试发布门槛。Linux 完整包的设计范围为 Ubuntu 24.04。 |
+| 管理员根据自动证据追加人工复核，历史任务可追溯且证据可导出。 | **所验流程达到。** 双库 API 测试覆盖复核修订冲突、重新取证和撤回后的历史读取。生产页面两架构各 7/7，覆盖自动通过仍待人工复核、异常阻断通过或不适用、按角色查看，以及导出原任务摘要、自动证据与复核历史。 | BKL-021。使用现场业务材料完成相应条款的人工确认，按导出的证据索引核对受控原件。 |
+| 对已审核 Profile 选择适用且就绪的主机，执行原生核查，按标准结果和得分查阅证据。 | **原生流程达到所验范围，目标选择部分达到。** Linux 双架构与 Windows amd64 的实际 Agent 各 7/7，验证原生 OVAL、Profile、CPE 和重启回执，三环境各核对五条原生规则结果。双架构浏览器各 6/6，协议夹具覆盖九种标准结果、加权得分、历史快照及下载摘要。页面测试和正式核查的目标列表只检查系统类型和引擎就绪，版本不符的主机仍可选，提交后才由服务端拒绝。 | REV-026 跟踪页面适用性。BKL-023 保留现场 Profile、目标系统、探针及性能验收。 [缺陷记录](issues/REV-026.md) |
+
+本机通过四份规则包及编译目录的一致性检查、32 项打包工具测试、2 项命令与迁移一致性测试和 20 项文档默认值检查。两种架构的生产浏览器使用捕获的 SQLite 响应。真实 SQLite 和 PostgreSQL API 合同检查使用协议夹具，原生结果来自独立归档。 [双库 API 作业](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503721) · [浏览器 amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16383745164) · [浏览器 arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381009822)
+
+等保原生产物保留逐项观测，SCAP 原生产物保留独立执行、结果摘要及实际 Agent 回报。 [等保 Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379868233) · [等保 Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380318044) · [等保 Windows Server 2022](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379548799) · [等保 Windows Server 2025](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380905289) · [SCAP Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380970791) · [SCAP Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380199997) · [SCAP Windows amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381230586)
+
 ## 后续功能验收入口
 
 | 使用场景 | 计划与设计入口 | 优先核对的实际结果 |
@@ -121,4 +135,5 @@ CI 的报表和取证集成测试明确区分 SQLite 与 PostgreSQL。原生取�
 | 审查安全库来源、候选变更和原始日志 | 模块 15～18、24 | 核对来源冲突、候选发布与撤回能否追溯，以及断线和恢复后能否查回原始日志。 [模块计划](../19-模块完善计划.md) |
 | 确认事件采集和可选引擎覆盖 | 模块 9～12 | 核对原生事件采集、ClamAV／YARA 部署与失败提示，以及增量下发后逐主机版本是否可查。 [模块计划](../19-模块完善计划.md) |
 | 从合规内容中选定规则并核对执行结果 | 模块 13～14 | 核对规则包适用系统、SCAP Profile 选择、真实执行结果和人工复核证据。 [合规规则包](../67-等保2.0主机合规规则包.md) · [原生解释](../68-XCCDF与OVAL原生解释.md) |
+| 确认主机口令检测和登录防护的适用范围 | 模块 5～6 | 核对启用状态、采集故障提示、证据回报和适用系统，确认哪些主机和登录类型已纳入。 [模块计划](../19-模块完善计划.md) |
 | 现场交付 | 模块 25～29 | 25～27 现场延期，28 在全新部署范围不适用，29 按发布及交接要求单独核对。 [交付清单](../80-发版准备与现场交付.md) |
