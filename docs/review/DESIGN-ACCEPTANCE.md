@@ -93,6 +93,23 @@ CI 的报表和取证集成测试明确区分 SQLite 与 PostgreSQL。原生取�
 
 原始日志产物包含原生采集、数据库检索与浏览器。预置批次重放用双库原生进程产物核对，详细断点记录见本文件的 Agent 断线补传部分。 [Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381120306) · [Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380829377) · [Windows Server 2022](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381411166) · [Windows Server 2025](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381066582) · [双库与页面](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380158994)
 
+## 文件事件、可选引擎与特征库增量
+
+2026-12-10 第七轮以 `main` 的 `ee20df5` 为基线，与 `662ec12` 仅有 Markdown 差异。验收覆盖第 9～12 项。 [文件事件设计](../63-事件驱动实时监控与覆盖状态.md) · [ClamAV](../64-ClamAV引擎与扫描证据.md) · [原生 YARA](../65-原生YARA引擎与规则证据.md) · [特征库增量](../66-病毒特征库增量更新.md)
+
+| 用户场景与设计要求 | 实际表现与判定 | 余项及验收条件 |
+| --- | --- | --- |
+| 启用文件事件监控后，能看出本机正在监听、正在补查还是覆盖降级。 | **常规及受控故障场景达到。** Linux amd64／arm64、Windows Server 2022／2025 原生场景各 16/16，包括写入、目录重建、范围变更及无害样本检出回报。双库各 3/3。两架构生产页面各 6/6，显示补查、监听停滞、离线及降级计数。 | BKL-008。按现场目录与文件系统记录未覆盖范围，核对大量文件变化或队列溢出后的覆盖恢复。补查完成只表示有界遍历结束。 |
+| 配置 ClamAV 后能看到每台主机的就绪情况、错误和扫描实际版本。 | **配置后的所验流程达到。** 原生 CI 使用私有 clamd 和无害特征，覆盖扫描、压缩文件限制、隔离恢复及文件事件。双库各 2/2，两架构页面各 8/8，覆盖旧状态、主机选择、提交复查及多主机不同版本证据。 | BKL-013／014／046。现场 TLS 前置、完整特征库更新及业务文件覆盖仍待验。页面记录的 ClamAV 版本来自守护进程，完整定义的内容一致性需另行固定和确认。 |
+| 使用原生 YARA 构建和审核过的规则，能看到就绪、不可用、过期及实际规则摘要。 | **所验构建与任务链路达到。** Linux 双架构和 Windows amd64 专项作业通过实际原生 Agent 检查。双库各 2/2。两架构页面各 9/9，覆盖旧 Agent、过期、规则摘要和逐主机任务证据。默认构建会显示不支持原生 YARA。 | BKL-013／014／015。目标部署的原生 Agent 物料、审核规则集兼容性、读取预算和性能仍待照实际配置验收。 |
+| 发布内置特征库后，基库相符时增量切换，失败时回退，并可确认各主机应用版本。 | **更新机制达到所验范围，逐主机回显缺失。** 双库各 4/4。四个原生环境各 9 项重建和 8 项 Agent 检查通过，包括差量失败回退、重启与回执。安全库页面两架构各 6/6，展示发布版本和包大小。主机接口返回各自上报的库版本，但主机列表的前端适配丢弃该字段，常规主机详情也未展示。 | BKL-020。用目标版本、旧版本、离线及失败保留旧库的主机核对回显。系统应能区分当前发布版本、最后一次上报版本和上报时间，并用命令终态解释增量、全量回退或失败。 |
+
+本机运行实际 `fetchHosts`，输入两个上报不同库版本的模拟 REST 记录，输出均缺少特征库版本。主机详情 API 仍提供原值。另有 20 项文档默认值检查和 2 项前端覆盖状态测试通过。 [主机查询](../../server/alinksec-service/src/main/java/com/alinksec/service/query/HostQueryService.java#L52) · [前端适配](../../web/src/api/index.js#L458) · [安全库页](../../web/src/views/Libraries.vue#L13)
+
+双库检查来自精确提交 `662ec12` 的日志。生产页面使用数据库捕获响应，覆盖状态和操作。 [SQLite 日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503797) · [PostgreSQL 日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503757) · [浏览器 amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16383745164) · [浏览器 arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381009822)
+
+原生产物按平台保存。 [文件事件 Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381206454) · [ClamAV Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16382390628) · [YARA Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380955064) · [YARA Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379883352) · [YARA Windows amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381435119) · [增量 Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381596668) · [增量 Windows Server 2025](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379679053)
+
 ## 后续功能验收入口
 
 | 使用场景 | 计划与设计入口 | 优先核对的实际结果 |
@@ -103,4 +120,5 @@ CI 的报表和取证集成测试明确区分 SQLite 与 PostgreSQL。原生取�
 | 取证、报表、恢复与服务切换 | 模块 19～23 | 同一条证据的查询和导出，备份恢复后的身份与业务可用性，单节点故障后的指令和回执。 [部署与验证索引](../README.md#部署与验证) |
 | 审查安全库来源、候选变更和原始日志 | 模块 15～18、24 | 核对来源冲突、候选发布与撤回能否追溯，以及断线和恢复后能否查回原始日志。 [模块计划](../19-模块完善计划.md) |
 | 确认事件采集和可选引擎覆盖 | 模块 9～12 | 核对原生事件采集、ClamAV／YARA 部署与失败提示，以及增量下发后逐主机版本是否可查。 [模块计划](../19-模块完善计划.md) |
+| 从合规内容中选定规则并核对执行结果 | 模块 13～14 | 核对规则包适用系统、SCAP Profile 选择、真实执行结果和人工复核证据。 [合规规则包](../67-等保2.0主机合规规则包.md) · [原生解释](../68-XCCDF与OVAL原生解释.md) |
 | 现场交付 | 模块 25～29 | 25～27 现场延期，28 在全新部署范围不适用，29 按发布及交接要求单独核对。 [交付清单](../80-发版准备与现场交付.md) |
