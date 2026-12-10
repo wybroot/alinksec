@@ -4,7 +4,8 @@
 
 ## 角色与源码基线
 
-- BKL-051 本批文档核对完成，经 PR #76 合入 `main` `34325e8240b6a16fa0dfb7441d1be41e91c67e6d`。已验证的分支提交为 `1cd034125087430164f8e7c12ed02a75ec797e6a`，与合并提交的文件树相同。本地 `main` 已同步到该合并提交，本次交接在其后仅更新 Markdown。 [PR #76](https://github.com/wybroot/alinksec/pull/76)
+- BKL-051 本批文档核对完成，经 PR #76 合入 `main` `34325e8240b6a16fa0dfb7441d1be41e91c67e6d`。已验证的分支提交为 `1cd034125087430164f8e7c12ed02a75ec797e6a`，与合并提交的文件树相同。 [PR #76](https://github.com/wybroot/alinksec/pull/76)
+- BKL-044 诊断已通过 PR #77 合入 `main` `662ec12f1c947b4159489681ffa5ed1ac97649e0`。合并只增加 Linux 原生测试失败时的状态记录。合并后 CI 已启动，待通过后快进本地 `main`。 [PR #77](https://github.com/wybroot/alinksec/pull/77) · [合并后 CI](https://github.com/wybroot/alinksec/actions/runs/48501457626)
 - `main` 最新软件合并基线：`e60505c0034ad60bbb4bac4055c1d5fa7413a968`（PR #75，`BKL-047`）。本轮只核对同步、合并及 CI 证据，逐项源码审查与验收结论仍以对应缺陷卡为准。
 
 ## 当前结论
@@ -23,10 +24,11 @@
 - BKL-051 本地复核通过 20 项文档检查，新检查可检出 SQLite 注册表遗漏 `V045`。第六批通过的 13 项发布门禁、架构与模拟附件测试仍对应原提交 `f11031c`。真实 GitHub Release 附件和现场环境未重新验收。
 - BKL-051 的 `dc825da` 曾因 Ubuntu 快照源下载失败停在 25/27。修正后的 `1cd0341` 使用 Launchpad 原版本包并校验固定 SHA256，两种架构的 rsyslog 和 APT 原生检查通过。分支和 PR 最终均为 27/27。 [早期失败](https://github.com/wybroot/alinksec/actions/runs/48225159990/attempts/2) · [分支 CI](https://github.com/wybroot/alinksec/actions/runs/48275390623) · [PR CI](https://github.com/wybroot/alinksec/actions/runs/48275405071/attempts/3)
 - 合并提交 `34325e8` 的 `main` CI 首次为 26/27，Ubuntu 22.04 arm64 隔离状态校验失败。单独重跑后为 27/27。该现象在 PR 和合并后均出现过，根因待查，归入 BKL-044。 [首次运行](https://github.com/wybroot/alinksec/actions/runs/48290336475/attempts/1) · [复验结果](https://github.com/wybroot/alinksec/actions/runs/48290336475/attempts/2) · [系统验收记录](../76-系统适配与规模验收.md#原生稳定性回归)
+- BKL-044 的诊断分支 `f372809` 和 PR #77 的 `6bc3933` 首轮 CI 均为 27/27。合并提交和 PR 验证用的合并快照 `68ecd807` 仅有 Markdown 差异。两轮 Ubuntu 22.04 amd64 与 arm64 原生验收均通过，仍待采集异常现场证据。 [分支 CI](https://github.com/wybroot/alinksec/actions/runs/48493783068) · [PR CI](https://github.com/wybroot/alinksec/actions/runs/48497254524)
 
 ## 下一步
 
-1. BKL-044 已提交 PR #77，分支 `test/bkl-044-isolation-evidence` 的 `6bc3933` 已推送。诊断提交 `f372809` 的分支 CI 首轮 27/27 通过，两个架构的 Ubuntu 22.04 原生验收均通过。分支同步 `main` 时仅合入 Markdown 更新。PR CI 运行后核对结果与待合并文件树，合并后跟踪 `main` CI。BKL-044 保持 `WAIT_VALIDATION`，异常现场证据、根因和现场验收仍待补。 [系统验收记录](../76-系统适配与规模验收.md#原生稳定性回归) · [PR #77](https://github.com/wybroot/alinksec/pull/77) · [PR CI](https://github.com/wybroot/alinksec/actions/runs/48497254524)
+1. 核对 `662ec12` 的合并后 CI，并在通过后同步两端 `main`。BKL-044 保持 `WAIT_VALIDATION`，后续原生验收若再次失败，先保留本次新增的租约、规则位置和看护状态记录。根因和现场验收仍待查。 [系统验收记录](../76-系统适配与规模验收.md#原生稳定性回归) · [合并后 CI](https://github.com/wybroot/alinksec/actions/runs/48501457626)
 2. 审查 Agent 可按单项卡复核 `REV-015～023`。后续实现从最新已合并 `main` 开始，其他 P2 待办包括 `BKL-008`、`BKL-013`、`BKL-015`。
 
 ## 同步检查
