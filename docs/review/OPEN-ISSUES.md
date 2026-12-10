@@ -19,7 +19,7 @@
 
 | ID | 原状态 | 后续关注 |
 | --- | --- | --- |
-| [BKL-026](backlog/BKL-026.md) | WAIT_VALIDATION | 人工结束进程缺少控制台入口与结果回显，人工封禁 IP 尚未接通。通用终态、业务收尾及中断执行的真实对账待验。 [功能验收](DESIGN-ACCEPTANCE.md#防护策略生效与人工处置) |
+| [BKL-026](backlog/BKL-026.md) | WAIT_VALIDATION | 人工结束进程缺少控制台流程，人工封禁 IP 尚未接通。基线配置修复会把刚入队的任务提示为执行中。通用终态与中断执行对账待验。 [功能验收](DESIGN-ACCEPTANCE.md#漏洞与基线修复) |
 | BKL-039 | IN_PROGRESS | 已经 PR #68 合入 `main`（CI `47587105770` 27/27 通过）；跨主机异地实操待后续现场验收 |
 | BKL-035 | IN_PROGRESS | 单主机处置的操作者与指令可追踪，规则变更审计缺少策略同步批次与命令关联。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |
 | BKL-037 | IN_PROGRESS | PR #73 已合入，SQLite 回执与重试集成测试通过。PostgreSQL 专项、测试发送的审计提交边界及真实外网机器人收信待验。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |

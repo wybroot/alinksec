@@ -34,6 +34,18 @@
 
 本地运行防护配置、覆盖和指令面板前端测试，9/9 通过。`662ec12` 的 `ProtectionCoverageIntegrationTest` 在 SQLite 和 PostgreSQL 各 4/4 通过，SQLite 的 `ProcessInstanceKillIntegrationTest` 2/2 通过。人工处置入口的缺口来自源码核对。 [SQLite 与 Agent 日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503797) · [PostgreSQL 日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503757)
 
+## 漏洞与基线修复
+
+2026-12-10 第三轮以 `main` 的 `99ad630` 为基线，与 `662ec12` 仅有 Markdown 差异。验收从选定目标开始，核对适用性、审批、排队、执行和复测。 [软件包修复设计](../51-漏洞覆盖历史与审批派发闭环.md) · [扩展能力 §3](../05-扩展能力设计.md#3-漏洞一键修复) · [Windows 更新设计](../62-Windows更新发现与自动修复.md)
+
+| 用户场景与设计要求 | 实际表现与判定 | 余项及验收条件 |
+| --- | --- | --- |
+| 在漏洞列表选择适用的软件包，交由指定账号审批并在维护窗口执行。 | **所验场景达到。** SQLite 与 PostgreSQL 各通过 25 项工作流测试，覆盖审批、并发去重、窗口、取消、复核撤回和包字节变化。生产页面回归确认旧 Agent、过期规则与冲突证据会阻断修复。 [工作流断言](../../server/alinksec-bootstrap/src/test/java/com/alinksec/bootstrap/VulnerabilityWorkflowIntegrationTest.java) · [页面场景](../../web/test/vulnerability-provenance-browser.mjs) | 目标系统的真实补丁、业务健康与回退演练按 BKL-024 验收。 |
+| 安装后能区分已复核、失败或待重启，并在后续采集仍发现旧版本时保留原处置历史。 | **软件包结果处理达到所验范围。** 结果处理需要 Agent 确认安装后身份与完整版本。双库用例核对未复核结果、重复结果、再次发现受影响版本及历史关联。Windows 的双库各 8 项集成测试、双架构生产页面和两版原生 WUA 受控安装均通过，待重启与待复核有单独状态。 [结果处理](../../server/alinksec-service/src/main/java/com/alinksec/service/fix/FixResultService.java) · [Windows 2022](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503241) · [Windows 2025](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503651) | 指定 WSUS／Windows Update 补丁实际安装并重启后的复核保留现场验收，见 BKL-024 和第 27 项。 |
+| 从基线不合格的项目发起配置修复，看到排队、Agent 执行、复核或回滚。 | **部分达到。** 服务器核对模板适用性和最近失败证据，记录与指令同事务入库。SQLite 的命令可靠性测试 8/8，Agent 临时文件用例通过到期拒绝和正常执行复核。页面收到 `taskId` 就提示「Agent 执行中」，而此时指令可能仍在等待派发。 [任务创建](../../server/alinksec-service/src/main/java/com/alinksec/service/fix/FixTaskService.java#L63) · [页面提示](../../web/src/views/Baseline.vue#L354) · [命令断言](../../server/alinksec-bootstrap/src/test/java/com/alinksec/bootstrap/CommandReliabilityIntegrationTest.java#L251) | BKL-026 跟踪状态回显。用离线主机验证提交后显示等待派发，收到实际执行状态后才进入执行中，并核对成功、失败、回滚和迟到结果。REV-023 的 PostgreSQL 与实际集群专项待验。 |
+
+本地 `node --test --test-concurrency=1 web/test/vulns.test.js` 通过 5/5。精确 CI 的 SQLite 基线包测试 78/78，基线并发报告测试在 SQLite 和 PostgreSQL 各 1/1。生产浏览器的基线包审核与混合系统选模通过。基线配置修复提示的判定来自源码与现有离线用例，本轮未重跑该页面场景。 [SQLite、Agent 与页面日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503797) · [PostgreSQL 日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503757)
+
 ## 后续功能验收入口
 
 | 使用场景 | 计划与设计入口 | 优先核对的实际结果 |
