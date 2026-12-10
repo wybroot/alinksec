@@ -124,6 +124,20 @@ CI 的报表和取证集成测试明确区分 SQLite 与 PostgreSQL。原生取�
 
 等保原生产物保留逐项观测，SCAP 原生产物保留独立执行、结果摘要及实际 Agent 回报。 [等保 Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379868233) · [等保 Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380318044) · [等保 Windows Server 2022](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379548799) · [等保 Windows Server 2025](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380905289) · [SCAP Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380970791) · [SCAP Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380199997) · [SCAP Windows amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381230586)
 
+## 本地口令检测与 Windows 登录防护
+
+2026-12-10 第九轮以 `main` 的 `9bec21e` 为基线，与 `662ec12` 仅有 Markdown 差异。验收覆盖第 5～6 项。 [Linux 本地口令检测](../59-Linux弱口令字典检测与覆盖证据.md) · [Windows 登录防护](../60-Windows登录防护与覆盖状态.md)
+
+| 用户场景与设计要求 | 实际表现与判定 | 余项及验收条件 |
+| --- | --- | --- |
+| 发起 Linux 本地口令检测，逐主机查看已核对、未覆盖、任务失败和晚到证据。 | **检测与结果契约通过所验场景，分页错误回显部分达到。** Linux 双架构各 5/5 原生合成数据对照。SQLite 和 PostgreSQL 各 11/11，覆盖混合目标、超时、晚到、去重与凭据字段不落库。两架构的浏览器各 5/5，覆盖字典有限性、历史发现、未支持、预算不足、晚到和刷新重试。翻页失败时，页码已经切换，表格仍显示上页覆盖，失败只出现在短时提示中。 | REV-027 核对分页失败与重试。BKL-012 保留候选更新、支持算法与交付范围决定。本模块覆盖支持范围内的 Linux 本地账户。 [缺陷记录](issues/REV-027.md) |
+| 启用 Windows 登录防护后能区分规则已保存、主机正在监测、审核未开、采集异常与旧版不支持。 | **所验场景达到。** 双库各 4/4，覆盖规则独立启用、状态时效及回执与告警同事务。两架构的浏览器各 5/5，验证配置保存、读取失败重试、角色权限、旧版与离线以及窄屏。 | BKL-010／011。按实际 Windows 主机核对 Security 来源、审计和权限。支持场景限有有效远程来源的类型 3／10，域控及其他身份系统范围待确认。 |
+| 在适用场景核对告警、限时封禁与恢复，能从证据区分已处理和待确认。 | **两版 Windows 原生环境的所验场景通过。** Windows Server 2022／2025 各 7/7，含真实 Security 事件、过滤器生命周期和进程退出清理。两版同机网卡 TCP 探测均记录拦截与恢复成功。双库验证告警持久化后回执及去重。 | BKL-011／034／044。真实远程 RDP／SMB 仅在现场按启用范围验收，核对事件、封禁及恢复。长时断线时继续核对接纳、回报与缺失。 |
+
+本机通过 20 项文档默认值检查与 2 项前端覆盖状态测试。使用实际组件加载函数和模拟响应复现翻页失败后保留旧行。生产浏览器已覆盖同页刷新重试，翻页失败场景待验。 [SQLite 日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503797) · [PostgreSQL 日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503757) · [浏览器 amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16383745164) · [浏览器 arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381009822)
+
+原生结果按平台核对。 [口令检测 Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16382480332) · [口令检测 Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380219309) · [登录防护 Windows Server 2022](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380729182) · [登录防护 Windows Server 2025](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381051734)
+
 ## 后续功能验收入口
 
 | 使用场景 | 计划与设计入口 | 优先核对的实际结果 |
