@@ -26,7 +26,7 @@
 
 ## 下一步
 
-1. BKL-044 诊断提交 `f372809` 已推送至 `test/bkl-044-isolation-evidence`，待合入。Ubuntu 22.04 arm64 原生验收通过，尚未复现异常。下次从该分支检查剩余 CI 作业，并用新增日志收集异常发生时的规则位置和看护状态。根因与现场验收仍待查。 [系统验收记录](../76-系统适配与规模验收.md#原生稳定性回归) · [分支 CI](https://github.com/wybroot/alinksec/actions/runs/48493783068)
+1. BKL-044 已提交 PR #77，分支 `test/bkl-044-isolation-evidence` 的 `6bc3933` 已推送。诊断提交 `f372809` 的分支 CI 首轮 27/27 通过，两个架构的 Ubuntu 22.04 原生验收均通过。分支同步 `main` 时仅合入 Markdown 更新。PR CI 运行后核对结果与待合并文件树，合并后跟踪 `main` CI。BKL-044 保持 `WAIT_VALIDATION`，异常现场证据、根因和现场验收仍待补。 [系统验收记录](../76-系统适配与规模验收.md#原生稳定性回归) · [PR #77](https://github.com/wybroot/alinksec/pull/77) · [PR CI](https://github.com/wybroot/alinksec/actions/runs/48497254524)
 2. 审查 Agent 可按单项卡复核 `REV-015～023`。后续实现从最新已合并 `main` 开始，其他 P2 待办包括 `BKL-008`、`BKL-013`、`BKL-015`。
 
 ## 同步检查
