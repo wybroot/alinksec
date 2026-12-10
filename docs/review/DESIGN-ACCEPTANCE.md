@@ -46,6 +46,22 @@
 
 本地 `node --test --test-concurrency=1 web/test/vulns.test.js` 通过 5/5。精确 CI 的 SQLite 基线包测试 78/78，基线并发报告测试在 SQLite 和 PostgreSQL 各 1/1。生产浏览器的基线包审核与混合系统选模通过。基线配置修复提示的判定来自源码与现有离线用例，本轮未重跑该页面场景。 [SQLite、Agent 与页面日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503797) · [PostgreSQL 日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503757)
 
+## Agent 升级、配置恢复与断线补传
+
+2026-12-10 第四轮以 `main` 的 `49d75b0` 为基线，与 `662ec12` 仅有 Markdown 差异。核对原生服务恢复、控制台结果及业务上报持久回执。 [升级设计](../55-Agent升级看护与自动回退.md) · [配置恢复设计](../57-Agent配置防篡改与可信恢复.md) · [断线补传设计](../58-Agent资源自适应与有界补传.md)
+
+| 用户场景与设计要求 | 实际表现与判定 | 余项及验收条件 |
+| --- | --- | --- |
+| 灰度升级后确认每台主机生效或回退，失败时能判断是否需要人工处理。 | **原生流程通过，控制台结果待补。** Linux amd64、Linux arm64、Windows Server 2022 和 2025 各 7/7，覆盖候选启动、失败回退、看护重启、结果补传和证书保留。升级页在指令入队后显示下发数量，结果区只有版本分布，无法从本次升级区分逐主机的等待派发、成功、失败已回退和回退异常。 [升级页面](../../web/src/views/System.vue#L5) · [下发结果](../../server/alinksec-service/src/main/java/com/alinksec/service/upgrade/UpgradeService.java#L153) | BKL-032 与 BKL-026。按升级批次核对主机与指令结果，用成功、回退和待人工处理的场景核对回显。候选的防护兼容性和整机断电恢复保留验收。 |
+| 本地配置或策略副本异常时继续使用可信内容，重启后保留身份并补报恢复事件。 | **原生所验范围通过。** 四个原生环境各 13/13。结果覆盖在线副本恢复、异常副本下重启、离线留存与稳定事件重放，认证身份保持不变。 [配置恢复设计与事件](../57-Agent配置防篡改与可信恢复.md#事件与保留边界) | 控制台对副本恢复成功与恢复受阻的展示仍待页面验收。整套可信记录丢失按文档恢复流程处理。 |
+| 断线和服务故障恢复后，已接纳的上报等到持久回执再出队，同一上报重放只有一份业务结果。 | **所验故障路径通过。** 两种架构的 SQLite 和 PostgreSQL 各有提交前、提交后两种实际 JVM 中断。分别核对关停前、服务重启后和 Agent 重放后的数据库记录。首次补传与重复重放后，业务记录和去重记录均为 1。队列积压、淘汰和拒绝计数现由诊断包与 Agent 日志提供。 [队列诊断](../../agent/internal/comm/evidence.go#L47) | BKL-034。真实磁盘满和长时间积压时，按产生、接纳、丢弃、重放与持久化数量完成对账。平台规模和长稳仍遵循第 26 项范围。 |
+
+升级原生产物各 7/7。 [Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381961653) · [Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16381429073) · [Windows 2022](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380946386) · [Windows 2025](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379479762)
+
+配置恢复原生产物各 13/13。 [Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16383680153) · [Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16382576594) · [Windows 2022](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379929387) · [Windows 2025](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380524590)
+
+补传产物各 2 种故障断点及重放，已核对汇总计数。升级契约校验在 SQLite 与 PostgreSQL 各 1/1。升级页缺口来自源码核对。 [SQLite amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16382640250) · [SQLite arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16382865135) · [PostgreSQL 产物](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379309762) · [SQLite 测试日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503797) · [PostgreSQL 测试日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503757)
+
 ## 后续功能验收入口
 
 | 使用场景 | 计划与设计入口 | 优先核对的实际结果 |

@@ -20,6 +20,8 @@
 | ID | 原状态 | 后续关注 |
 | --- | --- | --- |
 | [BKL-026](backlog/BKL-026.md) | WAIT_VALIDATION | 人工结束进程缺少控制台流程，人工封禁 IP 尚未接通。基线配置修复会把刚入队的任务提示为执行中。通用终态与中断执行对账待验。 [功能验收](DESIGN-ACCEPTANCE.md#漏洞与基线修复) |
+| BKL-032 | WAIT_VALIDATION | 四个原生环境的升级与回退各 7/7。升级页缺少按批次查看逐主机终态，真实候选的防护兼容性及断电恢复待验。 [功能验收](DESIGN-ACCEPTANCE.md#agent-升级配置恢复与断线补传) |
+| BKL-034 | WAIT_VALIDATION | 双库已核对提交前后中断和 Agent 补传去重。真实磁盘满与长时积压的接纳、丢弃和补传量待对账。 [功能验收](DESIGN-ACCEPTANCE.md#agent-升级配置恢复与断线补传) |
 | BKL-039 | IN_PROGRESS | 已经 PR #68 合入 `main`（CI `47587105770` 27/27 通过）；跨主机异地实操待后续现场验收 |
 | BKL-035 | IN_PROGRESS | 单主机处置的操作者与指令可追踪，规则变更审计缺少策略同步批次与命令关联。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |
 | BKL-037 | IN_PROGRESS | PR #73 已合入，SQLite 回执与重试集成测试通过。PostgreSQL 专项、测试发送的审计提交边界及真实外网机器人收信待验。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |
