@@ -28,13 +28,15 @@
 ### 2.3 通道统计、人工重试与接收方确认测试发送
 
 - [`NotifyChannelService.java`](../server/alinksec-service/src/main/java/com/alinksec/service/notify/NotifyChannelService.java) / [`NotifyService.java`](../server/alinksec-service/src/main/java/com/alinksec/service/notify/NotifyService.java)：通道列表附带四态投递统计与最近错误。
-- [`NotifyChannelController.java`](../server/alinksec-gateway/src/main/java/com/alinksec/gateway/rest/NotifyChannelController.java) & [`NotifyDeliveryController.java`](../server/alinksec-gateway/src/main/java/com/alinksec/gateway/rest/NotifyDeliveryController.java)（受 `/api/notify` 仅 `admin` 鉴权与关键操作阻断审计保护）：
+- [`NotifyChannelController.java`](../server/alinksec-gateway/src/main/java/com/alinksec/gateway/rest/NotifyChannelController.java) 和 [`NotifyDeliveryController.java`](../server/alinksec-gateway/src/main/java/com/alinksec/gateway/rest/NotifyDeliveryController.java) 对应的 `/api/notify` 接口仅限 `admin`。修改和测试操作纳入关键审计。
   - `GET /api/notify/deliveries` 按 `channelId`、`status` 筛选投递与回执。默认每页 20 条，最多 100 条。`total` 对应筛选结果，`summary` 汇总全部投递。
   - `POST /api/notify/deliveries/{id}/retry`：对未送达记录重置重试配额并保留原 `Idempotency-Key` 重新投递。
   - `POST /api/notify/channels/{id}/test`：强制校验 `recipientConfirmed === true` 后发送无害连通性测试并返回真实 HTTP 与业务回执。
 - [`System.vue`](../web/src/views/System.vue) “告警通道”页签新增通道类型选择、四态统计、带接收方确认弹窗的“测试发送”按钮及懒加载投递回执筛选/分页/重试表。
 
 `delivered` 表示通道按其类型接受投递。群内是否收到消息由接收方确认。
+
+测试发送目前先请求接收方，再写入关键审计。若投递已被接收而后续审计失败，接口会报告失败，接收方仍可能收到测试消息。提交边界的补齐由 REV-016 跟踪。 [复核记录](review/issues/REV-016.md#2026-12-10-审查结论)
 
 ## 3. 验证与现场边界
 
