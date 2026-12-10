@@ -40,5 +40,5 @@
 
 ## 3. 验证与现场边界
 
-- 单测 [`WebhookReceiptVerifierTest.java`](../server/alinksec-service/src/test/java/com/alinksec/service/notify/WebhookReceiptVerifierTest.java)、双数据库集成测试 [`WebhookReceiptIntegrationTest.java`](../server/alinksec-bootstrap/src/test/java/com/alinksec/bootstrap/WebhookReceiptIntegrationTest.java)（本地真实 `HttpServer` 模拟 HTTP 200 业务拒绝、429 `Retry-After`、5 次耗尽、`exhausted` 查询与保留 `Idempotency-Key` 重试）及前端单测 [`notify-receipt.test.js`](../web/test/notify-receipt.test.js)。
+- [`WebhookReceiptIntegrationTest`](../server/alinksec-bootstrap/src/test/java/com/alinksec/bootstrap/WebhookReceiptIntegrationTest.java) 使用本地 HTTP 测试接收端验证业务拒绝、429 `Retry-After`、5 次耗尽、查询与人工重试。现有 SQLite CI 通过，当前 PostgreSQL 专项未执行该测试类。回执解析单测及前端请求检查已通过。 [设计验收](review/DESIGN-ACCEPTANCE.md#关键审计与告警通知)
 - 现场外网真实钉钉 / 企业微信 / 飞书机器人收信确认仍需在明确登记测试接收方后按第 27 项现场条件完成，暂记 `IN_PROGRESS`。
