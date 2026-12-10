@@ -21,6 +21,19 @@
 
 所验的隔离和恢复流程达到设计要求。真实 IPv6 外网流量、整机断电和目标系统适配继续按现场条件验收。Ubuntu 22.04 arm64 历史间歇异常保留在 BKL-044。 [原生异常与验收边界](../76-系统适配与规模验收.md#原生稳定性回归)
 
+## 防护策略生效与人工处置
+
+2026-12-10 第二轮以 `main` 的 `38c6185` 为基线。该提交与 `662ec12` 仅有 Markdown 差异。按原设计核对配置保存、本地防护、人工指令和控制台结果。 [总体设计 §5.4](../01-总体架构与技术选型.md#54-实时防护链路低延迟要求) · [指令状态](../02-通信协议设计.md#3-指令可靠性设计) · [逐主机覆盖契约](../102-逐主机防护策略应用与引擎覆盖状态.md)
+
+| 用户场景与设计要求 | 实际表现与判定 | 余项及验收条件 |
+| --- | --- | --- |
+| 保存策略后能判断每台主机实际应用的版本和逐规则生效动作。 | **部分达到。** Agent 回报应用结果，双库服务测试覆盖失败、滞后、离线、过期和同一引擎混合动作。桌面能展开逐规则状态与动作，窄屏主机卡片只显示引擎汇总。 [双库断言](../../server/alinksec-bootstrap/src/test/java/com/alinksec/bootstrap/ProtectionCoverageIntegrationTest.java) · [页面缺口](issues/REV-017.md#2026-12-10-审查结论) | BKL-010、REV-017／018。用同一组规则核对桌面与窄屏的生效结果，以及登录日志采集受阻、恢复时的状态变化。 |
+| 勒索规则在 Agent 本地按配置处理，结束进程需要可信的写入者证据和进程身份。 | **原生回归通过。** Linux 双架构 fanotify 与 Windows Server 2022／2025 ETW 的原生检查均通过，覆盖写入者归因与安全响应。 [设计 §2](../05-扩展能力设计.md#2-勒索诱饵防护) · [Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503633) · [Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503782) · [Windows 2022](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503241) · [Windows 2025](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503651) | BKL-043／055。诱饵响应小于 3 秒的目标以及现场业务兼容性仍按各自范围验收。 |
+| 操作员能人工结束目标进程，并看到这次指令的最终结果。 | **部分达到。** SQLite 集成测试覆盖主机进程实例绑定、旧 Agent 拒绝和指令状态。人工终止已有服务端和 Agent 入口。控制台未接入该动作，也无法从操作入口跟踪该次指令的终态。告警页提供的是标记和忽略。 [处置接口](../../server/alinksec-gateway/src/main/java/com/alinksec/gateway/rest/ProtectController.java#L118) · [指令测试](../../server/alinksec-bootstrap/src/test/java/com/alinksec/bootstrap/ProcessInstanceKillIntegrationTest.java) · [告警页](../../web/src/views/Alerts.vue#L65) | BKL-026。用受控进程核对前端目标选择、指令接收、执行成功、目标已变化导致拒绝和超时待确认，并验证不同结果能按同一指令查到。 |
+| 操作员能手动封禁 IP 并查看处置结果。 | **未达到。** 总体设计列有人工 IP 封禁。当前登录防护的 IP 封禁由已生效的规则触发，手动处置接口和 Agent 指令分支尚未接通此功能。 [总体要求](../01-总体架构与技术选型.md#54-实时防护链路低延迟要求) · [服务端动作](../../server/alinksec-service/src/main/java/com/alinksec/service/protect/ProtectRuleService.java#L123) · [Agent 动作](../../agent/internal/comm/comm.go#L1076) | BKL-026。按设计补齐手动入口和结果回显后，核对权限、授权目标、执行与解除、失联和失败结果。人工处置端到端小于 1 秒按 BKL-043 核对。 |
+
+本地运行防护配置、覆盖和指令面板前端测试，9/9 通过。`662ec12` 的 `ProtectionCoverageIntegrationTest` 在 SQLite 和 PostgreSQL 各 4/4 通过，SQLite 的 `ProcessInstanceKillIntegrationTest` 2/2 通过。人工处置入口的缺口来自源码核对。 [SQLite 与 Agent 日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503797) · [PostgreSQL 日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503757)
+
 ## 后续功能验收入口
 
 | 使用场景 | 计划与设计入口 | 优先核对的实际结果 |
