@@ -31,7 +31,7 @@ REV-024～027 的浏览器证据使用精确 CI 的前端构建及模拟 REST �
 | BKL-020 | WAIT_VALIDATION | 双库来源冲突和原生库切换通过。本轮复现主机列表适配丢弃已上报的内置库版本。需补逐主机版本、上报时间和更新结果，再验离线主机恢复后的收敛时间。 [功能验收](DESIGN-ACCEPTANCE.md#文件事件可选引擎与特征库增量) |
 | BKL-021／022 | OPEN | 原生等保证据在两种 Linux 架构各有 23 项执行异常，Windows Server 2022／2025 各有 2 项。拟交付系统的实际配置与人工证据待验。 [功能验收](DESIGN-ACCEPTANCE.md#合规规则包与-scap-原生核查) |
 | BKL-023 | WAIT_VALIDATION | 三平台已核对受控 Profile 的 SCC 实际输出、回执和历史证据，拟交付 Profile 和探针适用性待验。 [功能验收](DESIGN-ACCEPTANCE.md#合规规则包与-scap-原生核查) |
-| [BKL-026](backlog/BKL-026.md) | WAIT_VALIDATION | 人工结束进程缺少控制台流程，人工封禁 IP 尚未接通。配置修复提交提示和列表把排队任务显示为执行中，明细缺命令当前状态。 [状态补证](backlog/BKL-026.md#2026-12-10-配置修复列表与明细补证) |
+| [BKL-026](backlog/BKL-026.md) | WAIT_VALIDATION | 人工结束进程缺少控制台流程，人工封禁 IP 尚未接通。已实测配置修复无法区分排队、发送、接收与执行中，成功终态可查。 [状态补证](backlog/BKL-026.md#2026-12-11-配置修复从排队到完成的页面回显) |
 | BKL-032 | WAIT_VALIDATION | 四个原生环境的升级与回退各 7/7。升级页缺少按批次查看逐主机终态，真实候选的防护兼容性及断电恢复待验。 [功能验收](DESIGN-ACCEPTANCE.md#agent-升级配置恢复与断线补传) |
 | BKL-034 | WAIT_VALIDATION | 双库已核对预置原始日志批次在提交前后中断并重放去重。真实断线期间的源轮转、磁盘满和长时积压仍待按产生、接纳、丢弃、入库与检索数量对账。 [功能验收](DESIGN-ACCEPTANCE.md#来源治理与原始日志) |
 | BKL-039 | IN_PROGRESS | 双库双架构的冷恢复、新部署与中断续跑通过，已核对旧 Agent 身份和会话。跨主机异地实操及实际负载的 RPO／RTO 待验。 [功能验收](DESIGN-ACCEPTANCE.md#集中取证报表与恢复切换) |
