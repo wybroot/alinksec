@@ -27,7 +27,7 @@
 
 | 用户场景与设计要求 | 实际表现与判定 | 余项及验收条件 |
 | --- | --- | --- |
-| 保存策略后能判断每台主机实际应用的版本和逐规则生效动作。 | **部分达到。** Agent 回报应用结果，双库服务测试覆盖失败、滞后、离线、过期和同一引擎混合动作。桌面能展开逐规则状态与动作，窄屏主机卡片只显示引擎汇总。 [双库断言](../../server/alinksec-bootstrap/src/test/java/com/alinksec/bootstrap/ProtectionCoverageIntegrationTest.java) · [页面缺口](issues/REV-017.md#2026-12-10-审查结论) | BKL-010、REV-017／018。用同一组规则核对桌面与窄屏的生效结果，以及登录日志采集受阻、恢复时的状态变化。 |
+| 保存策略后能判断每台主机实际应用的版本和逐规则生效动作。 | **部分达到。** Agent 回报应用结果，双库服务测试覆盖失败、滞后、离线、过期和同一引擎混合动作。桌面能展开逐规则状态与动作，窄屏主机卡片只显示引擎汇总。主机详情在实际策略版本变化后仍显示固定值。 [双库断言](../../server/alinksec-bootstrap/src/test/java/com/alinksec/bootstrap/ProtectionCoverageIntegrationTest.java) · [窄屏证据](issues/REV-017.md#2026-12-10-审查结论) · [主机详情实测](#主机详情的版本与资源状态) | BKL-010、REV-017／018。核对主机详情与实时防护的实际应用版本、桌面与窄屏逐规则结果，以及登录日志采集受阻与恢复。 |
 | 勒索规则在 Agent 本地按配置处理，结束进程需要可信的写入者证据和进程身份。 | **原生回归通过。** Linux 双架构 fanotify 与 Windows Server 2022／2025 ETW 的原生检查均通过，覆盖写入者归因与安全响应。 [设计 §2](../05-扩展能力设计.md#2-勒索诱饵防护) · [Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503633) · [Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503782) · [Windows 2022](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503241) · [Windows 2025](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503651) | BKL-043／055。诱饵响应小于 3 秒的目标以及现场业务兼容性仍按各自范围验收。 |
 | 操作员能人工结束目标进程，并看到这次指令的最终结果。 | **部分达到。** SQLite 集成测试覆盖主机进程实例绑定、旧 Agent 拒绝和指令状态。人工终止已有服务端和 Agent 入口。控制台未接入该动作，也无法从操作入口跟踪该次指令的终态。告警页提供的是标记和忽略。 [处置接口](../../server/alinksec-gateway/src/main/java/com/alinksec/gateway/rest/ProtectController.java#L118) · [指令测试](../../server/alinksec-bootstrap/src/test/java/com/alinksec/bootstrap/ProcessInstanceKillIntegrationTest.java) · [告警页](../../web/src/views/Alerts.vue#L65) | BKL-026。用受控进程核对前端目标选择、指令接收、执行成功、目标已变化导致拒绝和超时待确认，并验证不同结果能按同一指令查到。 |
 | 操作员能手动封禁 IP 并查看处置结果。 | **未达到。** 总体设计列有人工 IP 封禁。当前登录防护的 IP 封禁由已生效的规则触发，手动处置接口和 Agent 指令分支尚未接通此功能。 [总体要求](../01-总体架构与技术选型.md#54-实时防护链路低延迟要求) · [服务端动作](../../server/alinksec-service/src/main/java/com/alinksec/service/protect/ProtectRuleService.java#L123) · [Agent 动作](../../agent/internal/comm/comm.go#L1076) | BKL-026。按设计补齐手动入口和结果回显后，核对权限、授权目标、执行与解除、失联和失败结果。人工处置端到端小于 1 秒按 BKL-043 核对。 |
@@ -102,7 +102,7 @@ CI 的报表和取证集成测试明确区分 SQLite 与 PostgreSQL。原生取�
 | 启用文件事件监控后，能看出本机正在监听、正在补查还是覆盖降级。 | **常规及受控故障场景达到。** Linux amd64／arm64、Windows Server 2022／2025 原生场景各 16/16，包括写入、目录重建、范围变更及无害样本检出回报。双库各 3/3。两架构生产页面各 6/6，显示补查、监听停滞、离线及降级计数。 | BKL-008。按现场目录与文件系统记录未覆盖范围，核对大量文件变化或队列溢出后的覆盖恢复。补查完成只表示有界遍历结束。 |
 | 配置 ClamAV 后能看到每台主机的就绪情况、错误和扫描实际版本。 | **配置后的所验流程达到。** 原生 CI 使用私有 clamd 和无害特征，覆盖扫描、压缩文件限制、隔离恢复及文件事件。双库各 2/2，两架构页面各 8/8，覆盖旧状态、主机选择、提交复查及多主机不同版本证据。 | BKL-013／014／046。现场 TLS 前置、完整特征库更新及业务文件覆盖仍待验。页面记录的 ClamAV 版本来自守护进程，完整定义的内容一致性需另行固定和确认。 |
 | 使用原生 YARA 构建和审核过的规则，能看到就绪、不可用、过期及实际规则摘要。 | **所验构建与任务链路达到。** Linux 双架构和 Windows amd64 专项作业通过实际原生 Agent 检查。双库各 2/2。两架构页面各 9/9，覆盖旧 Agent、过期、规则摘要和逐主机任务证据。默认构建会显示不支持原生 YARA。 | BKL-013／014／015。目标部署的原生 Agent 物料、审核规则集兼容性、读取预算和性能仍待照实际配置验收。 |
-| 发布内置特征库后，基库相符时增量切换，失败时回退，并可确认各主机应用版本。 | **更新机制达到所验范围，逐主机回显缺失。** 双库各 4/4。四个原生环境各 9 项重建和 8 项 Agent 检查通过，包括差量失败回退、重启与回执。安全库页面两架构各 6/6，展示发布版本和包大小。主机接口返回各自上报的库版本，但主机列表的前端适配丢弃该字段，常规主机详情也未展示。 | BKL-020。用目标版本、旧版本、离线及失败保留旧库的主机核对回显。系统应能区分当前发布版本、最后一次上报版本和上报时间，并用命令终态解释增量、全量回退或失败。 |
+| 发布内置特征库后，基库相符时增量切换，失败时回退，并可确认各主机应用版本。 | **更新机制达到所验范围，逐主机回显缺失。** 双库各 4/4。四个原生环境各 9 项重建和 8 项 Agent 检查通过，包括差量失败回退、重启与回执。安全库页面两架构各 6/6，展示发布版本和包大小。主机接口保留离线及恢复连接后上报的库版本，主机列表和详情均未显示。 [主机详情实测](#主机详情的版本与资源状态) | BKL-020。核对发布版本、逐主机上报版本及时间、增量或全量回退与失败的终态，并测量离线主机上线后的收敛时间。 |
 
 本机运行实际 `fetchHosts`，输入两个上报不同库版本的模拟 REST 记录，输出均缺少特征库版本。主机详情 API 仍提供原值。另有 20 项文档默认值检查和 2 项前端覆盖状态测试通过。 [主机查询](../../server/alinksec-service/src/main/java/com/alinksec/service/query/HostQueryService.java#L52) · [前端适配](../../web/src/api/index.js#L458) · [安全库页](../../web/src/views/Libraries.vue#L13)
 
@@ -146,9 +146,23 @@ CI 的报表和取证集成测试明确区分 SQLite 与 PostgreSQL。原生取�
 | --- | --- | --- |
 | Agent 遇到 CPU 或内存压力时，延后周期采集、限制主动扫描，压力降低后恢复。 | **所验反馈场景达到。** Linux 双架构各一次，Windows Server 2022／2025 各三个独立测试进程，每次 9/9。原生计数证据覆盖真实 CPU／RSS 压力、重新计算恢复窗口、共享读取限速、取消及采样失败。默认窗口由确定性测试覆盖。 | BKL-045。短窗原生样本使用测试进程，仍需在生产配置下测平均 CPU、常驻及扫描峰值 RSS、采集时延和业务影响。 |
 | 批量任务繁忙或暂停时继续心跳和本地保护，待回报安全事件可重放。 | **所验路径达到。** Agent 回归确认压力事件入队、心跳独立、暂停仍有效、采集与扫描争用一个槽。离线重放的业务提交与重复去重见第四轮。 | BKL-028／029／034。按真实压力、磁盘余量和长期积压核对队列接纳、丢弃及恢复后的数量。 |
-| 运维人员能解释当前采集为何延后，并区分资源退避、人工暂停和采样失败。 | **现有可见性为历史事件和指标。** Agent 上报变更原因、倍率和采样状态，并按可用性上报 CPU／RSS 指标。主机详情的实际请求仅取整机 CPU 和内存，无 Agent 当前退避或暂停状态。本机用模拟响应运行实际 `fetchHostMetrics` 确认只发出这两项查询。 | BKL-045 补运维侧验收。以压力、采样失败、手动暂停、恢复和无新数据场景核对当前状态、时间及原因。 [状态上报](../../agent/internal/comm/resources.go#L39) · [主机指标](../../web/src/api/index.js#L322) |
+| 运维人员能解释当前采集为何延后，并区分资源退避、人工暂停和采样失败。 | **现有可见性为历史事件和指标。** Agent 上报变更原因、倍率和采样状态，并按可用性上报 CPU／RSS 指标。Chromium 验证主机详情只查询整机 CPU 和内存。 [状态上报](../../agent/internal/comm/resources.go#L39) · [主机详情实测](#主机详情的版本与资源状态) | BKL-045。以压力、采样失败、手动暂停、恢复和无新数据场景核对当前状态、时间及原因。 |
 
 本机 20 项文档检查和 13 项发布门禁、平台及模拟附件测试通过。精确主线的八份资源原生记录均核对了源码 SHA 和 CI 编号。 [Linux amd64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379549585) · [Linux arm64](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379789285) · [Windows Server 2022](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379354302) · [Windows Server 2025](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16380368407)
+
+## 主机详情的版本与资源状态
+
+2026-12-11 从 `main` 的 `e73ce09` 复核，非 Markdown 文件与 CI 的 `662ec12` 一致。用 Agent 仓库的心跳、病毒库版本更新和离线状态方法驱动样例主机，以 MockMvc 捕获主机列表和详情的实际响应。SQLite 与 PostgreSQL 16 各通过 1 项观察用例，均保留主机心跳及版本。Chromium 使用 CI 前端构建重放 SQLite 响应。 [心跳写入](../../server/alinksec-service/src/main/java/com/alinksec/service/heartbeat/HeartbeatService.java#L66) · [主机查询](../../server/alinksec-service/src/main/java/com/alinksec/service/query/HostQueryService.java#L52) · [CI 前端构建](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379708448)
+
+| 阶段 | 主机接口 | 主机管理页面 |
+| --- | --- | --- |
+| 离线 | 列表与详情都保留上次上报的库版本，详情带上次策略版本及心跳 | 显示离线，列表和详情均无特征库版本，详情显示固定的策略 `v20260820` |
+| 恢复连接，库版本仍旧 | 详情中的策略版本已更新，两个接口均保留旧库版本 | 显示在线，详情依旧显示固定策略值，列表和详情均未显示旧库版本 |
+| 最新库版本已上报 | 列表与详情均返回新的库版本 | 列表和详情仍无库版本，无法从页面确认是否完成更新 |
+
+指标拦截器用 Linux amd64 原生记录的 CPU 退避倍率 2、采样失败时倍率 8、恢复正常时倍率 1 构造可用的资源指标响应。浏览器在三个场景打开详情均只请求整机 CPU 和内存两个区间查询，没有读取退避倍率和采样状态。人工暂停独立保存在 Agent 内部，主机页也没有此状态。实际离线主机的版本收敛时间、人工暂停及恢复的界面表现仍待验。 [Linux amd64 原生记录](https://github.com/wybroot/alinksec/actions/runs/48501457626/artifacts/16379549585) · [指标查询](../../web/src/api/index.js#L322) · [Agent 暂停状态](../../agent/internal/comm/comm.go#L1031)
+
+BKL-010 跟踪主机详情显示准确的 Agent 策略版本，BKL-020 跟踪逐主机特征库版本、更新时间与更新结果。BKL-045 保留退避、采样和暂停三类资源状态的回显验收。 [策略详情字段](../../web/src/views/Hosts.vue#L73) · [未解决事项](OPEN-ISSUES.md)
 
 ## 29 项验收总表
 

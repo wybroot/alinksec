@@ -28,7 +28,7 @@ REV-024～027 的浏览器证据使用精确 CI 的前端构建及模拟 REST �
 | BKL-011 | NEEDS_DECISION | Windows Server 2022／2025 的原生处置与恢复通过。现场 RDP／SMB、外部身份源及其他登录类型按启用范围验收。 [功能验收](DESIGN-ACCEPTANCE.md#本地口令检测与-windows-登录防护) |
 | BKL-012 | NEEDS_DECISION | Linux 双架构有限字典和双库结果契约通过。候选及算法更新策略、目标身份源仍待确认。 [功能验收](DESIGN-ACCEPTANCE.md#本地口令检测与-windows-登录防护) |
 | BKL-013／014 | OPEN／WAIT_VALIDATION | 受控环境的 ClamAV 和原生 YARA 已核对就绪、任务、失败与结果。交付配置、实际特征效果及业务样本上的限制仍待验。 [功能验收](DESIGN-ACCEPTANCE.md#文件事件可选引擎与特征库增量) |
-| BKL-020 | WAIT_VALIDATION | 双库来源冲突和原生库切换通过。本轮复现主机列表适配丢弃已上报的内置库版本。需补逐主机版本、上报时间和更新结果，再验离线主机恢复后的收敛时间。 [功能验收](DESIGN-ACCEPTANCE.md#文件事件可选引擎与特征库增量) |
+| BKL-020 | WAIT_VALIDATION | 双库接口能区分离线、重连后仍旧和上报新库。浏览器中列表和详情均未显示库版本，待补版本、更新时间和更新终态。 [功能验收](DESIGN-ACCEPTANCE.md#主机详情的版本与资源状态) |
 | BKL-021／022 | OPEN | 原生等保证据在两种 Linux 架构各有 23 项执行异常，Windows Server 2022／2025 各有 2 项。拟交付系统的实际配置与人工证据待验。 [功能验收](DESIGN-ACCEPTANCE.md#合规规则包与-scap-原生核查) |
 | BKL-023 | WAIT_VALIDATION | 三平台已核对受控 Profile 的 SCC 实际输出、回执和历史证据，拟交付 Profile 和探针适用性待验。 [功能验收](DESIGN-ACCEPTANCE.md#合规规则包与-scap-原生核查) |
 | [BKL-026](backlog/BKL-026.md) | WAIT_VALIDATION | 人工结束进程缺少控制台流程，人工封禁 IP 尚未接通。配置修复的派发阶段无法区分。回滚可查，超时前是否派发仍难判断，迟到成功只在明细中有人工核对提示。 [状态补证](backlog/BKL-026.md#2026-12-11-配置修复回滚超时与迟到结果) |
@@ -37,7 +37,7 @@ REV-024～027 的浏览器证据使用精确 CI 的前端构建及模拟 REST �
 | BKL-039 | IN_PROGRESS | 双库双架构的冷恢复、新部署与中断续跑通过，已核对旧 Agent 身份和会话。跨主机异地实操及实际负载的 RPO／RTO 待验。 [功能验收](DESIGN-ACCEPTANCE.md#集中取证报表与恢复切换) |
 | BKL-040 | NEEDS_DECISION | 完整检查点恢复通过，检查点之间的事务缺少连续回放。需确认允许的数据丢失量和停机时间，以及是否要求 PostgreSQL 连续 WAL 恢复。 [功能验收](DESIGN-ACCEPTANCE.md#集中取证报表与恢复切换) |
 | BKL-041 | WAIT_VALIDATION | 同宿主双副本和依赖重启通过。跨宿主、依赖高可用接入、共享卷与入口切换待验。 [功能验收](DESIGN-ACCEPTANCE.md#集中取证报表与恢复切换) |
-| BKL-045 | WAIT_VALIDATION | 八次原生资源压力与恢复检查通过。主机详情缺当前退避倍率、采样和暂停状态，现场长稳、真实规模和资源上限待验。 [功能验收](DESIGN-ACCEPTANCE.md#agent-资源自适应) |
+| BKL-045 | WAIT_VALIDATION | 八次原生资源压力与恢复检查通过。Chromium 实测主机详情只查询整机 CPU 和内存，未显示退避、采样和暂停状态。现场长稳和真实规模待验。 [功能验收](DESIGN-ACCEPTANCE.md#主机详情的版本与资源状态) |
 | BKL-054 | WAIT_VALIDATION | 已核对 v0.0.4 历史发布元数据和精确 CI。后续候选的成品与交付验收单独记账。 [29 项验收总表](DESIGN-ACCEPTANCE.md#29-项验收总表) |
 | BKL-035 | IN_PROGRESS | 单主机处置的操作者与指令可追踪，规则变更审计缺少策略同步批次与命令关联。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |
 | BKL-037 | IN_PROGRESS | PR #73 已合入，SQLite 告警回执与重试集成测试通过。双库已复现测试发送的审计故障，PostgreSQL 的告警回执与重试专项及真实机器人收信待验。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |

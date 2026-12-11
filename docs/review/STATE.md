@@ -11,7 +11,7 @@
 
 ## 当前结论
 
-- 第 1～24 项已按设计核对，按模块记录所验场景、未完成能力及验收条件。第 4 项八份原生资源记录通过，主机详情仍缺当前退避和暂停回显。 [29 项验收总表](DESIGN-ACCEPTANCE.md#29-项验收总表) · [资源自适应证据](DESIGN-ACCEPTANCE.md#agent-资源自适应)
+- 第 1～24 项已按设计核对。双库与 Chromium 实测确认，主机详情显示固定策略版本，列表和详情均缺逐主机特征库版本，详情只查询整机 CPU 和内存。 [29 项验收总表](DESIGN-ACCEPTANCE.md#29-项验收总表) · [主机详情实测](DESIGN-ACCEPTANCE.md#主机详情的版本与资源状态)
 - 累计 27 项 REV，16 项按原条件 `CLOSED`、7 项 `VERIFY`、4 项 `OPEN`。优先级累计 13 项 P1、14 项 P2。 [未解决事项](OPEN-ISSUES.md)
 - REV-024～027 已在精确 CI 前端构建上用 Chromium 和模拟响应复现，均为 `OPEN`。 [浏览器记录](evidence/2026-12-10-page-scenarios.md)
 - REV-016 保持 `VERIFY`。SQLite 和 PostgreSQL 均复现测试通知已接收、接口因审计失败报拒绝。浏览器可再次发送，投递列表无法核对原结果。 [补证与验收条件](issues/REV-016.md#2026-12-11-通知测试审计失败实测)
