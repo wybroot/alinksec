@@ -64,7 +64,7 @@ func New(workDir string, log *slog.Logger, send func(string, []*pb.LogLine) bool
 
 // SetStatusHandler registers a callback invoked after each source poll with
 // (source, path, status), where status is "reading", "missing", "unreadable",
-// "not_regular", or "cursor_invalid".
+// "not_regular", "cursor_invalid", or "delivery_blocked".
 func (c *Collector) SetStatusHandler(fn func(source, path, status string)) {
 	c.mu.Lock()
 	c.statusHandler = fn
@@ -161,6 +161,7 @@ func (c *Collector) tailFile(path, source string) {
 	if s.Generation == "" || replaced || truncated {
 		if replaced || truncated {
 			if !c.notice(path, source, "rotation_gap_possible", &s) {
+				finalStatus = "delivery_blocked"
 				return
 			}
 			s.Offset = 0
@@ -180,6 +181,7 @@ func (c *Collector) tailFile(path, source string) {
 	}
 	if s.Issue != "reading" {
 		if !c.notice(path, source, "reading", &s) {
+			finalStatus = "delivery_blocked"
 			return
 		}
 	}
@@ -258,13 +260,14 @@ func (c *Collector) tailFile(path, source string) {
 			break
 		}
 	}
+	if len(batch) > 0 && !c.send(source, batch) {
+		finalStatus = "delivery_blocked"
+		return
+	}
 	if readFailed {
 		finalStatus = "unreadable"
 	} else {
 		finalStatus = "reading"
-	}
-	if len(batch) > 0 && !c.send(source, batch) {
-		return
 	}
 	c.files[path] = s
 	c.saveState()

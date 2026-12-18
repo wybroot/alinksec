@@ -472,5 +472,48 @@ class ProtectionCoverageIntegrationTest {
         assertEquals("unavailable", rLogin.get("state"));
         assertEquals("none", rLogin.get("effective_action"));
         assertEquals("auth_log_missing", rLogin.get("issue"));
+
+        // 4. REV-018: batch admission refusal -> unavailable + auth_log_delivery_blocked;
+        //    partial blockage -> degraded + auth_log_partial_delivery_blocked; recovery -> ready/effective.
+        missingLogin.put("state", "unavailable");
+        missingLogin.put("action", "none");
+        missingLogin.put("issue", "auth_log_delivery_blocked");
+        service.heartbeat(noAuthHost, RptHeartbeat.newBuilder()
+                .setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(missingPayload))
+                .build());
+        var hBlocked = findHost(noAuthHost, "degraded");
+        assertNotNull(hBlocked);
+        assertEquals("unavailable", findEngine(hBlocked, "login").get("state"));
+        assertEquals(false, findEngine(hBlocked, "login").get("effective"));
+        assertEquals("auth_log_delivery_blocked", findEngine(hBlocked, "login").get("issue"));
+        assertEquals("auth_log_delivery_blocked", findRule(hBlocked, loginBlockId).get("issue"));
+
+        missingLogin.put("state", "degraded");
+        missingLogin.put("action", "block_ip");
+        missingLogin.put("issue", "auth_log_partial_delivery_blocked");
+        missingLogin.put("coverage_count", 2);
+        missingLogin.put("rule_actions", Map.of(loginAlertId, "alert_only", loginBlockId, "block_ip"));
+        service.heartbeat(noAuthHost, RptHeartbeat.newBuilder()
+                .setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(missingPayload))
+                .build());
+        var hPartial = findHost(noAuthHost, "degraded");
+        assertNotNull(hPartial);
+        assertEquals("degraded", findEngine(hPartial, "login").get("state"));
+        assertEquals(false, findEngine(hPartial, "login").get("effective"));
+        assertEquals("auth_log_partial_delivery_blocked", findEngine(hPartial, "login").get("issue"));
+
+        missingLogin.put("state", "ready");
+        missingLogin.put("issue", "");
+        service.heartbeat(noAuthHost, RptHeartbeat.newBuilder()
+                .setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(missingPayload))
+                .build());
+        var hRecovered = findHost(noAuthHost, "effective");
+        assertNotNull(hRecovered);
+        assertEquals("ready", findEngine(hRecovered, "login").get("state"));
+        assertEquals(true, findEngine(hRecovered, "login").get("effective"));
+        assertEquals("", findEngine(hRecovered, "login").get("issue"));
     }
 }

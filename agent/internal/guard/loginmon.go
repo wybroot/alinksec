@@ -75,8 +75,11 @@ type loginMonitorSnapshot struct {
 	ActiveRuleIDs []string
 	RuleActions   map[string]string
 	SourceReady   bool
+	SourceState   string
 	SourceIssue   string
 }
+
+const loginSourceStatusMaxAge = 30 * time.Second
 
 func newLoginMonitor(workDir string, log *slog.Logger, apply func(loginBlock, bool) error) *loginMonitor {
 	m := &loginMonitor{path: filepath.Join(workDir, "login-protection.json"), log: log,
@@ -168,17 +171,28 @@ func (m *loginMonitor) observeSourceStatus(path, status string) {
 	}
 }
 
-func (m *loginMonitor) sourceReadinessLocked() (bool, string) {
+func (m *loginMonitor) sourceReadinessLocked() (string, string) {
 	if len(m.sources) == 0 {
-		return false, "auth_log_unavailable"
+		return "unavailable", "auth_log_unavailable"
 	}
+	nowMs := m.now().UnixMilli()
+	maxAgeMs := loginSourceStatusMaxAge.Milliseconds()
+	readingFresh := 0
+	deliveryBlocked := 0
+	stalled := 0
 	hasCursorInvalid := false
 	hasUnreadable := false
 	hasNotRegular := false
 	for _, st := range m.sources {
 		switch st.Status {
 		case "reading":
-			return true, ""
+			if st.ObservedAt > 0 && nowMs-st.ObservedAt > maxAgeMs {
+				stalled++
+			} else {
+				readingFresh++
+			}
+		case "delivery_blocked":
+			deliveryBlocked++
 		case "cursor_invalid":
 			hasCursorInvalid = true
 		case "unreadable":
@@ -187,15 +201,28 @@ func (m *loginMonitor) sourceReadinessLocked() (bool, string) {
 			hasNotRegular = true
 		}
 	}
+	if readingFresh > 0 {
+		if deliveryBlocked > 0 {
+			return "degraded", "auth_log_partial_delivery_blocked"
+		}
+		if stalled > 0 {
+			return "degraded", "auth_log_partial_stalled"
+		}
+		return "ready", ""
+	}
 	switch {
+	case deliveryBlocked > 0:
+		return "unavailable", "auth_log_delivery_blocked"
+	case stalled > 0:
+		return "unavailable", "auth_log_stalled"
 	case hasCursorInvalid:
-		return false, "auth_log_cursor_invalid"
+		return "unavailable", "auth_log_cursor_invalid"
 	case hasUnreadable:
-		return false, "auth_log_unreadable"
+		return "unavailable", "auth_log_unreadable"
 	case hasNotRegular:
-		return false, "auth_log_not_regular"
+		return "unavailable", "auth_log_not_regular"
 	default:
-		return false, "auth_log_missing"
+		return "unavailable", "auth_log_missing"
 	}
 }
 
@@ -225,7 +252,7 @@ func (m *loginMonitor) snapshot() loginMonitorSnapshot {
 			ruleActions[id] = allActions[id]
 		}
 	}
-	sourceReady, sourceIssue := m.sourceReadinessLocked()
+	sourceState, sourceIssue := m.sourceReadinessLocked()
 	return loginMonitorSnapshot{
 		TotalRules:    m.totalRules,
 		EnabledRules:  len(m.rules),
@@ -233,7 +260,8 @@ func (m *loginMonitor) snapshot() loginMonitorSnapshot {
 		NeedsReset:    m.needsReset,
 		ActiveRuleIDs: ids,
 		RuleActions:   ruleActions,
-		SourceReady:   sourceReady,
+		SourceReady:   sourceState == "ready",
+		SourceState:   sourceState,
 		SourceIssue:   sourceIssue,
 	}
 }

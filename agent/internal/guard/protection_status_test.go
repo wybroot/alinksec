@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/alinksec/alinksec-agent/internal/config"
 )
@@ -178,7 +179,41 @@ func TestLoginMonitorSourceReadinessTransitions(t *testing.T) {
 	}
 	m.observeSourceStatus("/var/log/auth.log", "reading")
 	snap := m.snapshot()
-	if !snap.SourceReady || snap.SourceIssue != "" || snap.RuleActions["PR-LOGIN-A"] != "alert_only" || snap.RuleActions["PR-LOGIN-B"] != "block_ip" {
+	if !snap.SourceReady || snap.SourceState != "ready" || snap.SourceIssue != "" || snap.RuleActions["PR-LOGIN-A"] != "alert_only" || snap.RuleActions["PR-LOGIN-B"] != "block_ip" {
 		t.Fatalf("expected ready source snapshot with mixed rule actions, got %+v", snap)
+	}
+
+	// Single existing source blocked by queue refusal -> unavailable + auth_log_delivery_blocked
+	m.observeSourceStatus("/var/log/auth.log", "delivery_blocked")
+	if snap = m.snapshot(); snap.SourceReady || snap.SourceState != "unavailable" || snap.SourceIssue != "auth_log_delivery_blocked" {
+		t.Fatalf("expected auth_log_delivery_blocked when all active sources blocked, got %+v", snap)
+	}
+
+	// Two sources configured: one reading, one delivery_blocked -> degraded + auth_log_partial_delivery_blocked
+	m.observeSourceStatus("/var/log/secure", "reading")
+	if snap = m.snapshot(); snap.SourceReady || snap.SourceState != "degraded" || snap.SourceIssue != "auth_log_partial_delivery_blocked" {
+		t.Fatalf("expected partial delivery blockage degradation, got %+v", snap)
+	}
+
+	// Recovery -> ready
+	m.observeSourceStatus("/var/log/auth.log", "reading")
+	if snap = m.snapshot(); !snap.SourceReady || snap.SourceState != "ready" || snap.SourceIssue != "" {
+		t.Fatalf("expected ready after delivery recovery, got %+v", snap)
+	}
+
+	// Collector stall: advance clock past loginSourceStatusMaxAge without refresh -> unavailable + auth_log_stalled
+	base := time.Now()
+	nowVal := base
+	m.now = func() time.Time { return nowVal }
+	m.observeSourceStatus("/var/log/secure", "reading")
+	m.observeSourceStatus("/var/log/auth.log", "reading")
+	nowVal = base.Add(loginSourceStatusMaxAge + 5*time.Second)
+	if snap = m.snapshot(); snap.SourceReady || snap.SourceState != "unavailable" || snap.SourceIssue != "auth_log_stalled" {
+		t.Fatalf("expected auth_log_stalled when all sources stop refreshing, got %+v", snap)
+	}
+	// Refresh only one of two sources -> degraded + auth_log_partial_stalled
+	m.observeSourceStatus("/var/log/auth.log", "reading")
+	if snap = m.snapshot(); snap.SourceReady || snap.SourceState != "degraded" || snap.SourceIssue != "auth_log_partial_stalled" {
+		t.Fatalf("expected auth_log_partial_stalled when 1 of 2 sources refreshes, got %+v", snap)
 	}
 }

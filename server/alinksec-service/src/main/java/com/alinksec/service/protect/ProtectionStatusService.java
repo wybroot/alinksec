@@ -31,7 +31,9 @@ public class ProtectionStatusService {
             "no_watched_files", "firewall_reset_pending", "decoy_disabled", "no_decoys_deployed",
             "writer_evidence_unavailable",
             "auth_log_unavailable", "auth_log_missing", "auth_log_unreadable",
-            "auth_log_not_regular", "auth_log_cursor_invalid");
+            "auth_log_not_regular", "auth_log_cursor_invalid",
+            "auth_log_delivery_blocked", "auth_log_partial_delivery_blocked",
+            "auth_log_stalled", "auth_log_partial_stalled");
     private static final Set<String> FILTER_STATES = Set.of(
             "all", "effective", "outdated", "failed", "offline", "unsupported", "degraded", "stale", "unknown", "unavailable", "disabled");
     private static final long MAX_TIMESTAMP_MS = 4102444800000L;
