@@ -318,6 +318,19 @@ public class CommandService {
         String cmdId = cmd.getCmdId();
         try {
             for (var listener:lifecycleListeners) cmd=listener.prepareDelivery(agentId,cmd);
+        } catch (CommandLifecycleListener.CommandAlreadySatisfiedException satisfied) {
+            if (satisfied.succeeded()) {
+                if (repository.markDone(cmdId, satisfied.getMessage()) > 0) {
+                    notifyTerminal(agentId, cmdId, CommandLifecycleListener.TerminalState.DONE, satisfied.getMessage());
+                }
+            } else {
+                if (repository.markFailed(cmdId, satisfied.getMessage()) > 0) {
+                    notifyTerminal(agentId, cmdId, CommandLifecycleListener.TerminalState.FAILED, satisfied.getMessage());
+                }
+            }
+            log.info("指令业务结果已落库，收敛终态并停止重推: cmd={} succeeded={} reason={}",
+                    cmdId, satisfied.succeeded(), satisfied.getMessage());
+            return true;
         } catch (IllegalArgumentException | IllegalStateException e) {
             if (repository.markFailed(cmdId,e.getMessage())>0) notifyTerminal(agentId,cmdId,CommandLifecycleListener.TerminalState.FAILED,e.getMessage());
             log.warn("指令执行条件失效，停止派发: cmd={} reason={}",cmdId,e.getMessage());

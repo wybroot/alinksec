@@ -8,6 +8,8 @@ import org.springframework.stereotype.Repository;
 
 import java.sql.Timestamp;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -97,13 +99,19 @@ public class CommandRepository {
         // but its network write can expose the command before that commit.
         // Lock by identity including PENDING so a fast ACK waits for delivery;
         // the transitions below still reject a genuinely unsent command.
+        boolean terminal = target == ST_DONE || target == ST_FAILED;
         if (jdbc.update("""
                 UPDATE t_command SET status=status
                 WHERE cmd_id=? AND agent_id=? AND status IN (0,1,2,3)
                 """, ack.getCmdId(), agentId) != 1) {
+            if (terminal && jdbc.update("""
+                    UPDATE t_command SET status=status
+                    WHERE cmd_id=? AND agent_id=? AND status=?
+                    """, ack.getCmdId(), agentId, ST_TIMEOUT) == 1) {
+                recordLateAckAfterTimeout(agentId, ack);
+            }
             return 0;
         }
-        boolean terminal = target == ST_DONE || target == ST_FAILED;
         String result = terminal
                 ? JsonUtils.write(Map.of("code", ack.getCode(), "message", ack.getMessage()))
                 : null;
@@ -122,6 +130,44 @@ public class CommandRepository {
                 """, target, ack.getCmdId(), agentId,target);
     }
 
+    private void recordLateAckAfterTimeout(String agentId, RptAck ack) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT result FROM t_command WHERE cmd_id = ? AND agent_id = ? AND status = ?",
+                ack.getCmdId(), agentId, ST_TIMEOUT);
+        if (rows.isEmpty()) {
+            return;
+        }
+        Map<String, Object> merged = new LinkedHashMap<>();
+        Object raw = rows.getFirst().get("result");
+        if (raw != null) {
+            try {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> parsed = JsonUtils.read(String.valueOf(raw), Map.class);
+                if (parsed != null) {
+                    merged.putAll(parsed);
+                }
+            } catch (RuntimeException ignored) {
+                merged.put("reason", "ack-timeout");
+            }
+        }
+        if (merged.containsKey("late_ack")) {
+            return;
+        }
+        merged.putIfAbsent("reason", "ack-timeout");
+        merged.put("timed_out", true);
+        Map<String, Object> lateAck = new LinkedHashMap<>();
+        lateAck.put("stage", ack.getStage().name());
+        lateAck.put("code", ack.getCode());
+        lateAck.put("message", ack.getMessage());
+        lateAck.put("received_at", Instant.now().toString());
+        merged.put("late_ack", lateAck);
+        jdbc.update("""
+                UPDATE t_command
+                SET acked_at = COALESCE(acked_at, CURRENT_TIMESTAMP), result = ?
+                WHERE cmd_id = ? AND agent_id = ? AND status = ?
+                """, JsonUtils.write(merged), ack.getCmdId(), agentId, ST_TIMEOUT);
+    }
+
     /** 待超时判定的 SENT 指令：下发超过 30s 仍未 RECEIVED */
     public List<Map<String, Object>> findAckTimedout() {
         return jdbc.queryForList("""
@@ -133,6 +179,15 @@ public class CommandRepository {
 
     public Optional<Map<String, Object>> findByCmdId(String cmdId) {
         return jdbc.queryForList("SELECT * FROM t_command WHERE cmd_id = ?", cmdId).stream().findFirst();
+    }
+
+    public int markDone(String cmdId, String summary) {
+        return jdbc.update("""
+                UPDATE t_command SET status = ?, acked_at = COALESCE(acked_at, CURRENT_TIMESTAMP),
+                  finished_at = CURRENT_TIMESTAMP, result = ?
+                WHERE cmd_id = ? AND status NOT IN (?, ?, ?)
+                """, ST_DONE, JsonUtils.write(Map.of("code", 0, "message", summary == null ? "" : summary)), cmdId,
+                ST_DONE, ST_FAILED, ST_TIMEOUT);
     }
 
     public int markFailed(String cmdId, String reason) {

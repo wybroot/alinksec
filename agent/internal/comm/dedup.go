@@ -29,6 +29,7 @@ const (
 	maxDedupFileBytes            = 4 << 20
 	maxDedupAckMessageBytes      = 32 << 10
 	maxDedupCmdIDLen             = 128
+	currentDigestVersion         = 2
 	interruptedDestructiveReason = "interrupted during previous agent process; destructive replay refused pending review"
 )
 
@@ -125,6 +126,34 @@ func commandDigest(cmd *pb.Command) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// legacyCommandDigest computes the pre-PR #64 raw-proto command digest (only
+// zeroing IssuedAt) so upgraded Agents recognize prior-build journal records.
+func legacyCommandDigest(cmd *pb.Command) (string, error) {
+	if cmd == nil {
+		return "", errors.New("nil command")
+	}
+	clone, ok := proto.Clone(cmd).(*pb.Command)
+	if !ok {
+		return "", errors.New("clone command failed")
+	}
+	clone.IssuedAt = 0
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(clone)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func isVolatileLegacyKind(kind string) bool {
+	switch kind {
+	case "agent_upgrade", "signature_update", "virus_scan", "vuln_fix":
+		return true
+	default:
+		return false
+	}
+}
+
 // canonicalizeCommandPayload normalizes only volatile per-delivery transport
 // fields (short-lived download tokens, optional delta hints, remaining scan
 // budget, JSON key ordering) while keeping every target, digest, scope,
@@ -200,15 +229,16 @@ func canonicalizeFixItemPayload(itemType pb.FixItem_FixType, payload string) str
 }
 
 type dedupRecord struct {
-	ID          string          `json:"id"`
-	Kind        string          `json:"kind,omitempty"`
-	Digest      string          `json:"digest,omitempty"`
-	Destructive bool            `json:"destructive,omitempty"`
-	BootID      string          `json:"boot_id,omitempty"`
-	Stage       pb.RptAck_Stage `json:"stage"`
-	Code        int32           `json:"code,omitempty"`
-	Message     string          `json:"message,omitempty"`
-	UpdatedAt   int64           `json:"updated_at"`
+	ID            string          `json:"id"`
+	Kind          string          `json:"kind,omitempty"`
+	Digest        string          `json:"digest,omitempty"`
+	DigestVersion int             `json:"digest_version,omitempty"`
+	Destructive   bool            `json:"destructive,omitempty"`
+	BootID        string          `json:"boot_id,omitempty"`
+	Stage         pb.RptAck_Stage `json:"stage"`
+	Code          int32           `json:"code,omitempty"`
+	Message       string          `json:"message,omitempty"`
+	UpdatedAt     int64           `json:"updated_at"`
 }
 
 type dedupJournal struct {
@@ -359,6 +389,13 @@ func (d *cmdDedup) Get(cmdID string) *pb.RptAck {
 // CheckOrBegin enforces cross-process idempotency, payload-binding and
 // crash-safe destructive replay protection before command execution starts.
 func (d *cmdDedup) CheckOrBegin(cmdID string, cls commandClass, digest string) (*pb.RptAck, error) {
+	return d.CheckOrBeginWithLegacy(cmdID, cls, digest, "")
+}
+
+// CheckOrBeginWithLegacy extends CheckOrBegin with compatibility for pre-PR #64
+// journal entries (DigestVersion < 2) while strictly rejecting operation-type
+// changes and immutable field tampering on current-version entries.
+func (d *cmdDedup) CheckOrBeginWithLegacy(cmdID string, cls commandClass, digest, legacyDigest string) (*pb.RptAck, error) {
 	if cmdID == "" || len(cmdID) > maxDedupCmdIDLen {
 		return nil, errCommandInvalidID
 	}
@@ -367,17 +404,47 @@ func (d *cmdDedup) CheckOrBegin(cmdID string, cls commandClass, digest string) (
 
 	nowMs := d.now().UnixMilli()
 	if entry, exists := d.entries[cmdID]; exists {
-		if entry.record.Digest != "" && digest != "" && entry.record.Digest != digest {
-			return nil, errCommandPayloadConflict
+		if entry.record.Digest != "" && digest != "" {
+			if entry.record.DigestVersion >= currentDigestVersion {
+				if entry.record.Digest != digest {
+					return nil, errCommandPayloadConflict
+				}
+			} else {
+				// Legacy journal entry (written before canonical digest v2).
+				if (entry.record.Kind != "" && cls.kind != "" && entry.record.Kind != cls.kind) ||
+					entry.record.Destructive != cls.destructive {
+					return nil, errCommandPayloadConflict
+				}
+				exactLegacyMatch := entry.record.Digest == digest || (legacyDigest != "" && entry.record.Digest == legacyDigest)
+				volatileLegacyEntry := isVolatileLegacyKind(entry.record.Kind)
+				if !exactLegacyMatch && !volatileLegacyEntry {
+					return nil, errCommandPayloadConflict
+				}
+			}
 		}
 		order := d.orderFor(entry.record.Destructive)
 		if terminalRecord(entry.record) || entry.record.BootID == d.bootID {
+			if entry.record.DigestVersion < currentDigestVersion && digest != "" {
+				prev := entry.record
+				entry.record.Digest = digest
+				entry.record.DigestVersion = currentDigestVersion
+				if d.path != "" {
+					if err := d.persistLocked(); err != nil {
+						entry.record = prev
+						return nil, err
+					}
+				}
+			}
 			order.MoveToBack(entry.elem)
 			return recordToAck(entry.record), nil
 		}
 		// Previous agent process terminated mid-flight.
 		if entry.record.Destructive || cls.destructive {
 			prev := entry.record
+			if digest != "" {
+				entry.record.Digest = digest
+				entry.record.DigestVersion = currentDigestVersion
+			}
 			entry.record.BootID = d.bootID
 			entry.record.Stage = pb.RptAck_FAILED
 			entry.record.Code = 1
@@ -391,6 +458,10 @@ func (d *cmdDedup) CheckOrBegin(cmdID string, cls commandClass, digest string) (
 			return recordToAck(entry.record), nil
 		}
 		// Non-destructive commands interrupted mid-flight before terminal ACK may re-run cleanly.
+		if digest != "" {
+			entry.record.Digest = digest
+			entry.record.DigestVersion = currentDigestVersion
+		}
 		entry.record.BootID = d.bootID
 		entry.record.Stage = pb.RptAck_RUNNING
 		entry.record.Code = 0
@@ -411,13 +482,14 @@ func (d *cmdDedup) CheckOrBegin(cmdID string, cls commandClass, digest string) (
 	}
 
 	rec := dedupRecord{
-		ID:          cmdID,
-		Kind:        cls.kind,
-		Digest:      digest,
-		Destructive: cls.destructive,
-		BootID:      d.bootID,
-		Stage:       pb.RptAck_RUNNING,
-		UpdatedAt:   nowMs,
+		ID:            cmdID,
+		Kind:          cls.kind,
+		Digest:        digest,
+		DigestVersion: currentDigestVersion,
+		Destructive:   cls.destructive,
+		BootID:        d.bootID,
+		Stage:         pb.RptAck_RUNNING,
+		UpdatedAt:     nowMs,
 	}
 	order := d.orderFor(cls.destructive)
 	elem := order.PushBack(cmdID)
@@ -430,6 +502,51 @@ func (d *cmdDedup) CheckOrBegin(cmdID string, cls commandClass, digest string) (
 		}
 	}
 	return nil, nil
+}
+
+// ReconcileInterrupted transitions any non-terminal destructive records from a
+// previous Agent process (that are not owned by a dedicated ledger) to FAILED
+// and returns their ACKs so the Agent proactively notifies the server on reconnect.
+func (d *cmdDedup) ReconcileInterrupted(skip func(cmdID, kind string) bool) ([]*pb.RptAck, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	nowMs := d.now().UnixMilli()
+	type rollbackItem struct {
+		entry *dedupEntry
+		prev  dedupRecord
+	}
+	var changed []rollbackItem
+	var acks []*pb.RptAck
+	for el := d.protectedOrder.Front(); el != nil; el = el.Next() {
+		id := el.Value.(string)
+		entry, ok := d.entries[id]
+		if !ok || !entry.record.Destructive || terminalRecord(entry.record) || entry.record.BootID == d.bootID {
+			continue
+		}
+		if skip != nil && skip(entry.record.ID, entry.record.Kind) {
+			continue
+		}
+		changed = append(changed, rollbackItem{entry: entry, prev: entry.record})
+		entry.record.BootID = d.bootID
+		entry.record.Stage = pb.RptAck_FAILED
+		entry.record.Code = 1
+		entry.record.Message = interruptedDestructiveReason
+		entry.record.UpdatedAt = nowMs
+		acks = append(acks, recordToAck(entry.record))
+	}
+	if len(changed) == 0 {
+		return nil, nil
+	}
+	if d.path != "" {
+		if err := d.persistLocked(); err != nil {
+			for _, item := range changed {
+				item.entry.record = item.prev
+			}
+			return nil, err
+		}
+	}
+	return acks, nil
 }
 
 // Put 记录指令的最近 ACK（终态不可被非终态覆盖），超容量按桶淘汰。

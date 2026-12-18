@@ -47,12 +47,16 @@ public class PackageRepairCommandGuard implements CommandLifecycleListener {
         if (command.getVulnFix().getFixesCount()==0
                 || command.getVulnFix().getFixesList().stream().anyMatch(f -> f.getType()!=FixItem.FixType.CONFIG))
             throw new IllegalArgumentException("配置修复任务不能混入软件包或更新项");
-        if (!Integer.valueOf(1).equals(asInt(task.get("status"))))
+        if (!Integer.valueOf(1).equals(asInt(task.get("status")))) {
+            throwIfBoundRecordsSatisfied(taskId, agentId, command.getCmdId(), "baseline_item", "配置修复结果已入库确认");
             throw new IllegalArgumentException("配置修复任务未处于执行状态，停止派发和重推");
+        }
         if (task.get("started_at")==null) throw new IllegalArgumentException("配置修复任务缺少派发时间");
         Instant deadline=database.readOffsetDateTime(task.get("started_at")).toInstant().plus(Duration.ofMinutes(30));
-        if (!Instant.now().isBefore(deadline))
+        if (!Instant.now().isBefore(deadline)) {
+            throwIfBoundRecordsSatisfied(taskId, agentId, command.getCmdId(), "baseline_item", "配置修复结果已入库确认");
             throw new IllegalArgumentException("配置修复任务已超过 30 分钟派发窗口，停止派发和重推");
+        }
         var rebuilt=command.getVulnFix().toBuilder().clearFixes();
         for (var item:command.getVulnFix().getFixesList()) {
             var records=jdbc.queryForList(
@@ -66,7 +70,10 @@ public class PackageRepairCommandGuard implements CommandLifecycleListener {
             payload.put("dispatch_deadline_unix_ms",deadline.toEpochMilli());
             rebuilt.addFixes(item.toBuilder().setPayload(JsonUtils.write(payload)));
         }
-        if (rebuilt.getFixesCount()==0) throw new IllegalArgumentException("所有配置修复项已结束，不重复执行");
+        if (rebuilt.getFixesCount()==0) {
+            throwIfBoundRecordsSatisfied(taskId, agentId, command.getCmdId(), "baseline_item", "配置修复结果已入库确认");
+            throw new IllegalArgumentException("所有配置修复项已结束，不重复执行");
+        }
         return command.toBuilder().setVulnFix(rebuilt).build();
     }
 
@@ -77,14 +84,19 @@ public class PackageRepairCommandGuard implements CommandLifecycleListener {
         if (!Integer.valueOf(1).equals(asInt(task.get("status")))
                 || !DatabaseDialect.readBoolean(task.get("approved")) || task.get("approved_by")==null
                 || !task.get("approved_by").equals(task.get("approver_id"))
-                || !Integer.valueOf(1).equals(asInt(task.get("user_status"))) || !List.of("admin","operator").contains(task.get("role")))
+                || !Integer.valueOf(1).equals(asInt(task.get("user_status"))) || !List.of("admin","operator").contains(task.get("role"))) {
+            throwIfBoundRecordsSatisfied(taskId, agentId, command.getCmdId(), null, "软件包修复结果已入库确认");
             throw new IllegalArgumentException("任务未处于有效审批执行状态，停止派发和重推");
+        }
         Instant now=Instant.now();
         if (task.get("started_at")==null) throw new IllegalArgumentException("任务没有持久化派发时间");
         Instant deadline=database.readOffsetDateTime(task.get("started_at")).toInstant().plus(Duration.ofMinutes(30));
         if (task.get("window_start")!=null && now.isBefore(database.readOffsetDateTime(task.get("window_start")).toInstant())) throw new IllegalArgumentException("尚未进入维护窗口");
         if (task.get("window_end")!=null && database.readOffsetDateTime(task.get("window_end")).toInstant().isBefore(deadline)) deadline=database.readOffsetDateTime(task.get("window_end")).toInstant();
-        if (!now.isBefore(deadline)) throw new IllegalArgumentException("任务或维护窗口已经过期，停止派发和重推");
+        if (!now.isBefore(deadline)) {
+            throwIfBoundRecordsSatisfied(taskId, agentId, command.getCmdId(), null, "软件包修复结果已入库确认");
+            throw new IllegalArgumentException("任务或维护窗口已经过期，停止派发和重推");
+        }
         var rebuilt=command.getVulnFix().toBuilder().clearFixes();
         for (var item:command.getVulnFix().getFixesList()) {
             boolean windows=item.getType()==FixItem.FixType.WINDOWS_UPDATE;
@@ -106,8 +118,37 @@ public class PackageRepairCommandGuard implements CommandLifecycleListener {
             payload.put("dispatch_deadline_unix_ms",deadline.toEpochMilli());
             rebuilt.addFixes(item.toBuilder().setPayload(JsonUtils.write(payload)));
         }
-        if (rebuilt.getFixesCount()==0) throw new IllegalArgumentException("所有修复项已结束，不重复安装");
+        if (rebuilt.getFixesCount()==0) {
+            throwIfBoundRecordsSatisfied(taskId, agentId, command.getCmdId(), null, "软件包修复结果已入库确认");
+            throw new IllegalArgumentException("所有修复项已结束，不重复安装");
+        }
         return command.toBuilder().setVulnFix(rebuilt).build();
+    }
+
+    private void throwIfBoundRecordsSatisfied(long taskId, String agentId, String cmdId, String refType, String message) {
+        List<Map<String, Object>> rows = refType != null
+                ? jdbc.queryForList("SELECT status FROM t_fix_record WHERE task_id=? AND agent_id=? AND command_id=? AND ref_type=?",
+                        taskId, agentId, cmdId, refType)
+                : jdbc.queryForList("SELECT status FROM t_fix_record WHERE task_id=? AND agent_id=? AND command_id=?",
+                        taskId, agentId, cmdId);
+        if (rows.isEmpty()) {
+            return;
+        }
+        boolean allTerminal = true;
+        boolean allSucceeded = true;
+        for (Map<String, Object> row : rows) {
+            Integer st = asInt(row.get("status"));
+            if (st == null || st == 0) {
+                allTerminal = false;
+                break;
+            }
+            if (!List.of(1, 4, 6, 7).contains(st)) {
+                allSucceeded = false;
+            }
+        }
+        if (allTerminal && allSucceeded) {
+            throw new CommandAlreadySatisfiedException(true, message);
+        }
     }
 
     @Override public void beforeAck(String agentId,String cmdId) {

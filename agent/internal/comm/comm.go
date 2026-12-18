@@ -125,6 +125,8 @@ type Client struct {
 	reconnectMu    sync.Mutex
 	reconnectFn    func()
 	rotateCertLock sync.Mutex
+	receiptAckMu   sync.Mutex
+	receiptAcked   map[string]struct{}
 }
 
 // New 创建通信客户端（加载本地状态与离线队列）
@@ -541,6 +543,9 @@ func (c *Client) runChannelOnce(ctx context.Context) error {
 
 	c.log.Info("主通道已建立", "agent_id", c.state.AgentID)
 
+	// 主动上报上一进程中途崩溃/退出导致的未终态破坏性指令（如专用事务建立前的升级中断）
+	c.reconcileInterruptedCommands()
+
 	// 连接建立后触发一次资产采集（受最小间隔约束，防止连接抖动重复采集）
 	c.triggerCollect(nil)
 
@@ -558,6 +563,7 @@ func (c *Client) runChannelOnce(ctx context.Context) error {
 				c.receiptsSupported.Store(true)
 				if receipt.GetReportId() != "" {
 					c.queue.Receipt(receipt.GetReportId())
+					c.noteReportReceipt(receipt.GetReportId())
 				}
 				continue
 			}
@@ -836,6 +842,63 @@ func (c *Client) wrapAck(a *pb.RptAck) *pb.Report {
 	}
 }
 
+func (c *Client) noteReportReceipt(reportID string) {
+	if reportID == "" {
+		return
+	}
+	c.receiptAckMu.Lock()
+	defer c.receiptAckMu.Unlock()
+	if c.receiptAcked == nil {
+		c.receiptAcked = make(map[string]struct{})
+	}
+	if len(c.receiptAcked) >= 4096 {
+		clear(c.receiptAcked)
+	}
+	c.receiptAcked[reportID] = struct{}{}
+}
+
+func (c *Client) hasReportReceipt(reportID string) bool {
+	if reportID == "" {
+		return false
+	}
+	c.receiptAckMu.Lock()
+	defer c.receiptAckMu.Unlock()
+	_, ok := c.receiptAcked[reportID]
+	return ok
+}
+
+func (c *Client) reconcileInterruptedCommands() {
+	if c.dedup == nil {
+		return
+	}
+	acks, err := c.dedup.ReconcileInterrupted(func(cmdID, kind string) bool {
+		if kind == "agent_upgrade" {
+			result, pending, err := upgrade.CommandState(c.workDir, cmdID)
+			if err != nil || result != nil || pending {
+				return true
+			}
+		}
+		if kind == "protect_isolate_host" || kind == "protect_restore_isolation" {
+			previous, err := isolation.CommandState(c.workDir, cmdID)
+			if err != nil || previous != nil {
+				return true
+			}
+		}
+		return false
+	})
+	if err != nil {
+		if c.log != nil {
+			c.log.Error("核对中断的破坏性指令失败", "err", err)
+		}
+		return
+	}
+	for _, ack := range acks {
+		r := c.wrapAck(ack)
+		r.ReportId = "interrupted-" + ack.GetCmdId()
+		c.persistReport(r)
+	}
+}
+
 // handleCommand 指令处理：幂等去重（§3.2 + BKL-025 持久防重放）→ 执行 → 产出并持久保存 ACK
 func (c *Client) handleCommand(cmd *pb.Command, sendCh chan<- *pb.Report, sctx context.Context) []*pb.RptAck {
 	if cmd.GetCmdId() == "" {
@@ -880,7 +943,8 @@ func (c *Client) handleCommand(cmd *pb.Command, sendCh chan<- *pb.Report, sctx c
 	if err != nil {
 		return []*pb.RptAck{{CmdId: cmd.GetCmdId(), Stage: pb.RptAck_FAILED, Code: 1, Message: "invalid command payload"}}
 	}
-	if prev, err := c.dedup.CheckOrBegin(cmd.GetCmdId(), cls, digest); err != nil {
+	legacyDigest, _ := legacyCommandDigest(cmd)
+	if prev, err := c.dedup.CheckOrBeginWithLegacy(cmd.GetCmdId(), cls, digest, legacyDigest); err != nil {
 		msg := "command_dedup_persistence_failed"
 		if errors.Is(err, errCommandPayloadConflict) {
 			msg = "command_id_payload_conflict"
