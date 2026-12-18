@@ -32,9 +32,16 @@ import java.util.UUID;
 public class NotifyService {
 
     private static final Logger log = LoggerFactory.getLogger(NotifyService.class);
+    public static final String TEST_DELIVERY_PREFIX = "TEST-";
     private static final int MAX_RESPONSE_BYTES = 8192;
     private static final int MAX_ATTEMPTS = 5;
-    private static final Set<String> DELIVERY_STATUSES = Set.of("delivered", "retrying", "rate_limited", "exhausted");
+    private static final Set<String> DELIVERY_STATUSES = Set.of(
+            "delivered", "retrying", "rate_limited", "exhausted", "pending_verification", "rejected");
+
+    public record TestDeliveryIntent(long deliveryId, String testId, long channelId, String channelName,
+                                     String provider, String webhookUrl, String recipientLabel) {}
+
+    public record RetryDeliveryIntent(long deliveryId, String alertNo) {}
 
     private final JdbcTemplate jdbc;
     @org.springframework.beans.factory.annotation.Autowired
@@ -158,6 +165,10 @@ public class NotifyService {
     }
 
     public Map<String, Object> listDeliveries(Long channelId, String status, int page, int size) {
+        return listDeliveries(channelId, status, null, page, size);
+    }
+
+    public Map<String, Object> listDeliveries(Long channelId, String status, String testId, int page, int size) {
         int safePage = Math.max(1, page);
         int safeSize = Math.max(1, Math.min(size, 100));
         StringBuilder where = new StringBuilder(" WHERE 1=1");
@@ -174,13 +185,24 @@ public class NotifyService {
             where.append(" AND d.delivery_status = ?");
             args.add(normalizedStatus);
         }
+        String normalizedTestId = testId == null ? "" : testId.trim();
+        if (!normalizedTestId.isEmpty()) {
+            where.append(" AND d.alert_no = ?");
+            args.add(normalizedTestId);
+        }
         String cond = where.toString();
         Long total = jdbc.queryForObject("SELECT count(*) FROM t_alert_notify_delivery d" + cond, Long.class, args.toArray());
         List<Object> pageArgs = new ArrayList<>(args);
         pageArgs.add(safeSize);
         pageArgs.add(PageBounds.offset(safePage, safeSize));
         List<Map<String, Object>> list = jdbc.queryForList("""
-                SELECT d.id, d.alert_no, d.channel_id, c.name AS channel_name, c.provider,
+                SELECT d.id, d.alert_no,
+                       CASE WHEN d.alert_no LIKE 'TEST-%' THEN 'test' ELSE 'alert' END AS delivery_kind,
+                       CASE WHEN d.alert_no LIKE 'TEST-%' THEN d.alert_no ELSE NULL END AS test_id,
+                       (SELECT al.username FROM t_audit_log al
+                        WHERE al.command_id = d.alert_no AND al.action = 'notify_channel_test'
+                        ORDER BY al.id DESC LIMIT 1) AS operator,
+                       d.channel_id, c.name AS channel_name, c.provider,
                        a.title AS alert_title, d.attempts, d.delivery_status, d.http_status,
                        d.receipt_code, d.receipt_excerpt, d.last_error, d.attempted_at, d.delivered_at,
                        d.next_attempt_at
@@ -194,7 +216,9 @@ public class NotifyService {
                 SELECT COALESCE(SUM(CASE WHEN delivery_status = 'delivered' THEN 1 ELSE 0 END), 0) AS delivered,
                        COALESCE(SUM(CASE WHEN delivery_status = 'retrying' THEN 1 ELSE 0 END), 0) AS retrying,
                        COALESCE(SUM(CASE WHEN delivery_status = 'rate_limited' THEN 1 ELSE 0 END), 0) AS rate_limited,
-                       COALESCE(SUM(CASE WHEN delivery_status = 'exhausted' THEN 1 ELSE 0 END), 0) AS exhausted
+                       COALESCE(SUM(CASE WHEN delivery_status = 'exhausted' THEN 1 ELSE 0 END), 0) AS exhausted,
+                       COALESCE(SUM(CASE WHEN delivery_status = 'pending_verification' THEN 1 ELSE 0 END), 0) AS pending_verification,
+                       COALESCE(SUM(CASE WHEN delivery_status = 'rejected' THEN 1 ELSE 0 END), 0) AS rejected
                 FROM t_alert_notify_delivery
                 """);
         return Map.of(
@@ -203,7 +227,31 @@ public class NotifyService {
                 "summary", counts);
     }
 
-    public Map<String, Object> retryDelivery(long deliveryId) {
+    public Map<String, Object> getTestDelivery(String testId) {
+        String normalized = testId == null ? "" : testId.trim();
+        if (normalized.isEmpty() || !normalized.startsWith(TEST_DELIVERY_PREFIX)) {
+            throw new IllegalArgumentException("无效的通道测试编号");
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT d.id, d.alert_no, 'test' AS delivery_kind, d.alert_no AS test_id,
+                       (SELECT al.username FROM t_audit_log al
+                        WHERE al.command_id = d.alert_no AND al.action = 'notify_channel_test'
+                        ORDER BY al.id DESC LIMIT 1) AS operator,
+                       d.channel_id, c.name AS channel_name, c.provider,
+                       d.attempts, d.delivery_status, d.http_status,
+                       d.receipt_code, d.receipt_excerpt, d.last_error, d.attempted_at, d.delivered_at
+                FROM t_alert_notify_delivery d
+                LEFT JOIN t_notify_channel c ON c.id = d.channel_id
+                WHERE d.alert_no = ?
+                ORDER BY d.id DESC LIMIT 1
+                """, normalized);
+        if (rows.isEmpty()) {
+            throw new IllegalArgumentException("未找到对应的测试投递记录");
+        }
+        return rows.getFirst();
+    }
+
+    public RetryDeliveryIntent prepareRetryDelivery(long deliveryId) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT id, alert_no, channel_id, delivered_at FROM t_alert_notify_delivery WHERE id = ?
                 """, deliveryId);
@@ -211,18 +259,27 @@ public class NotifyService {
             throw new IllegalArgumentException("通知投递记录不存在");
         }
         Map<String, Object> row = rows.getFirst();
+        String alertNo = (String) row.get("alert_no");
+        if (alertNo != null && alertNo.startsWith(TEST_DELIVERY_PREFIX)) {
+            throw new IllegalArgumentException("通道测试记录不支持告警重试，请重新发起通道测试");
+        }
         if (row.get("delivered_at") != null) {
             throw new IllegalArgumentException("该通知已确认送达，无需重新投递");
         }
-        String alertNo = (String) row.get("alert_no");
         jdbc.update("""
                 UPDATE t_alert_notify_delivery
                 SET attempts = 0, next_attempt_at = 0, lease_until = 0, claim_token = '', delivery_status = 'retrying'
                 WHERE id = ? AND delivered_at IS NULL
                 """, deliveryId);
-        onAlert(alertNo);
+        return new RetryDeliveryIntent(deliveryId, alertNo);
+    }
+
+    public Map<String, Object> completeRetryDelivery(RetryDeliveryIntent intent) {
+        onAlert(intent.alertNo());
         return jdbc.queryForMap("""
-                SELECT d.id, d.alert_no, d.channel_id, c.name AS channel_name, c.provider,
+                SELECT d.id, d.alert_no,
+                       CASE WHEN d.alert_no LIKE 'TEST-%' THEN 'test' ELSE 'alert' END AS delivery_kind,
+                       d.channel_id, c.name AS channel_name, c.provider,
                        a.title AS alert_title, d.attempts, d.delivery_status, d.http_status,
                        d.receipt_code, d.receipt_excerpt, d.last_error, d.attempted_at, d.delivered_at,
                        d.next_attempt_at
@@ -230,32 +287,128 @@ public class NotifyService {
                 LEFT JOIN t_notify_channel c ON c.id = d.channel_id
                 LEFT JOIN t_alert a ON a.alert_no = d.alert_no
                 WHERE d.id = ?
-                """, deliveryId);
+                """, intent.deliveryId());
     }
 
-    public Map<String, Object> testChannel(Map<String, Object> channel, String recipientLabel) {
+    public Map<String, Object> retryDelivery(long deliveryId) {
+        return completeRetryDelivery(prepareRetryDelivery(deliveryId));
+    }
+
+    /** 在关键审计事务内持久化测试发送意图，审计失败时与事务一并回滚且不发起外部请求。 */
+    public TestDeliveryIntent prepareTestChannel(Map<String, Object> channel, String recipientLabel) {
+        if (channel == null || !(channel.get("id") instanceof Number channelIdNum)) {
+            throw new IllegalArgumentException("通知通道不存在");
+        }
+        long channelId = channelIdNum.longValue();
         String name = String.valueOf(channel.get("name"));
         String provider = WebhookReceiptVerifier.normalizeProvider((String) channel.get("provider"));
         String url = String.valueOf(channel.get("webhook_url"));
         String label = recipientLabel == null || recipientLabel.isBlank() ? name : recipientLabel.trim();
-        String title = "[ALinkSec 通道测试] 接收方确认：" + label;
+        if (label.length() > 120) {
+            label = label.substring(0, 120);
+        }
+        String testId = TEST_DELIVERY_PREFIX + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
+        Long deliveryId = jdbc.queryForObject("""
+                INSERT INTO t_alert_notify_delivery (
+                    alert_no, channel_id, attempts, attempted_at, delivery_status, receipt_excerpt, last_error
+                ) VALUES (?, ?, 0, CURRENT_TIMESTAMP, 'pending_verification', ?, 'pending_delivery')
+                RETURNING id
+                """, Long.class, testId, channelId, "recipient=" + label);
+        if (deliveryId == null) {
+            throw new IllegalStateException("测试投递意图写入失败");
+        }
+        return new TestDeliveryIntent(deliveryId, testId, channelId, name, provider, url, label);
+    }
+
+    /** 在关键审计与测试意图提交成功后向外部接收方发送测试消息，并回填实际回执。 */
+    public Map<String, Object> executeTestChannel(TestDeliveryIntent intent, String operator) {
+        String title = "[ALinkSec 通道测试] 接收方确认：" + intent.recipientLabel();
         Map<String, Object> details = Map.of(
                 "type", "channel_connectivity_test",
-                "channelId", channel.get("id"),
-                "provider", provider,
-                "recipient", label);
-        String payload = WebhookReceiptVerifier.buildPayload(provider, title, details);
-        String idempotency = "test-" + UUID.randomUUID();
-        WebhookReceiptVerifier.ReceiptResult result = send(url, payload, name, provider, idempotency);
+                "testId", intent.testId(),
+                "channelId", intent.channelId(),
+                "provider", intent.provider(),
+                "recipient", intent.recipientLabel());
+        String payload = WebhookReceiptVerifier.buildPayload(intent.provider(), title, details);
+        WebhookReceiptVerifier.ReceiptResult result = send(
+                intent.webhookUrl(), payload, intent.channelName(), intent.provider(), intent.testId());
+
+        String deliveryStatus;
+        if (result.accepted()) {
+            deliveryStatus = "delivered";
+        } else if (result.rateLimited()) {
+            deliveryStatus = "rate_limited";
+        } else if ("WEBHOOK_TIMEOUT".equals(result.receiptCode())) {
+            deliveryStatus = "pending_verification";
+        } else {
+            deliveryStatus = "rejected";
+        }
+
+        boolean receiptPersisted = true;
+        String effectiveStatus = deliveryStatus;
+        String effectiveError = result.error();
+        try {
+            persistTestReceipt(intent, result, deliveryStatus);
+        } catch (RuntimeException ex) {
+            receiptPersisted = false;
+            effectiveStatus = "pending_verification";
+            effectiveError = "receipt_persistence_failed";
+            log.warn("通道测试回执持久化失败: testId={} channelId={} type={}",
+                    intent.testId(), intent.channelId(), ex.getClass().getSimpleName());
+        }
+
+        boolean verificationRequired = "pending_verification".equals(effectiveStatus) || !receiptPersisted;
         Map<String, Object> out = new HashMap<>();
-        out.put("accepted", result.accepted());
+        out.put("testId", intent.testId());
+        out.put("deliveryId", intent.deliveryId());
+        out.put("channelId", intent.channelId());
+        out.put("channelName", intent.channelName());
+        out.put("operator", operator);
+        out.put("recipient", intent.recipientLabel());
+        out.put("deliveryKind", "test");
+        out.put("deliveryStatus", effectiveStatus);
+        out.put("accepted", receiptPersisted && result.accepted());
+        out.put("observedAccepted", result.accepted());
         out.put("rateLimited", result.rateLimited());
-        out.put("provider", provider);
+        out.put("provider", intent.provider());
         out.put("httpStatus", result.httpStatus());
         out.put("receiptCode", result.receiptCode());
         out.put("receiptExcerpt", result.receiptExcerpt());
-        out.put("error", result.error());
+        out.put("error", effectiveError);
+        out.put("receiptPersisted", receiptPersisted);
+        out.put("verificationRequired", verificationRequired);
         return out;
+    }
+
+    protected void persistTestReceipt(TestDeliveryIntent intent, WebhookReceiptVerifier.ReceiptResult result,
+                                      String deliveryStatus) {
+        int updated = jdbc.update("""
+                UPDATE t_alert_notify_delivery
+                SET attempts = 1,
+                    attempted_at = CURRENT_TIMESTAMP,
+                    delivered_at = CASE WHEN ? = 1 THEN CURRENT_TIMESTAMP ELSE NULL END,
+                    delivery_status = ?,
+                    http_status = ?,
+                    receipt_code = ?,
+                    receipt_excerpt = ?,
+                    last_error = ?
+                WHERE id = ? AND alert_no = ?
+                """,
+                result.accepted() ? 1 : 0,
+                deliveryStatus,
+                result.httpStatus() > 0 ? result.httpStatus() : null,
+                result.receiptCode(),
+                result.receiptExcerpt(),
+                result.error(),
+                intent.deliveryId(),
+                intent.testId());
+        if (updated != 1) {
+            throw new IllegalStateException("测试投递记录不存在或已被修改");
+        }
+    }
+
+    public Map<String, Object> testChannel(Map<String, Object> channel, String recipientLabel) {
+        return executeTestChannel(prepareTestChannel(channel, recipientLabel), null);
     }
 
     private void markCompleteIfDelivered(String alertNo) {

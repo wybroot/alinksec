@@ -987,7 +987,7 @@ export function testNotifyChannel(id, body) {
   return post(`/api/notify/channels/${encodeURIComponent(id)}/test`, body)
 }
 
-export function fetchNotifyDeliveries({ channelId = '', status = '', page = 1, size = 20 } = {}) {
+export function fetchNotifyDeliveries({ channelId = '', status = '', testId = '', page = 1, size = 20 } = {}) {
   const params = new URLSearchParams({
     page: String(Math.max(1, Number(page) || 1)),
     size: String(Math.max(1, Math.min(Number(size) || 20, 100))),
@@ -998,7 +998,14 @@ export function fetchNotifyDeliveries({ channelId = '', status = '', page = 1, s
   if (status && String(status).trim()) {
     params.set('status', String(status).trim())
   }
+  if (testId && String(testId).trim()) {
+    params.set('testId', String(testId).trim())
+  }
   return get(`/api/notify/deliveries?${params.toString()}`)
+}
+
+export function fetchNotifyTestDelivery(testId) {
+  return get(`/api/notify/deliveries/test/${encodeURIComponent(String(testId || '').trim())}`)
 }
 
 export function retryNotifyDelivery(id) {

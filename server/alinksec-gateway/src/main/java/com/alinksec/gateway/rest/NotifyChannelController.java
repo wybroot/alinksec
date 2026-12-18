@@ -82,17 +82,17 @@ public class NotifyChannelController {
         if (!Boolean.TRUE.equals(safeBody.get("recipientConfirmed"))) {
             throw new IllegalArgumentException("发送测试前请先确认测试接收方");
         }
+        if (notifyService == null) {
+            throw new IllegalStateException("通知投递服务不可用");
+        }
         String recipient = safeBody.get("recipient") == null ? "" : String.valueOf(safeBody.get("recipient")).trim();
-        Map<String, Object> result = AuditContext.runCritical(auditService, request,
+        NotifyService.TestDeliveryIntent intent = AuditContext.runCritical(auditService, request,
                 "notify_channel_test", "notify_channel", String.valueOf(id), null,
-                () -> {
-                    if (notifyService == null) {
-                        throw new IllegalStateException("通知投递服务不可用");
-                    }
-                    return notifyService.testChannel(channels.findById(id), recipient);
-                },
-                null, null,
-                res -> res == null ? null : "accepted=" + res.get("accepted") + ",code=" + res.get("receiptCode"));
+                () -> notifyService.prepareTestChannel(channels.findById(id), recipient),
+                null,
+                NotifyService.TestDeliveryIntent::testId,
+                created -> "testId=" + created.testId() + ",recipient=" + created.recipientLabel());
+        Map<String, Object> result = notifyService.executeTestChannel(intent, AuditContext.actorUsername(request));
         return ApiResult.ok(result);
     }
 }

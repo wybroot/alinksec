@@ -48,7 +48,7 @@ public class ClusterConsoleService {
                     FROM t_cluster_ingress WHERE state='dead' ORDER BY sequence_id DESC LIMIT 100
                     """));
             result.put("malformedHints",rabbit.malformedHints());
-            result.put("failedNotifications",jdbc.queryForObject("SELECT COUNT(*) FROM t_alert_notify_delivery WHERE delivered_at IS NULL AND attempts>=5",Long.class));
+            result.put("failedNotifications",jdbc.queryForObject("SELECT COUNT(*) FROM t_alert_notify_delivery WHERE delivered_at IS NULL AND attempts>=5 AND alert_no NOT LIKE 'TEST-%'",Long.class));
             return result;
         });
     }

@@ -7,12 +7,13 @@ import { fileURLToPath } from 'node:url'
 import {
   testNotifyChannel,
   fetchNotifyDeliveries,
+  fetchNotifyTestDelivery,
   retryNotifyDelivery,
 } from '../src/api/index.js'
 
 const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-test('System.vue loads deliveries only on notify tab switch and exposes provider & receipt controls', () => {
+test('System.vue loads deliveries only on notify tab switch and exposes provider, receipt & testId tracking controls', () => {
   const sys = readFileSync(resolve(webRoot, 'src/views/System.vue'), 'utf8')
   const onMountedBlock = sys.slice(sys.indexOf('onMounted('))
   assert.equal(onMountedBlock.includes('loadDeliveries'), false)
@@ -20,6 +21,9 @@ test('System.vue loads deliveries only on notify tab switch and exposes provider
   assert.equal(sys.includes('recipientConfirmed'), true)
   assert.equal(sys.includes('fetchNotifyDeliveries'), true)
   assert.equal(sys.includes('retryNotifyDelivery'), true)
+  assert.equal(sys.includes('pending_verification'), true)
+  assert.equal(sys.includes('deliveryFilter.testId'), true)
+  assert.equal(sys.includes('row.operator'), true)
 })
 
 test('notify delivery and test-send API helpers build expected requests and params', async () => {
@@ -35,18 +39,22 @@ test('notify delivery and test-send API helpers build expected requests and para
 
   try {
     await testNotifyChannel(5, { recipientConfirmed: true, recipient: 'ops-group' })
-    await fetchNotifyDeliveries({ channelId: 5, status: 'exhausted', page: 2, size: 20 })
+    await fetchNotifyDeliveries({ channelId: 5, status: 'exhausted', testId: 'TEST-1234', page: 2, size: 20 })
+    await fetchNotifyTestDelivery('TEST-1234')
     await retryNotifyDelivery(99)
 
     assert.equal(calls[0].path, '/api/notify/channels/5/test')
     assert.equal(calls[0].method, 'POST')
     assert.deepEqual(calls[0].body, { recipientConfirmed: true, recipient: 'ops-group' })
 
-    assert.equal(calls[1].path, '/api/notify/deliveries?page=2&size=20&channelId=5&status=exhausted')
+    assert.equal(calls[1].path, '/api/notify/deliveries?page=2&size=20&channelId=5&status=exhausted&testId=TEST-1234')
     assert.equal(calls[1].method, 'GET')
 
-    assert.equal(calls[2].path, '/api/notify/deliveries/99/retry')
-    assert.equal(calls[2].method, 'POST')
+    assert.equal(calls[2].path, '/api/notify/deliveries/test/TEST-1234')
+    assert.equal(calls[2].method, 'GET')
+
+    assert.equal(calls[3].path, '/api/notify/deliveries/99/retry')
+    assert.equal(calls[3].method, 'POST')
   } finally {
     globalThis.fetch = oldFetch
     globalThis.localStorage = oldStorage
