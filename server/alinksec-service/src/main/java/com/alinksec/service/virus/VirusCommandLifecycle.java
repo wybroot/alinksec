@@ -23,7 +23,17 @@ public class VirusCommandLifecycle implements CommandLifecycleListener {
             if(!owner.isEmpty() && owner.get(0).get("created_by") instanceof Number n) VirusExecution.actor(jdbc,n.longValue());
             boolean clamav=c.getEngine().equals("clamav"),yara=c.getEngine().equals("yara");
             String engine=yara?"yara":clamav?"clamav":"builtin";
-            if(c.getExecutionContract()!=(yara?4:clamav?3:2) || !Set.of("","builtin","clamav","yara").contains(c.getEngine()) || jdbc.queryForObject("SELECT count(*) FROM t_virus_task_agent m JOIN t_virus_scan_task t ON t.id=m.task_id WHERE m.command_id=? AND m.agent_id=? AND m.state='pending' AND t.status=1 AND t.scan_engine=? AND m.expected_engine_version=?",Integer.class,command.getCmdId(),agent,engine,c.getExpectedDbVersion())!=1) throw new IllegalArgumentException("扫描任务已过期或结果已接受");
+            if(c.getExecutionContract()!=(yara?4:clamav?3:2) || !Set.of("","builtin","clamav","yara").contains(c.getEngine())) throw new IllegalArgumentException("扫描任务已过期或结果已接受");
+            var members=jdbc.queryForList("SELECT m.state,m.evidence_sha256,t.status,t.scan_engine,m.expected_engine_version FROM t_virus_task_agent m JOIN t_virus_scan_task t ON t.id=m.task_id WHERE m.command_id=? AND m.agent_id=?",command.getCmdId(),agent);
+            if(members.size()!=1) throw new IllegalArgumentException("扫描任务已过期或结果已接受");
+            var member=members.get(0);
+            String evidenceSha=member.get("evidence_sha256")==null?"":String.valueOf(member.get("evidence_sha256"));
+            String memberState=member.get("state")==null?"":String.valueOf(member.get("state"));
+            if(!evidenceSha.isEmpty()) {
+                boolean succeeded="complete".equals(memberState) || "partial".equals(memberState);
+                throw new CommandAlreadySatisfiedException(succeeded, "扫描结果已入库确认(" + memberState + ")");
+            }
+            if(!"pending".equals(memberState) || !Integer.valueOf(1).equals(((Number)member.get("status")).intValue()) || !engine.equals(member.get("scan_engine")) || !c.getExpectedDbVersion().equals(member.get("expected_engine_version"))) throw new IllegalArgumentException("扫描任务已过期或结果已接受");
             String current=yara?YaraService.requireReady(jdbc,agent):clamav?ClamavService.requireReady(jdbc,agent):jdbc.queryForObject("SELECT db_version FROM t_virus_db ORDER BY id DESC LIMIT 1",String.class);
             if(!c.getExpectedDbVersion().equals(current)) throw new IllegalArgumentException("扫描固定的特征库已被替代，请重新创建任务");
             long remaining=(command.getIssuedAt()+7200000-System.currentTimeMillis())/1000;

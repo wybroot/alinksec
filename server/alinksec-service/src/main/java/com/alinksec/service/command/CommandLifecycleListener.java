@@ -11,6 +11,20 @@ public interface CommandLifecycleListener {
         TIMEOUT
     }
 
+    /** Raised by prepareDelivery when domain state proves the command already reached a durable outcome. */
+    final class CommandAlreadySatisfiedException extends RuntimeException {
+        private final boolean succeeded;
+
+        public CommandAlreadySatisfiedException(boolean succeeded, String message) {
+            super(message);
+            this.succeeded = succeeded;
+        }
+
+        public boolean succeeded() {
+            return succeeded;
+        }
+    }
+
     default void onDispatched(String agentId, Command command) {
     }
 

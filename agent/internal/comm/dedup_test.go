@@ -1012,3 +1012,239 @@ func TestCommandDigestRejectsImmutableFieldTampering(t *testing.T) {
 		}
 	})
 }
+
+func TestLegacyJournalCompatibilityAndInterruptedReconciliation(t *testing.T) {
+	workDir := t.TempDir()
+	oldBoot := "legacy-boot-id-1"
+	nowMs := time.Now().UnixMilli()
+
+	sigOrig := &pb.Command{
+		CmdId:    "legacy-sig-done",
+		IssuedAt: 1000,
+		Payload: &pb.Command_SignatureUpdate{
+			SignatureUpdate: &pb.CmdSignatureUpdate{
+				DbVersion:      "2026120401",
+				DownloadUrl:    "https://console.example:9443/api/virus-db/download?packageKey=full-1&token=oldtok",
+				Sha256:         strings.Repeat("a", 64),
+				UpdateContract: 1,
+				DeltaUrl:       "https://console.example:9443/api/virus-db/download?packageKey=delta-1&token=oldd",
+				DeltaSha256:    strings.Repeat("b", 64),
+				ContentSha256:  strings.Repeat("c", 64),
+			},
+		},
+	}
+	scanOrig := &pb.Command{
+		CmdId:    "legacy-scan-done",
+		IssuedAt: 1000,
+		Payload: &pb.Command_VirusScan{
+			VirusScan: &pb.CmdVirusScan{
+				TaskId:            "42",
+				TimeLimitSec:      7200,
+				ExecutionContract: 2,
+				Paths:             []string{"/tmp/clean"},
+			},
+		},
+	}
+	fixOrig := &pb.Command{
+		CmdId:    "legacy-fix-done",
+		IssuedAt: 1000,
+		Payload: &pb.Command_VulnFix{
+			VulnFix: &pb.CmdVulnFix{
+				TaskId: "55",
+				Fixes: []*pb.FixItem{{
+					RefId:   "101",
+					Type:    pb.FixItem_PACKAGE,
+					Payload: `{"download_url":"https://console.example:9443/api/fix/patches/download?filename=openssl.deb&token=oldtok","pkg_name":"openssl"}`,
+				}},
+			},
+		},
+	}
+	upgDoneOrig := &pb.Command{
+		CmdId:    "legacy-upg-done",
+		IssuedAt: 1000,
+		Payload: &pb.Command_AgentUpgrade{
+			AgentUpgrade: &pb.CmdAgentUpgrade{
+				Version:           "0.0.5",
+				DownloadUrl:       "https://console.example:9443/api/agent-upgrade/download?packageKey=pkg&token=oldtok",
+				Sha256:            strings.Repeat("1", 64),
+				ExecutionContract: 1,
+			},
+		},
+	}
+	upgRunningOrig := &pb.Command{
+		CmdId:    "legacy-upg-running",
+		IssuedAt: 1000,
+		Payload: &pb.Command_AgentUpgrade{
+			AgentUpgrade: &pb.CmdAgentUpgrade{
+				Version:           "0.0.5",
+				DownloadUrl:       "https://console.example:9443/api/agent-upgrade/download?packageKey=pkg&token=oldtok2",
+				Sha256:            strings.Repeat("2", 64),
+				ExecutionContract: 1,
+			},
+		},
+	}
+	policyOrig := &pb.Command{
+		CmdId:    "legacy-policy-done",
+		IssuedAt: 1000,
+		Payload: &pb.Command_PolicySync{
+			PolicySync: &pb.CmdPolicySync{PolicyVersion: "v10"},
+		},
+	}
+
+	mustLegacyDigest := func(cmd *pb.Command) string {
+		d, err := legacyCommandDigest(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+
+	// Write a pre-PR #64 journal (digest_version omitted/0, raw legacy digests).
+	journal := dedupJournal{
+		Schema: 1,
+		General: []dedupRecord{{
+			ID:          policyOrig.CmdId,
+			Kind:        "policy_sync",
+			Digest:      mustLegacyDigest(policyOrig),
+			Destructive: false,
+			BootID:      oldBoot,
+			Stage:       pb.RptAck_DONE,
+			Message:     "synced",
+			UpdatedAt:   nowMs,
+		}},
+		Protected: []dedupRecord{
+			{ID: sigOrig.CmdId, Kind: "signature_update", Digest: mustLegacyDigest(sigOrig), Destructive: true, BootID: oldBoot, Stage: pb.RptAck_DONE, Message: "sig-ok", UpdatedAt: nowMs},
+			{ID: scanOrig.CmdId, Kind: "virus_scan", Digest: mustLegacyDigest(scanOrig), Destructive: true, BootID: oldBoot, Stage: pb.RptAck_DONE, Message: "scan-ok", UpdatedAt: nowMs},
+			{ID: fixOrig.CmdId, Kind: "vuln_fix", Digest: mustLegacyDigest(fixOrig), Destructive: true, BootID: oldBoot, Stage: pb.RptAck_DONE, Message: "fix-ok", UpdatedAt: nowMs},
+			{ID: upgDoneOrig.CmdId, Kind: "agent_upgrade", Digest: mustLegacyDigest(upgDoneOrig), Destructive: true, BootID: oldBoot, Stage: pb.RptAck_DONE, Message: "upg-ok", UpdatedAt: nowMs},
+			{ID: upgRunningOrig.CmdId, Kind: "agent_upgrade", Digest: mustLegacyDigest(upgRunningOrig), Destructive: true, BootID: oldBoot, Stage: pb.RptAck_RUNNING, UpdatedAt: nowMs},
+		},
+	}
+	raw, err := json.Marshal(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "cmd-dedup.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	c := persistentTestClient(t, workDir)
+
+	// 1. Refreshed-token / delta-dropped / shortened-time-limit retries of legacy DONE records replay original DONE.
+	sigRetry := &pb.Command{
+		CmdId:    sigOrig.CmdId,
+		IssuedAt: 2000,
+		Payload: &pb.Command_SignatureUpdate{
+			SignatureUpdate: &pb.CmdSignatureUpdate{
+				DbVersion:      "2026120401",
+				DownloadUrl:    "https://console.example:9443/api/virus-db/download?packageKey=full-1&token=newtok",
+				Sha256:         strings.Repeat("a", 64),
+				UpdateContract: 1,
+				ContentSha256:  strings.Repeat("c", 64),
+			},
+		},
+	}
+	if acks := c.handleCommand(sigRetry, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_DONE || acks[0].Message != "sig-ok" {
+		t.Fatalf("legacy signature_update retry failed: %+v", acks)
+	}
+
+	scanRetry := &pb.Command{
+		CmdId:    scanOrig.CmdId,
+		IssuedAt: 2000,
+		Payload: &pb.Command_VirusScan{
+			VirusScan: &pb.CmdVirusScan{
+				TaskId:            "42",
+				TimeLimitSec:      6000,
+				ExecutionContract: 2,
+				Paths:             []string{"/tmp/clean"},
+			},
+		},
+	}
+	if acks := c.handleCommand(scanRetry, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_DONE || acks[0].Message != "scan-ok" {
+		t.Fatalf("legacy virus_scan retry failed: %+v", acks)
+	}
+
+	fixRetry := &pb.Command{
+		CmdId:    fixOrig.CmdId,
+		IssuedAt: 2000,
+		Payload: &pb.Command_VulnFix{
+			VulnFix: &pb.CmdVulnFix{
+				TaskId: "55",
+				Fixes: []*pb.FixItem{{
+					RefId:   "101",
+					Type:    pb.FixItem_PACKAGE,
+					Payload: `{"pkg_name":"openssl","download_url":"https://console.example:9443/api/fix/patches/download?filename=openssl.deb&token=newtok"}`,
+				}},
+			},
+		},
+	}
+	if acks := c.handleCommand(fixRetry, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_DONE || acks[0].Message != "fix-ok" {
+		t.Fatalf("legacy vuln_fix retry failed: %+v", acks)
+	}
+
+	upgDoneRetry := &pb.Command{
+		CmdId:    upgDoneOrig.CmdId,
+		IssuedAt: 2000,
+		Payload: &pb.Command_AgentUpgrade{
+			AgentUpgrade: &pb.CmdAgentUpgrade{
+				Version:           "0.0.5",
+				DownloadUrl:       "https://console.example:9443/api/agent-upgrade/download?packageKey=pkg&token=newtok",
+				Sha256:            strings.Repeat("1", 64),
+				ExecutionContract: 1,
+			},
+		},
+	}
+	if acks := c.handleCommand(upgDoneRetry, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_DONE || acks[0].Message != "upg-ok" {
+		t.Fatalf("legacy agent_upgrade DONE retry failed: %+v", acks)
+	}
+
+	policyRetry := &pb.Command{
+		CmdId:    policyOrig.CmdId,
+		IssuedAt: 2000,
+		Payload:  &pb.Command_PolicySync{PolicySync: &pb.CmdPolicySync{PolicyVersion: "v10"}},
+	}
+	if acks := c.handleCommand(policyRetry, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_DONE || acks[0].Message != "synced" {
+		t.Fatalf("legacy policy_sync retry failed: %+v", acks)
+	}
+
+	// 2. Kind mismatch on legacy record must still be rejected as payload conflict.
+	wrongKind := &pb.Command{
+		CmdId:    sigOrig.CmdId,
+		IssuedAt: 3000,
+		Payload:  &pb.Command_VirusScan{VirusScan: &pb.CmdVirusScan{TaskId: "99", ExecutionContract: 2}},
+	}
+	if acks := c.handleCommand(wrongKind, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_FAILED || acks[0].Message != "command_id_payload_conflict" {
+		t.Fatalf("legacy kind mismatch must fail with payload conflict: %+v", acks)
+	}
+
+	// 3. Proactive reconciliation on startup/reconnect transitions prior-boot RUNNING upgrade (no dedicated txn)
+	// to persisted FAILED and enqueues durable RptAck into the offline queue.
+	c.reconcileInterruptedCommands()
+	queued, err := c.queue.Peek()
+	if err != nil || queued == nil || queued.GetAck() == nil {
+		t.Fatalf("expected interrupted upgrade ACK in durable queue: queued=%+v err=%v", queued, err)
+	}
+	if queued.GetReportId() != "interrupted-"+upgRunningOrig.CmdId ||
+		queued.GetAck().GetCmdId() != upgRunningOrig.CmdId ||
+		queued.GetAck().GetStage() != pb.RptAck_FAILED ||
+		queued.GetAck().GetMessage() != interruptedDestructiveReason {
+		t.Fatalf("unexpected reconciled interrupted ACK: %+v", queued)
+	}
+
+	// Subsequent retry of that interrupted upgrade replays the persisted FAILED reason (not payload conflict).
+	upgRunRetry := &pb.Command{
+		CmdId:    upgRunningOrig.CmdId,
+		IssuedAt: 3000,
+		Payload: &pb.Command_AgentUpgrade{
+			AgentUpgrade: &pb.CmdAgentUpgrade{
+				Version:           "0.0.5",
+				DownloadUrl:       "https://console.example:9443/api/agent-upgrade/download?packageKey=pkg&token=newtok2",
+				Sha256:            strings.Repeat("2", 64),
+				ExecutionContract: 1,
+			},
+		},
+	}
+	if acks := c.handleCommand(upgRunRetry, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_FAILED || acks[0].Message != interruptedDestructiveReason {
+		t.Fatalf("expected interrupted reason replay after reconciliation: %+v", acks)
+	}
+}

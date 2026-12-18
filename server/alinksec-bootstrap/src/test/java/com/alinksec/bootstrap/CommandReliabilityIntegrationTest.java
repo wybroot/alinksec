@@ -6,7 +6,9 @@ import com.alinksec.proto.CmdSignatureUpdate;
 import com.alinksec.proto.Command;
 import com.alinksec.proto.FixItem;
 import com.alinksec.proto.FixResultItem;
+import com.alinksec.proto.RptAck;
 import com.alinksec.proto.RptFixResult;
+import com.alinksec.proto.RptVirusResult;
 import com.alinksec.service.command.CommandLifecycleListener;
 import com.alinksec.service.command.CommandRepository;
 import com.alinksec.service.command.CommandSender;
@@ -22,6 +24,7 @@ import com.alinksec.service.library.LibraryFiles;
 import com.alinksec.service.library.LibraryProperties;
 import com.alinksec.service.library.SignatureCommandGuard;
 import com.alinksec.service.virus.VirusCommandLifecycle;
+import com.alinksec.service.virus.VirusResultService;
 import com.alinksec.service.virus.VirusTaskService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.zaxxer.hikari.HikariConfig;
@@ -79,6 +82,7 @@ class CommandReliabilityIntegrationTest {
     PatchRepoService patches;
     PackageRepairCommandGuard repairGuard;
     SignatureCommandGuard signatureGuard;
+    VirusResultService virusResults;
     VirusCommandLifecycle virusGuard;
     FixResultService fixResults;
 
@@ -145,7 +149,8 @@ class CommandReliabilityIntegrationTest {
         patches = new PatchRepoService(jdbc, props, downloadTokens, libraryFiles);
         repairGuard = new PackageRepairCommandGuard(jdbc, patches, dialect);
         signatureGuard = new SignatureCommandGuard(jdbc, downloadTokens, props);
-        virusGuard = new VirusCommandLifecycle(jdbc, org.mockito.Mockito.mock(com.alinksec.service.virus.VirusResultService.class));
+        virusResults = new VirusResultService(jdbc);
+        virusGuard = new VirusCommandLifecycle(jdbc, virusResults);
         fixResults = new FixResultService(jdbc);
 
         prefix = "cmdrel-" + UUID.randomUUID().toString().substring(0, 8);
@@ -203,17 +208,19 @@ class CommandReliabilityIntegrationTest {
     }
 
     private void seedFailedBaselineEvidence() {
-        String checkJson = "{\"type\":\"file_line\",\"target\":\"/tmp/rel-test\",\"operator\":\"contains\",\"expected\":\"safe\"}";
-        String fixSpecJson = "{\"risk\":\"auto\",\"steps\":[{\"action\":\"file_line_ensure\",\"path\":\"/tmp/rel-test\",\"line\":\"safe\",\"position\":\"append\"}]}";
+        var item = jdbc.queryForMap("""
+                SELECT CAST("check" AS TEXT) AS chk, CAST(fix_spec AS TEXT) AS fx
+                FROM t_baseline_item WHERE id = ?
+                """, itemId);
         long bTask = jdbc.queryForObject("""
                 INSERT INTO t_baseline_task(task_no, name, scope, template_ids, status)
-                VALUES(?, 'Baseline Evidence', '{}', '[]', 2) RETURNING id
-                """, Long.class, prefix + "-bt-" + createdBaselineTasks.size());
+                VALUES(?, 'Baseline Evidence', '{}', ?, 2) RETURNING id
+                """, Long.class, prefix + "-bt-" + createdBaselineTasks.size(), dialect.encodeLongList(List.of(templateId)));
         createdBaselineTasks.add(bTask);
         jdbc.update("""
                 INSERT INTO t_baseline_task_item(task_id, item_id, template_id, code, name, category, severity, "check", fix_spec)
                 VALUES(?, ?, ?, ?, 'Rel Item', 'auth', 3, ?, ?)
-                """, bTask, itemId, templateId, prefix + "-item", checkJson, fixSpecJson);
+                """, bTask, itemId, templateId, prefix + "-item", item.get("chk"), item.get("fx"));
         jdbc.update("""
                 INSERT INTO t_baseline_result(task_id, agent_id, item_id, passed, actual, message, execution_status)
                 VALUES(?, ?, ?, false, 'unsafe', 'failed', 'fail')
@@ -523,6 +530,125 @@ class CommandReliabilityIntegrationTest {
                 "virus scan retry should decrement time_limit_sec while preserving cmd_id");
         assertEquals(vscans.get(0).getCmdId(), vscans.get(1).getCmdId());
         assertEquals(vscans.get(0).getVirusScan().getPathsList(), vscans.get(1).getVirusScan().getPathsList());
+    }
+
+    @Test void businessResultCommittedBeforeFinalAckConvergesCommandToDoneForConfigFixAndVirusScan() throws Exception {
+        var sender = new RecordingSender(false);
+        var commands = commandService(sender);
+        var fixTasks = fixTaskService(commands);
+
+        // 1. Config fix: Agent reports verified success result while command is still SENT (ACK delayed/lost)
+        long fixTaskId = createConfigTask(fixTasks);
+        String fixCmdId = jdbc.queryForObject(
+                "SELECT command_id FROM t_fix_record WHERE task_id = ? AND agent_id = ?",
+                String.class, fixTaskId, agentId);
+        awaitCondition(() -> sender.sent.stream().anyMatch(c -> c.getCmdId().equals(fixCmdId)), "config fix not sent");
+        awaitCondition(() -> Integer.valueOf(CommandRepository.ST_SENT).equals(
+                jdbc.queryForObject("SELECT status FROM t_command WHERE cmd_id = ?", Integer.class, fixCmdId)),
+                "config fix command did not reach SENT");
+
+        fixResults.onResult(agentId, RptFixResult.newBuilder()
+                .setTaskId(String.valueOf(fixTaskId))
+                .addResults(FixResultItem.newBuilder()
+                        .setRefId(String.valueOf(itemId))
+                        .setSuccess(true)
+                        .setVerified(true)
+                        .setLog("applied and verified"))
+                .build());
+        assertEquals(2, jdbc.queryForObject("SELECT status FROM t_fix_task WHERE id = ?", Integer.class, fixTaskId));
+
+        // Trigger timeout sweep before DONE ACK arrives: command must converge to DONE (not FAILED) with 0 extra sends
+        jdbc.update("UPDATE t_command SET sent_at = ? WHERE cmd_id = ?",
+                dialect.timestampBefore(java.time.Duration.ofSeconds(45)), fixCmdId);
+        int sendsBeforeFixSweep = sender.sent.size();
+        commands.sweepTimeout();
+        assertEquals(sendsBeforeFixSweep, sender.sent.size(), "already-completed config fix must not be re-dispatched");
+        assertEquals(CommandRepository.ST_DONE, jdbc.queryForObject(
+                "SELECT status FROM t_command WHERE cmd_id = ?", Integer.class, fixCmdId));
+
+        // Late DONE ACK is idempotent and keeps command DONE
+        commands.onAck(agentId, RptAck.newBuilder().setCmdId(fixCmdId).setStage(RptAck.Stage.DONE).setMessage("ok").build());
+        assertEquals(CommandRepository.ST_DONE, jdbc.queryForObject(
+                "SELECT status FROM t_command WHERE cmd_id = ?", Integer.class, fixCmdId));
+
+        // 2. Virus scan: Agent commits scan result while command is still SENT (ACK delayed/lost)
+        String dbVer = prefix + "-scan-v1";
+        createdDbVersions.add(dbVer);
+        jdbc.update("""
+                INSERT INTO t_virus_db(db_version, package_key, sha256, content_sha256, hash_count, rule_count)
+                VALUES(?, 'scan-v1.pkg', ?, ?, 5, 0)
+                """, dbVer, "a".repeat(64), "b".repeat(64));
+        var vscanService = new VirusTaskService(jdbc, commands, dialect);
+        long vTaskId = tx.execute(s -> vscanService.createTask(prefix + "-vs-conv", List.of(agentId), 3, List.of("/tmp/clean"), actorId));
+        createdVirusTasks.add(vTaskId);
+        String scanCmdId = jdbc.queryForObject(
+                "SELECT command_id FROM t_virus_task_agent WHERE task_id = ? AND agent_id = ?",
+                String.class, vTaskId, agentId);
+        awaitCondition(() -> sender.sent.stream().anyMatch(c -> c.getCmdId().equals(scanCmdId)), "virus scan not sent");
+        awaitCondition(() -> Integer.valueOf(CommandRepository.ST_SENT).equals(
+                jdbc.queryForObject("SELECT status FROM t_command WHERE cmd_id = ?", Integer.class, scanCmdId)),
+                "virus scan command did not reach SENT");
+
+        virusResults.onResult(agentId, RptVirusResult.newBuilder()
+                .setTaskId(String.valueOf(vTaskId))
+                .setExecutionContract(2)
+                .setMode(RptVirusResult.Mode.CUSTOM)
+                .setScanEngine("builtin")
+                .setDbVersion(dbVer)
+                .setStatus(RptVirusResult.Status.COMPLETE)
+                .setFilesSeen(1)
+                .setFilesScanned(1)
+                .setDurationMs(120)
+                .setCoverage("complete")
+                .build());
+        assertEquals(2, jdbc.queryForObject("SELECT status FROM t_virus_scan_task WHERE id = ?", Integer.class, vTaskId));
+
+        jdbc.update("UPDATE t_command SET sent_at = ? WHERE cmd_id = ?",
+                dialect.timestampBefore(java.time.Duration.ofSeconds(45)), scanCmdId);
+        int sendsBeforeScanSweep = sender.sent.size();
+        commands.sweepTimeout();
+        assertEquals(sendsBeforeScanSweep, sender.sent.size(), "already-completed virus scan must not be re-dispatched");
+        assertEquals(CommandRepository.ST_DONE, jdbc.queryForObject(
+                "SELECT status FROM t_command WHERE cmd_id = ?", Integer.class, scanCmdId));
+    }
+
+    @Test void lateTerminalAckAfterTimeoutPreservesTimeoutHistoryAndRecordsLateOutcomeOnce() throws Exception {
+        var sender = new RecordingSender(false);
+        var commands = commandService(sender);
+
+        String cmdId = commands.dispatch(agentId, Command.newBuilder().setCollectNow(
+                com.alinksec.proto.CmdCollectNow.newBuilder()), actorId);
+        createdCmdIds.add(cmdId);
+        awaitCondition(() -> Integer.valueOf(CommandRepository.ST_SENT).equals(
+                jdbc.queryForObject("SELECT status FROM t_command WHERE cmd_id = ?", Integer.class, cmdId)),
+                "collect_now did not reach SENT");
+
+        // Exhaust retries and let sweepTimeout transition to ST_TIMEOUT
+        jdbc.update("UPDATE t_command SET retry_count = ?, sent_at = ? WHERE cmd_id = ?",
+                CommandRepository.MAX_RETRY, dialect.timestampBefore(java.time.Duration.ofSeconds(45)), cmdId);
+        commands.sweepTimeout();
+        assertEquals(CommandRepository.ST_TIMEOUT, jdbc.queryForObject(
+                "SELECT status FROM t_command WHERE cmd_id = ?", Integer.class, cmdId));
+
+        // Late DONE ACK arrives after TIMEOUT: preserve status=TIMEOUT & reason=ack-timeout AND record late_ack
+        commands.onAck(agentId, RptAck.newBuilder().setCmdId(cmdId).setStage(RptAck.Stage.DONE).setCode(0).setMessage("disk collected late").build());
+        var row1 = jdbc.queryForMap("SELECT status, result FROM t_command WHERE cmd_id = ?", cmdId);
+        assertEquals(CommandRepository.ST_TIMEOUT, ((Number) row1.get("status")).intValue());
+        JsonNode res1 = JsonUtils.read(String.valueOf(row1.get("result")));
+        assertEquals("ack-timeout", res1.path("reason").asText());
+        assertTrue(res1.path("timed_out").asBoolean());
+        assertEquals("DONE", res1.path("late_ack").path("stage").asText());
+        assertEquals(0, res1.path("late_ack").path("code").asInt());
+        assertEquals("disk collected late", res1.path("late_ack").path("message").asText());
+        assertFalse(res1.path("late_ack").path("received_at").asText().isBlank());
+        String firstReceivedAt = res1.path("late_ack").path("received_at").asText();
+
+        // Duplicate late ACK must not overwrite first recorded late_ack
+        commands.onAck(agentId, RptAck.newBuilder().setCmdId(cmdId).setStage(RptAck.Stage.FAILED).setCode(9).setMessage("duplicate").build());
+        JsonNode res2 = JsonUtils.read(String.valueOf(
+                jdbc.queryForObject("SELECT result FROM t_command WHERE cmd_id = ?", String.class, cmdId)));
+        assertEquals("DONE", res2.path("late_ack").path("stage").asText());
+        assertEquals(firstReceivedAt, res2.path("late_ack").path("received_at").asText());
     }
 
     private static Map<String, String> query(String url) {

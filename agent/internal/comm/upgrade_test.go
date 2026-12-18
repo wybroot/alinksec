@@ -106,6 +106,33 @@ func TestUpgradeSuccessIsFinalOnlyFromPersistentOutcome(t *testing.T) {
 	}
 }
 
+func TestUpgradeResultRetriesOnOpenConnectionUntilReceiptConfirmed(t *testing.T) {
+	oldInterval := upgradeReceiptRetryInterval
+	upgradeReceiptRetryInterval = 20 * time.Millisecond
+	defer func() { upgradeReceiptRetryInterval = oldInterval }()
+
+	c := upgradeResultClient(t, true)
+	s := &upgradeStream{}
+	seen := map[string]string{}
+	if err := c.sendUpgradeResults(s, 0, seen); err != nil || len(s.reports) != 1 {
+		t.Fatalf("expected initial send: err=%v reports=%d", err, len(s.reports))
+	}
+	reportID := s.reports[0].ReportId
+
+	// Without ReportReceipt, after retry interval passes, resend on the same open stream with same ReportId.
+	time.Sleep(30 * time.Millisecond)
+	if err := c.sendUpgradeResults(s, 0, seen); err != nil || len(s.reports) != 2 || s.reports[1].ReportId != reportID {
+		t.Fatalf("expected open-connection retry with stable ReportId: err=%v reports=%d", err, len(s.reports))
+	}
+
+	// Once ReportReceipt arrives, stop resending even after retry interval elapses.
+	c.noteReportReceipt(reportID)
+	time.Sleep(30 * time.Millisecond)
+	if err := c.sendUpgradeResults(s, 0, seen); err != nil || len(s.reports) != 2 {
+		t.Fatalf("unexpected resend after durable receipt: err=%v reports=%d", err, len(s.reports))
+	}
+}
+
 func TestUpgradeRefusesLegacyCommandAndUnsupportedSupervisor(t *testing.T) {
 	for _, contracts := range [][2]uint32{{0, 1}, {1, 0}, {1, 2}} {
 		t.Run(string(rune('a'+contracts[0]*3+contracts[1])), func(t *testing.T) {
