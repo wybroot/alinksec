@@ -19,6 +19,9 @@
         <el-descriptions-item label="允许更新的包"><span class="wrap">{{ selected.scopes?.join('、') || '—' }}</span></el-descriptions-item>
         <el-descriptions-item label="当前签名索引">{{ detail.receipt ? `序号 ${detail.receipt.sequence} · 有效至 ${time(detail.receipt.expires_at)}` : '尚无已验证索引' }}</el-descriptions-item>
       </el-descriptions>
+      <el-alert v-if="!detail.configured" title="该来源已从服务器配置中移除。候选版本暂不能继续审核、测试或发布；已发布规则可人工撤回，历史任务可继续查询。" type="warning" :closable="false" />
+      <el-alert v-else-if="trustMismatch" title="来源信任配置（公钥、地址或包范围）已变更并暂停更新。旧索引下的候选版本暂不能继续审核、测试或发布；请核对新配置、重新启用并接受序号递增的新签名索引。" type="warning" :closable="false" />
+      <el-alert v-else-if="!detail.enabled" title="定时更新已暂停（当前信任配置未变更）。有效且未过期的已导入候选仍可按流程审核；重新启用后可恢复自动检查。" type="info" :closable="false" />
       <el-alert v-if="expired" title="签名索引已过期。候选版本需在来源恢复并同步有效索引后继续审核、测试或发布。" type="warning" :closable="false" />
       <el-alert v-if="detail.last_outcome && !['success','partial'].includes(detail.last_outcome)" :title="`最近更新：${label(detail.last_outcome)}`" type="warning" :closable="false" />
       <div v-if="admin && selected.configured" class="plan">
@@ -34,7 +37,7 @@
       <p class="hint">上游撤回会阻止候选继续采用。已发布规则可在版本审核页人工撤回；历史任务保留原内容。</p>
       <el-table :data="detail.releases" stripe>
         <el-table-column label="内容" min-width="220"><template #default="{ row }">{{ row.code }} · {{ row.version }}<div class="hint">{{ row.kind === 'scap' ? 'SCAP' : '基线模板' }} · {{ row.os_type === 2 ? 'Windows' : 'Linux' }}</div></template></el-table-column>
-        <el-table-column label="来源状态" min-width="140"><template #default="{ row }"><el-tag :type="row.remote_status === 'withdrawn' || row.expires_at <= Date.now() ? 'warning' : 'info'">{{ row.remote_status === 'withdrawn' ? '上游已撤回' : row.expires_at <= Date.now() ? '索引已过期' : '有效' }}</el-tag></template></el-table-column>
+        <el-table-column label="来源状态" min-width="180"><template #default="{ row }"><el-tag :type="releaseStatus(row).tagType">{{ releaseStatus(row).label }}</el-tag><div class="hint" v-if="!releaseStatus(row).adoptable && releaseStatus(row).code !== 'withdrawn'">{{ releaseStatus(row).reason }}</div></template></el-table-column>
         <el-table-column label="导入结果" min-width="180"><template #default="{ row }">{{ label(row.state) }}<div class="hint" v-if="row.issue">{{ label(row.issue) }} · 已尝试 {{ row.attempts }} 次</div></template></el-table-column>
         <el-table-column label="操作" min-width="200"><template #default="{ row }"><div class="buttons">
           <el-button v-if="row.package_id" link type="primary" @click="candidate(row)">查看候选版本</el-button>
@@ -62,10 +65,13 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getUser, fetchBaselineUpstreams, fetchBaselineUpstream, updateBaselineUpstream, syncBaselineUpstream, retryBaselineUpstream, downloadBaselineUpstream } from '../api'
+import { upstreamReleaseStatus, upstreamSourceTrustMismatch } from '../utils/baselineUpstream'
 const route = useRoute(), router = useRouter(), admin = computed(() => getUser()?.role === 'admin')
 const sources = ref([]), selected = ref(null), detail = ref(null), loading = ref(false), busy = ref(false), error = ref('')
-const enabled = ref(false), hours = ref(1), note = ref(''), planRevision = ref(null)
-const expired = computed(() => detail.value?.receipt && detail.value.receipt.expires_at <= Date.now())
+const enabled = ref(false), hours = ref(1), note = ref(''), planRevision = ref(null), nowMs = ref(Date.now())
+const expired = computed(() => detail.value?.receipt && detail.value.receipt.expires_at <= nowMs.value)
+const trustMismatch = computed(() => upstreamSourceTrustMismatch(detail.value))
+const releaseStatus = row => upstreamReleaseStatus(row, detail.value, nowMs.value)
 const running = computed(() => detail.value?.attempts?.some(a => ['queued','running'].includes(a.outcome)))
 let timer, generation = 0, disposed = false
 const time = n => n ? new Date(Number(n)).toLocaleString() : '—'
@@ -78,6 +84,7 @@ async function refresh(resetPlan = false) {
   try {
     const list = await fetchBaselineUpstreams()
     if (disposed || token !== generation) return
+    nowMs.value = Date.now()
     sources.value = list
     if (selected.value) {
       selected.value = list.find(s => s.id === selected.value.id) || null

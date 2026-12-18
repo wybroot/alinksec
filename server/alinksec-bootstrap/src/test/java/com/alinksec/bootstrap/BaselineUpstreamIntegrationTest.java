@@ -205,9 +205,19 @@ class BaselineUpstreamIntegrationTest {
         service=new BaselineUpstreamService(jdbc,manager,props,downloader,baseline,scap);service.initialize();
         try{assertTrue(assertThrows(IllegalArgumentException.class,()->staleService.trigger(sourceId,7L)).getMessage().contains("配置"));}finally{staleService.close();}
         assertEquals(0,((Number)service.detail(sourceId).get("enabled")).intValue());assertEquals(1L,((Number)service.detail(sourceId).get("sequence")).longValue());
+        var rotatedDetail=service.detail(sourceId);
+        @SuppressWarnings("unchecked") var rotatedReceipt=(Map<String,Object>)rotatedDetail.get("receipt");
+        @SuppressWarnings("unchecked") var rotatedReleases=(List<Map<String,Object>>)rotatedDetail.get("releases");
+        assertNotEquals(rotatedDetail.get("config_hash"),rotatedReceipt.get("receipt_config"));
+        assertNotEquals(rotatedDetail.get("config_hash"),rotatedReleases.get(0).get("receipt_config"));
         assertThrows(IllegalArgumentException.class,()->baseline.review(pkg,true,"stale trust",7L));
         long revision=((Number)service.detail(sourceId).get("revision")).longValue();service.schedule(sourceId,new BaselineUpstreamService.Schedule(revision,true,3_600_000,"reviewed rotated key"),7L);
         index(1,entry);assertEquals("index_rollback",run().get("issue"));index(2,entry);assertEquals("success",run().get("outcome"));
+        var refreshedDetail=service.detail(sourceId);
+        @SuppressWarnings("unchecked") var refreshedReceipt=(Map<String,Object>)refreshedDetail.get("receipt");
+        @SuppressWarnings("unchecked") var refreshedReleases=(List<Map<String,Object>>)refreshedDetail.get("releases");
+        assertEquals(refreshedDetail.get("config_hash"),refreshedReceipt.get("receipt_config"));
+        assertEquals(refreshedDetail.get("config_hash"),refreshedReleases.get(0).get("receipt_config"));
         assertEquals(firstReceipt,releases().get(0).get("first_receipt"));assertEquals(firstReceipt,releases().get(0).get("import_receipt"));assertNotEquals(firstReceipt,releases().get(0).get("current_receipt"));assertEquals("approved",baseline.review(pkg,true,"fresh trust verified",7L).get("status"));
         jdbc.update("UPDATE t_baseline_upstream_receipt SET expires_at=? WHERE source_id=?",System.currentTimeMillis()-1,sourceId);forcedNotModified=true;assertEquals("index_expired",run().get("issue"));
     }

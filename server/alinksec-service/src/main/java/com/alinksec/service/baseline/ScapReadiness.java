@@ -46,8 +46,37 @@ public final class ScapReadiness {
         return row;
     }
     public static List<Map<String,Object>> targets(JdbcTemplate jdbc) {
+        return targets(jdbc,null);
+    }
+    public static List<Map<String,Object>> targets(JdbcTemplate jdbc,String packageId) {
         var rows=jdbc.queryForList("SELECT a.agent_id,a.hostname,a.os_type,a.os_version,a.status,COALESCE(s.contract,0) AS contract,s.coverage,s.observed_at FROM t_agent a LEFT JOIN t_scap_status s ON a.agent_id=s.agent_id WHERE a.deleted=false AND a.status<>4 ORDER BY a.hostname,a.agent_id LIMIT 1000");
-        for (var row:rows) {row.put("state",state(row,System.currentTimeMillis()));row.put("coverage",JsonUtils.read(row.get("coverage")==null?"{}":row.get("coverage").toString()));}
+        Integer requiredOs=null;
+        com.google.re2j.Pattern versionPattern=null;
+        if (packageId!=null && !packageId.isBlank()) {
+            var pkg=ScapStore.one(jdbc,"SELECT id,os_type,os_version_pattern FROM t_scap_package WHERE id=?",packageId.strip());
+            requiredOs=((Number)pkg.get("os_type")).intValue();
+            versionPattern=com.google.re2j.Pattern.compile(java.util.Objects.toString(pkg.get("os_version_pattern"),""));
+        }
+        long now=System.currentTimeMillis();
+        for (var row:rows) {
+            String currentState=state(row,now);
+            row.put("state",currentState);
+            row.put("coverage",JsonUtils.read(row.get("coverage")==null?"{}":row.get("coverage").toString()));
+            if (versionPattern!=null) {
+                row.put("package_id",packageId.strip());
+                String osVersion=java.util.Objects.toString(row.get("os_version"),"").trim();
+                String reason="";
+                if (((Number)row.get("os_type")).intValue()!=requiredOs) {
+                    reason="os_mismatch";
+                } else if (!"ready".equals(currentState)) {
+                    reason="not_ready";
+                } else if (!versionPattern.matcher(java.util.Objects.toString(row.get("os_version"),"")).matches()) {
+                    reason=osVersion.isEmpty()?"os_version_unknown":"os_version_mismatch";
+                }
+                row.put("applicable",reason.isEmpty());
+                row.put("inapplicable_reason",reason);
+            }
+        }
         return rows;
     }
 }

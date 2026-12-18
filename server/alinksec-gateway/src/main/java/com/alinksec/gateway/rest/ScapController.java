@@ -51,7 +51,7 @@ public class ScapController {
         recordCriticalExport(request, "scap_package_download", "scap_package", id, "kind=source");
         return resp;
     }
-    @GetMapping("/targets") public ApiResult<List<Map<String,Object>>> targets() {return ApiResult.ok(ScapReadiness.targets(jdbc));}
+    @GetMapping("/targets") public ApiResult<List<Map<String,Object>>> targets(@RequestParam(required=false) String packageId) {return ApiResult.ok(ScapReadiness.targets(jdbc,packageId));}
     @PostMapping("/tasks") public ApiResult<Map<String,String>> create(@RequestBody Selection selection,HttpServletRequest request) {
         return ApiResult.ok(Map.of("taskId",tasks.create(selection.packageId(),selection.agentIds(),selection.name(),actor(request),false)));
     }
