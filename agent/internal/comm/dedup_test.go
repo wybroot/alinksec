@@ -245,7 +245,7 @@ func TestPersistentDedupSurvivesRestartAndLostAckWithoutReexecutingDestructiveAc
 		}
 		waitForCondition(t, 2*time.Second, func() bool {
 			got := c1.dedup.Get("cmd-fix-1")
-			return got != nil && got.Stage == pb.RptAck_DONE
+			return got != nil && got.Stage == pb.RptAck_DONE && !c1.bulkBusy.Load()
 		}, "vuln_fix terminal ACK never committed")
 
 		c2 := persistentTestClient(t, workDir)

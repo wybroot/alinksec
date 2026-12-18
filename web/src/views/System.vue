@@ -31,7 +31,61 @@
         <el-table :data="versions" stripe size="small">
           <el-table-column prop="version" label="Agent 版本" min-width="140" />
           <el-table-column prop="count" label="主机数" width="120" />
+          <el-table-column label="在线状态" width="140">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.allOnline ? 'success' : 'warning'" effect="plain">{{ row.allOnline ? '全部在线' : '含离线主机' }}</el-tag>
+            </template>
+          </el-table-column>
         </el-table>
+        <div style="margin:18px 0 8px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <h4 style="margin:0">升级批次与逐主机结果</h4>
+          <el-button size="small" :loading="batchesLoading" @click="loadUpgradeBatches">{{ batchesLoaded ? '刷新升级批次' : '查看升级批次' }}</el-button>
+        </div>
+        <el-alert v-if="batchesError" type="error" :title="batchesError" :closable="false" style="margin-bottom:8px" />
+        <el-table v-if="batchesLoaded" :data="upgradeBatches" v-loading="batchesLoading" stripe size="small" empty-text="暂无升级批次记录">
+          <el-table-column prop="batch_id" label="批次编号" min-width="170" show-overflow-tooltip>
+            <template #default="{ row }"><span class="mono">{{ row.batch_id }}</span></template>
+          </el-table-column>
+          <el-table-column prop="target_version" label="目标版本" width="110" />
+          <el-table-column label="逐台状态（成功/失败/待派发/进行中/超时）" min-width="250">
+            <template #default="{ row }">
+              <span>共 {{ row.total }} 台 · 成功 {{ row.done_count || 0 }} / 失败 {{ row.failed_count || 0 }} / 待派发 {{ row.pending_count || 0 }} / 进行中 {{ (Number(row.sent_count || 0) + Number(row.received_count || 0) + Number(row.running_count || 0)) }} / 超时 {{ row.timeout_count || 0 }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="created_at" label="创建时间" width="160" show-overflow-tooltip />
+          <el-table-column label="操作" width="110" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="primary" size="small" @click="openUpgradeBatch(row.batch_id)">逐主机结果</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div v-if="selectedBatchId" style="margin-top:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <span style="font-size:13px;font-weight:600">批次 <span class="mono">{{ selectedBatchId }}</span> 逐主机结果</span>
+            <el-button link type="primary" size="small" :loading="batchDetailLoading" @click="openUpgradeBatch(selectedBatchId)">刷新本批</el-button>
+          </div>
+          <el-table :data="batchDetailRows" v-loading="batchDetailLoading" stripe size="small" empty-text="该批次暂无主机记录">
+            <el-table-column label="主机" min-width="140" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.hostname || row.agent_id }}</template>
+            </el-table-column>
+            <el-table-column prop="reported_version" label="当前上报版本" width="120" />
+            <el-table-column prop="target_version" label="目标版本" width="105" />
+            <el-table-column label="批次结果" width="150">
+              <template #default="{ row }">
+                <el-tag size="small" :type="upgradeOutcomeMeta(row.upgrade_outcome).type">{{ upgradeOutcomeMeta(row.upgrade_outcome).label }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="cmd_id" label="指令编号" width="120" show-overflow-tooltip>
+              <template #default="{ row }"><span class="mono">{{ row.cmd_id }}</span></template>
+            </el-table-column>
+            <el-table-column label="回执与回退说明" min-width="200" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span>{{ row.result_message || '—' }}</span>
+                <span v-if="row.late_ack" style="color:#d97706">（迟到回执：{{ row.late_ack.stage }} {{ row.late_ack.message || '' }}）</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
       </el-tab-pane>
 
       <!-- ============ 操作审计 ============ -->
@@ -204,8 +258,9 @@ import EvidencePanel from '../components/EvidencePanel.vue'
 import ClusterPanel from '../components/ClusterPanel.vue'
 import PlatformHealthPanel from '../components/PlatformHealthPanel.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getUser, fetchUpgradePackages, uploadUpgradePackage, dispatchUpgrade, fetchAgentVersions, fetchAuditLogs, fetchNotifyChannels, createNotifyChannel, updateNotifyChannel, removeNotifyChannel, testNotifyChannel, fetchNotifyDeliveries, retryNotifyDelivery } from '../api'
+import { getUser, fetchUpgradePackages, uploadUpgradePackage, dispatchUpgrade, fetchAgentVersions, fetchUpgradeBatches, fetchUpgradeBatchDetail, fetchAuditLogs, fetchNotifyChannels, createNotifyChannel, updateNotifyChannel, removeNotifyChannel, testNotifyChannel, fetchNotifyDeliveries, retryNotifyDelivery } from '../api'
 import { formatAuditAction, formatAuditTarget, formatBusinessOutcome, formatAuditHealthWarning, isCriticalAudit } from '../utils/auditLog'
+import { formatUpgradeDispatchMessage, upgradeOutcomeMeta } from '../utils/upgradeBatches'
 
 const tab = ref('upgrade')
 const busy = ref(false)
@@ -214,6 +269,13 @@ const isAdmin = getUser()?.role === 'admin'
 /* ---- 升级 ---- */
 const packages = ref([])
 const versions = ref([])
+const upgradeBatches = ref([])
+const batchesLoaded = ref(false)
+const batchesLoading = ref(false)
+const batchesError = ref('')
+const selectedBatchId = ref('')
+const batchDetailRows = ref([])
+const batchDetailLoading = ref(false)
 const upVersion = ref('')
 const upPlatform = ref('linux-amd64')
 const pkgFile = ref(null)
@@ -226,7 +288,33 @@ const msg = (t, type = 'success') => ElMessage({ message: t, type, duration: 220
 async function loadUpgrade() {
   const [pkgs, vers] = await Promise.all([fetchUpgradePackages(), fetchAgentVersions()])
   packages.value = pkgs || []
-  versions.value = (vers || []).map((v) => ({ version: v.version, count: v.count }))
+  versions.value = (vers || []).map((v) => ({ version: v.version, count: v.count, allOnline: Boolean(v.all_online) }))
+}
+
+async function loadUpgradeBatches() {
+  batchesLoading.value = true
+  batchesError.value = ''
+  try {
+    upgradeBatches.value = (await fetchUpgradeBatches(20)) || []
+    batchesLoaded.value = true
+  } catch (e) {
+    batchesError.value = e?.message || '升级批次加载失败'
+  } finally {
+    batchesLoading.value = false
+  }
+}
+
+async function openUpgradeBatch(batchId) {
+  if (!batchId) return
+  selectedBatchId.value = batchId
+  batchDetailLoading.value = true
+  try {
+    batchDetailRows.value = (await fetchUpgradeBatchDetail(batchId)) || []
+  } catch (e) {
+    msg(e?.message || '批次明细加载失败', 'error')
+  } finally {
+    batchDetailLoading.value = false
+  }
 }
 
 function onPkgFile(e) {
@@ -252,8 +340,10 @@ async function doDispatch() {
   busy.value = true
   try {
     const r = await dispatchUpgrade(dispatchPkg.value.id, agentIds)
-    msg(`已向 ${r?.dispatched ?? agentIds.length} 台主机下发升级指令`)
+    msg(formatUpgradeDispatchMessage(r, agentIds.length))
     dispatchDlg.value = false
+    await loadUpgradeBatches()
+    if (r?.batchId) await openUpgradeBatch(r.batchId)
   } catch (e) {
     msg(e?.message || '下发失败', 'error')
   } finally {

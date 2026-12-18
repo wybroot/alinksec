@@ -21,6 +21,9 @@
       <el-table-column prop="os" label="系统" width="160" />
       <el-table-column prop="group" label="分组" width="110" />
       <el-table-column prop="ver" label="Agent" width="80" />
+      <el-table-column label="特征库" width="110" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.virusDbVersion || '未上报' }}</template>
+      </el-table-column>
       <el-table-column label="容器" width="76">
         <template #default="{ row }"><el-tag v-if="row.containerCount" size="small" type="info">{{ row.containerCount }}</el-tag><span v-else>—</span></template>
       </el-table-column>
@@ -70,7 +73,18 @@
       <el-descriptions :column="1" border size="small">
         <el-descriptions-item label="IP">{{ curHost.ip }}</el-descriptions-item>
         <el-descriptions-item label="操作系统">{{ curHost.os }} · {{ curHost.arch }}</el-descriptions-item>
-        <el-descriptions-item label="Agent 版本">{{ curHost.ver }}（策略 v20260820）</el-descriptions-item>
+        <el-descriptions-item label="Agent 版本">{{ curHost.ver }}（策略 {{ hostPolicyVersion }}）</el-descriptions-item>
+        <el-descriptions-item label="特征库版本">
+          <div>{{ hostVirusDbVersion }}</div>
+          <div style="font-size:12px;color:#64748b">最近更新：{{ signatureUpdateSummary }}</div>
+        </el-descriptions-item>
+        <el-descriptions-item label="Agent 资源自适应">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <el-tag size="small" :type="agentResourceSummary.tagType">{{ agentResourceSummary.statusLabel }}</el-tag>
+            <span style="font-size:12px;color:#64748b">{{ agentResourceSummary.samplingLabel }} · {{ agentResourceSummary.backoffLabel }}</span>
+          </div>
+          <div v-if="agentResourceSummary.detailText" style="font-size:12px;color:#64748b;margin-top:4px">{{ agentResourceSummary.detailText }}</div>
+        </el-descriptions-item>
         <el-descriptions-item label="隔离保护">{{ curHost.isolationContract === 1 ? '管理通道失联 10 秒后自动解除' : '当前 Agent 不支持安全隔离，请升级并使用原生服务' }}</el-descriptions-item>
         <el-descriptions-item v-if="curHost.isolationError" label="隔离说明">{{ curHost.isolationError }}</el-descriptions-item>
         <el-descriptions-item label="状态">连接 {{ hostStatusLabel(curHost.connectionStatus) }} · 隔离 {{ hostStatusLabel(curHost.isolationStatus) }} · 心跳 {{ curHost.hb }}</el-descriptions-item>
@@ -176,9 +190,45 @@
               {{ Math.round((Number(row.rss_bytes) || 0) / 1024 / 1024) }} MB
             </template>
           </el-table-column>
+          <el-table-column v-if="canManageProcess" label="人工处置" width="110" fixed="right">
+            <template #default="{ row }">
+              <el-tooltip :disabled="killCheck(row).allowed && !killCheck(row).stale" :content="killCheck(row).reason">
+                <span>
+                  <el-button link type="danger" size="small" :disabled="!killCheck(row).allowed" :loading="killingPid === row.pid" @click="doKillProcess(row)">终止进程</el-button>
+                </span>
+              </el-tooltip>
+            </template>
+          </el-table-column>
         </el-table>
         <p v-if="Number(softwareInventory.process_count || 0) > processes.length || processes.length === 500" style="font-size:12px">当前展示按内存降序前 500 条（共 {{ softwareInventory.process_count || '≥500' }} 条）。</p>
         <el-empty v-else-if="!processes.length" :image-size="48" :description="emptyAssets('processes', '完整采集结果中未发现本机进程')" />
+        <div style="margin-top:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <span style="font-size:12px;font-weight:600">本机安全处置指令记录</span>
+            <el-button link type="primary" size="small" :loading="protectActionsLoading" @click="refreshProtectActions">刷新处置状态</el-button>
+          </div>
+          <el-table v-if="protectActions.length" :data="protectActions" size="small" max-height="180">
+            <el-table-column prop="cmd_id" label="指令编号" width="115" show-overflow-tooltip />
+            <el-table-column label="动作 / 目标" min-width="120" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.action || '—' }} · {{ row.target || '—' }}</template>
+            </el-table-column>
+            <el-table-column prop="operator" label="操作人" width="84" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.operator || '系统' }}</template>
+            </el-table-column>
+            <el-table-column label="指令状态" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="commandStatusMeta(row.status).type">{{ commandStatusMeta(row.status).label }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="回执 / 原因" min-width="150" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span>{{ row.result_message || row.reason || '—' }}</span>
+                <span v-if="row.late_ack" style="color:#d97706">（迟到回执：{{ row.late_ack.stage }} {{ row.late_ack.message || '' }}）</span>
+              </template>
+            </el-table-column>
+          </el-table>
+          <p v-else style="font-size:12px;color:#64748b">暂无安全处置指令记录。</p>
+        </div>
       </section>
       <section class="container-assets">
         <h4>监听端口 <span>{{ ports.length }}</span></h4>
@@ -224,7 +274,8 @@ import * as echarts from 'echarts'
 import AssetCollectionStatus from '../components/AssetCollectionStatus.vue'
 import { collectionEmptyLabel, formatAssetBytes } from '../utils/asset-collection'
 import { canRotateHostCert, formatCertExpiry } from '../utils/hostIdentity'
-import { getUser, setHostMaintenance, fetchHosts, fetchHostState, fetchGroups, fetchHostDetail, fetchHostSoftware, fetchHostIdentity, rotateHostCert, revokeHostIdentity, createRecoveryEnrollToken, fetchHostMetrics, armUninstallToken, createEnrollToken, collectNow, isolateHost, createVirusTask } from '../api'
+import { commandStatusMeta, formatAgentResourceSummary, formatSignatureUpdateStatus, processKillEligibility } from '../utils/hostOperations'
+import { getUser, setHostMaintenance, fetchHosts, fetchHostState, fetchGroups, fetchHostDetail, fetchHostSoftware, fetchHostIdentity, rotateHostCert, revokeHostIdentity, createRecoveryEnrollToken, fetchHostMetrics, armUninstallToken, createEnrollToken, collectNow, isolateHost, createVirusTask, protectAction, fetchProtectActions } from '../api'
 async function maintenance(host){
  try{const {value}=await ElMessageBox.prompt('维护期间抑制离线告警，最长86400秒；输入0结束维护。','计划维护',{inputValue:'3600',inputPattern:/^\d{1,5}$/,inputErrorMessage:'请输入0到86400秒'});await setHostMaintenance(host.agentId,Number(value));ElMessage.success('维护窗口已更新')}catch(e){if(e?.message)ElMessage.error(e.message)}
 }
@@ -258,6 +309,65 @@ const softwareKeyword = ref('')
 const softwareLoading = ref(false)
 const softwareError = ref('')
 const softwareInventory = ref({})
+const protectActions = ref([])
+const protectActionsLoading = ref(false)
+const killingPid = ref(null)
+const canManageProcess = computed(() => ['admin', 'operator'].includes(getUser()?.role))
+const hostPolicyVersion = computed(() => softwareInventory.value?.policy_version || curHost.policyVersion || '未上报')
+const hostVirusDbVersion = computed(() => softwareInventory.value?.virus_db_version || curHost.virusDbVersion || '未上报')
+const signatureUpdateSummary = computed(() => formatSignatureUpdateStatus(softwareInventory.value?.latest_signature_update))
+const agentResourceSummary = computed(() => formatAgentResourceSummary(softwareInventory.value?.agent_resource))
+const killCheck = row => processKillEligibility(
+  {
+    ...curHost,
+    processActionContract: softwareInventory.value?.process_action_contract ?? curHost.processActionContract ?? 0,
+  },
+  row,
+  softwareInventory.value?.collections || [],
+)
+const refreshProtectActions = async () => {
+  if (!curHost.agentId) return
+  protectActionsLoading.value = true
+  try {
+    protectActions.value = (await fetchProtectActions(curHost.agentId, 20)) || []
+  } catch (e) {
+    ElMessage({ message: e?.message || '处置记录刷新失败', type: 'error' })
+  } finally {
+    protectActionsLoading.value = false
+  }
+}
+const doKillProcess = async (row) => {
+  const check = killCheck(row)
+  if (!check.allowed) return ElMessage({ message: check.reason, type: 'warning' })
+  const staleNote = check.stale ? `\n注意：${check.reason}` : ''
+  try {
+    const { value: reason } = await ElMessageBox.prompt(
+      `将按进程实例绑定终止 PID ${row.pid}（${row.name || '未知进程'}，启动时间 ${new Date(Number(row.create_time_ms)).toLocaleString()}），默认 120 秒派发期限。${staleNote}\n请填写处置原因：`,
+      '终止主机进程确认',
+      {
+        inputPlaceholder: '如：疑似异常进程处置，工单 SEC-101',
+        inputValidator: v => (v && v.trim().length >= 2) || '请填写至少 2 字处置原因',
+        confirmButtonText: '下发终止',
+        cancelButtonText: '取消',
+        type: 'warning',
+      },
+    )
+    killingPid.value = row.pid
+    const res = await protectAction(curHost.agentId, 'kill', String(row.pid), reason.trim(), {
+      processCreateTimeMs: Number(row.create_time_ms),
+      processExe: row.exe || '',
+      deadlineSec: 120,
+    })
+    ElMessage({ message: `进程终止指令已创建（${res?.cmdId || '已入队'}），请查看下方处置记录确认回执`, type: 'success', duration: 3000 })
+    await refreshProtectActions()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') {
+      ElMessage({ message: e?.message || '终止指令下发失败', type: 'error' })
+    }
+  } finally {
+    killingPid.value = null
+  }
+}
 const softwareTotalDisplay = computed(() => {
   if (softwareTotal.value != null) return softwareTotal.value
   if (softwareInventory.value?.software_count != null) return Number(softwareInventory.value.software_count)
@@ -425,6 +535,7 @@ const openHost = async row => {
   softwareLoading.value = false
   softwareError.value = ''
   softwareInventory.value = {}
+  protectActions.value = []
   hostIdentity.value = null
   drawer.value = true
   renderMiniChart()
@@ -439,6 +550,7 @@ const openHost = async row => {
     software.value = data.software || []
     softwareTotal.value = data.softwareTotal
     softwareInventory.value = data.detail || {}
+    protectActions.value = Array.isArray(data.detail?.recent_protect_actions) ? data.detail.recent_protect_actions : []
   } catch (e) {
     if (version !== detailVersion) return
     assetError.value = '主机资产加载失败；当前空白不代表主机没有资产'

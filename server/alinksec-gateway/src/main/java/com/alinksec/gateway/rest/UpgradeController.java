@@ -86,6 +86,16 @@ public class UpgradeController {
         return ApiResult.ok(upgradeService.versionDistribution());
     }
 
+    @GetMapping("/batches")
+    public ApiResult<List<Map<String, Object>>> batches(@RequestParam(defaultValue = "20") int limit) {
+        return ApiResult.ok(upgradeService.batches(limit));
+    }
+
+    @GetMapping("/batches/{batchId}")
+    public ApiResult<List<Map<String, Object>>> batchDetail(@org.springframework.web.bind.annotation.PathVariable String batchId) {
+        return ApiResult.ok(upgradeService.batchDetail(batchId));
+    }
+
     /** 升级包下载（Agent 拉取端点，无 JWT） */
     @GetMapping("/download")
     public ResponseEntity<FileSystemResource> download(@RequestParam String packageKey, @RequestParam String token) {

@@ -49,7 +49,8 @@ public class HostQueryService {
         pageArgs.add(com.alinksec.common.web.PageBounds.offset(page,size));
         List<Map<String, Object>> list = jdbc.queryForList("""
                 SELECT a.agent_id, a.hostname, a.ip, a.os_type, a.os_version, a.kernel, a.arch,
-                       a.agent_version, a.maintenance_until, a.status, a.protect_enabled, a.last_heartbeat,a.virus_execution_contract,a.virus_db_version,
+                       a.agent_version, a.policy_version, a.maintenance_until, a.status, a.protect_enabled, a.last_heartbeat,
+                       a.virus_execution_contract, a.virus_db_version, a.process_action_contract,
                        a.identity_contract, a.cert_serial,
                        a.isolation_status, a.isolation_command_id, a.isolation_error, a.isolation_updated_at, a.isolation_contract, a.isolation_automatic, a.isolation_lease_deadline,
                        (SELECT count(*) FROM t_asset_software s WHERE s.agent_id = a.agent_id) AS software_count,
@@ -80,6 +81,7 @@ public class HostQueryService {
                        identity_contract, cert_serial, pending_cert_serial, cert_expires_at, cert_rotated_at, revoked_at, revoke_reason,
                        isolation_status, isolation_command_id, isolation_error, isolation_updated_at, isolation_contract, isolation_automatic, isolation_lease_deadline,
                        distro_id, distro_version, software_inventory_source, software_identity_error, package_repair_contract,virus_execution_contract,virus_db_version,
+                       process_action_contract,
                        software_collection_status, software_collection_error, software_attempted_at, software_succeeded_at,
                        (SELECT count(*) FROM t_asset_software s WHERE s.agent_id = t_agent.agent_id) AS software_count,
                        (SELECT count(*) FROM t_asset_process p WHERE p.agent_id = t_agent.agent_id) AS process_count
@@ -90,7 +92,128 @@ public class HostQueryService {
         }
         var result=rows.get(0);
         result.put("collections",jdbc.queryForList("SELECT category,sequence,status,error,collected_at,received_at,succeeded_sequence,succeeded_collected_at,succeeded_received_at FROM t_asset_collection_state WHERE agent_id=? ORDER BY category",agentId));
+        result.put("latest_signature_update", latestSignatureUpdate(agentId));
+        result.put("agent_resource", latestAgentResource(agentId));
+        result.put("recent_protect_actions", recentProtectActions(agentId));
         return result;
+    }
+
+    private Map<String, Object> latestSignatureUpdate(String agentId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT cmd_id, status, retry_count, created_at, sent_at, finished_at, CAST(result AS TEXT) AS result_json
+                FROM t_command
+                WHERE agent_id = ? AND type = 'signature_update'
+                ORDER BY id DESC LIMIT 1
+                """, agentId);
+        if (rows.isEmpty()) {
+            return null;
+        }
+        Map<String, Object> row = new HashMap<>(rows.get(0));
+        Object raw = row.remove("result_json");
+        if (raw != null) {
+            try {
+                var node = com.alinksec.common.util.JsonUtils.read(String.valueOf(raw));
+                row.put("message", node.path("message").asText(node.path("reason").asText("")));
+            } catch (RuntimeException ignored) {
+                row.put("message", "");
+            }
+        }
+        return row;
+    }
+
+    private Map<String, Object> latestAgentResource(String agentId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT CAST(detail AS TEXT) AS detail_json, last_time, action_taken
+                FROM t_alert
+                WHERE agent_id = ? AND event_type = 'self_defense' AND rule_id = 'agent-resources'
+                ORDER BY last_time DESC, id DESC LIMIT 1
+                """, agentId);
+        if (rows.isEmpty()) {
+            return null;
+        }
+        Map<String, Object> out = new HashMap<>();
+        out.put("observed_at", rows.get(0).get("last_time"));
+        out.put("action_taken", rows.get(0).get("action_taken"));
+        Object raw = rows.get(0).get("detail_json");
+        if (raw != null) {
+            try {
+                var node = com.alinksec.common.util.JsonUtils.read(String.valueOf(raw));
+                if (node != null && node.isObject()) {
+                    out.put("factor", node.path("factor").asInt(1));
+                    out.put("reason", node.path("reason").asText("normal"));
+                    out.put("sampling_ok", node.has("sampling_ok") ? node.path("sampling_ok").asBoolean(true) : null);
+                    out.put("cpu_ready", node.has("cpu_ready") ? node.path("cpu_ready").asBoolean(false) : null);
+                    out.put("cpu_percent_single_core", node.has("cpu_percent_single_core") ? node.path("cpu_percent_single_core").asDouble() : null);
+                    out.put("rss_bytes", node.has("rss_bytes") ? node.path("rss_bytes").asLong() : null);
+                    out.put("scan_active", node.has("scan_active") ? node.path("scan_active").asBoolean(false) : false);
+                    if (node.has("at") && !node.path("at").asText("").isBlank()) {
+                        out.put("reported_at", node.path("at").asText());
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                // Keep raw observed_at even if detail JSON is malformed.
+            }
+        }
+        return out;
+    }
+
+    private List<Map<String, Object>> recentProtectActions(String agentId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT c.cmd_id, c.status, c.retry_count, c.created_at, c.sent_at, c.finished_at,
+                       u.username AS operator, CAST(c.payload AS TEXT) AS payload_json, CAST(c.result AS TEXT) AS result_json
+                FROM t_command c
+                LEFT JOIN t_user u ON u.id = c.issued_by
+                WHERE c.agent_id = ? AND c.type = 'protect_action'
+                ORDER BY c.id DESC LIMIT 10
+                """, agentId);
+        for (Map<String, Object> row : rows) {
+            Object rawPayload = row.remove("payload_json");
+            Object rawResult = row.remove("result_json");
+            try {
+                var p = rawPayload == null ? null : com.alinksec.common.util.JsonUtils.read(String.valueOf(rawPayload));
+                String actionName = "";
+                String targetVal = "";
+                String reasonVal = "";
+                long ct = 0L;
+                String encoded = p == null ? "" : p.path("command_b64").asText("");
+                if (!encoded.isBlank()) {
+                    var cmd = com.alinksec.proto.Command.parseFrom(java.util.Base64.getDecoder().decode(encoded));
+                    if (cmd.hasProtectAction()) {
+                        var pa = cmd.getProtectAction();
+                        actionName = pa.getAction().name();
+                        targetVal = pa.getTarget();
+                        reasonVal = pa.getReason();
+                        ct = pa.getProcessCreateTimeMs();
+                    }
+                }
+                if (actionName.isEmpty() && p != null) {
+                    var pa = p.has("protectAction") ? p.path("protectAction") : p.path("protect_action");
+                    actionName = pa.path("action").asText("");
+                    targetVal = pa.path("target").asText("");
+                    reasonVal = pa.path("reason").asText("");
+                    ct = pa.has("processCreateTimeMs") ? pa.path("processCreateTimeMs").asLong(0L) : pa.path("process_create_time_ms").asLong(0L);
+                }
+                row.put("action", actionName);
+                row.put("target", targetVal);
+                row.put("reason", reasonVal);
+                row.put("process_create_time_ms", ct);
+            } catch (Exception ignored) {
+                row.put("action", "");
+                row.put("target", "");
+                row.put("reason", "");
+                row.put("process_create_time_ms", 0L);
+            }
+            try {
+                var r = rawResult == null ? null : com.alinksec.common.util.JsonUtils.read(String.valueOf(rawResult));
+                row.put("result_message", r == null ? "" : r.path("message").asText(r.path("reason").asText("")));
+                if (r != null && r.has("late_ack") && r.get("late_ack").isObject()) {
+                    row.put("late_ack", com.alinksec.common.util.JsonUtils.read(r.get("late_ack").toString(), Map.class));
+                }
+            } catch (RuntimeException ignored) {
+                row.put("result_message", "");
+            }
+        }
+        return rows;
     }
 
     public List<Map<String, Object>> groups() {

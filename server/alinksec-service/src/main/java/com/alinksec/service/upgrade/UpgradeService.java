@@ -133,9 +133,10 @@ public class UpgradeService {
             throw new IllegalArgumentException("单次升级最多选择 " + maxTargets + " 台主机");
         }
         // Validate every target before creating any command in a mixed-architecture batch.
+        int onlineCount = 0;
         for (String agentId : agentIds) {
             List<Map<String, Object>> hosts = jdbc.queryForList(
-                    "SELECT os_type, arch, upgrade_contract FROM t_agent WHERE agent_id = ? AND status <> 4 AND deleted=false", agentId);
+                    "SELECT os_type, arch, upgrade_contract, status FROM t_agent WHERE agent_id = ? AND status <> 4 AND deleted=false", agentId);
             if (hosts.isEmpty()) {
                 throw new IllegalArgumentException("升级目标主机不存在: " + agentId);
             }
@@ -148,7 +149,11 @@ public class UpgradeService {
                 throw new IllegalArgumentException("升级包平台 " + platform + " 与主机 " + agentId
                         + " 的平台 " + target + " 不匹配");
             }
+            if (host.get("status") instanceof Number st && st.intValue() == 1) {
+                onlineCount++;
+            }
         }
+        int offlineCount = agentIds.size() - onlineCount;
         try (var batch = commandService.openBatch(agentIds.size())) {
             for (String agentId : agentIds) {
                 CmdAgentUpgrade cmd = CmdAgentUpgrade.newBuilder()
@@ -159,9 +164,12 @@ public class UpgradeService {
                         .build();
                 commandService.dispatch(agentId, Command.newBuilder().setAgentUpgrade(cmd), operatedBy);
             }
-            log.info("升级指令已下发: version={} agents={}", pkg.get("version"), agentIds.size());
+            log.info("升级指令已下发: version={} agents={} online={} offline={}", pkg.get("version"), agentIds.size(), onlineCount, offlineCount);
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("dispatched", agentIds.size());
+            result.put("queued", agentIds.size());
+            result.put("onlineCount", onlineCount);
+            result.put("offlineCount", offlineCount);
             result.put("version", pkg.get("version"));
             if (batch != null) {
                 result.put("batchId", batch.batchId());
@@ -208,6 +216,115 @@ public class UpgradeService {
                 FROM t_agent WHERE deleted = false
                 GROUP BY agent_version ORDER BY count DESC
                 """);
+    }
+
+    /** 最近升级批次汇总（按 batch_id 分组，兼容未设置 batch_id 的单机指令） */
+    public List<Map<String, Object>> batches(int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 50));
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT COALESCE(NULLIF(c.batch_id, ''), c.cmd_id) AS batch_id,
+                       MIN(c.created_at) AS created_at,
+                       MAX(c.id) AS last_id,
+                       COUNT(*) AS total,
+                       SUM(CASE WHEN c.status = 0 THEN 1 ELSE 0 END) AS pending_count,
+                       SUM(CASE WHEN c.status = 1 THEN 1 ELSE 0 END) AS sent_count,
+                       SUM(CASE WHEN c.status = 2 THEN 1 ELSE 0 END) AS received_count,
+                       SUM(CASE WHEN c.status = 3 THEN 1 ELSE 0 END) AS running_count,
+                       SUM(CASE WHEN c.status = 4 THEN 1 ELSE 0 END) AS done_count,
+                       SUM(CASE WHEN c.status = 5 THEN 1 ELSE 0 END) AS failed_count,
+                       SUM(CASE WHEN c.status = 6 THEN 1 ELSE 0 END) AS timeout_count,
+                       MIN(CAST(c.payload AS TEXT)) AS sample_payload
+                FROM t_command c
+                WHERE c.type = 'agent_upgrade'
+                GROUP BY COALESCE(NULLIF(c.batch_id, ''), c.cmd_id)
+                ORDER BY last_id DESC
+                LIMIT ?
+                """, safeLimit);
+        for (Map<String, Object> row : rows) {
+            row.put("target_version", extractUpgradeVersion(row.remove("sample_payload")));
+        }
+        return rows;
+    }
+
+    /** 单个升级批次的逐主机执行状态与回执（区分离线待派发、成功、已回退、需人工检查与超时待确认） */
+    public List<Map<String, Object>> batchDetail(String batchId) {
+        if (batchId == null || batchId.isBlank() || batchId.length() > 128) {
+            throw new IllegalArgumentException("升级批次编号无效");
+        }
+        String key = batchId.trim();
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT c.cmd_id, COALESCE(NULLIF(c.batch_id, ''), c.cmd_id) AS batch_id,
+                       c.agent_id, a.hostname, a.status AS agent_status, a.agent_version AS reported_version,
+                       c.status AS command_status, c.retry_count, c.created_at, c.sent_at, c.finished_at,
+                       CAST(c.payload AS TEXT) AS payload_json, CAST(c.result AS TEXT) AS result_json
+                FROM t_command c
+                LEFT JOIN t_agent a ON a.agent_id = c.agent_id
+                WHERE c.type = 'agent_upgrade' AND (c.batch_id = ? OR ((c.batch_id IS NULL OR c.batch_id = '') AND c.cmd_id = ?))
+                ORDER BY c.batch_index ASC, c.id ASC
+                """, key, key);
+        for (Map<String, Object> row : rows) {
+            row.put("target_version", extractUpgradeVersion(row.remove("payload_json")));
+            Object rawResultObj = row.remove("result_json");
+            String rawResult = rawResultObj == null ? "" : String.valueOf(rawResultObj);
+            String message = "";
+            Map<String, Object> lateAck = null;
+            if (!rawResult.isBlank()) {
+                try {
+                    var node = com.alinksec.common.util.JsonUtils.read(rawResult);
+                    message = node.path("message").asText(node.path("reason").asText(""));
+                    if (node.has("late_ack") && node.get("late_ack").isObject()) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> parsedLate = com.alinksec.common.util.JsonUtils.read(node.get("late_ack").toString(), Map.class);
+                        lateAck = parsedLate;
+                    }
+                } catch (RuntimeException ignored) {
+                    message = rawResult;
+                }
+            }
+            row.put("result_message", message);
+            if (lateAck != null) {
+                row.put("late_ack", lateAck);
+            }
+            int cmdStatus = row.get("command_status") instanceof Number n ? n.intValue() : -1;
+            int agentStatus = row.get("agent_status") instanceof Number n ? n.intValue() : 0;
+            row.put("upgrade_outcome", classifyUpgradeOutcome(cmdStatus, agentStatus, message));
+        }
+        return rows;
+    }
+
+    private static String extractUpgradeVersion(Object rawPayload) {
+        if (rawPayload == null) {
+            return "";
+        }
+        try {
+            var node = com.alinksec.common.util.JsonUtils.read(String.valueOf(rawPayload));
+            String encoded = node.path("command_b64").asText("");
+            if (!encoded.isBlank()) {
+                Command cmd = Command.parseFrom(java.util.Base64.getDecoder().decode(encoded));
+                if (cmd.hasAgentUpgrade()) {
+                    return cmd.getAgentUpgrade().getVersion();
+                }
+            }
+            var up = node.has("agentUpgrade") ? node.path("agentUpgrade") : node.path("agent_upgrade");
+            return up.path("version").asText("");
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static String classifyUpgradeOutcome(int cmdStatus, int agentStatus, String message) {
+        String lower = message == null ? "" : message.toLowerCase(Locale.ROOT);
+        return switch (cmdStatus) {
+            case 0 -> agentStatus == 1 ? "pending_queued" : "pending_offline";
+            case 1 -> "sent";
+            case 2 -> "received";
+            case 3 -> "running";
+            case 4 -> "succeeded";
+            case 5 -> (lower.contains("回滚") || lower.contains("回退") || lower.contains("rollback") || lower.contains("rolled back") || lower.contains("restored"))
+                    ? "rolled_back" : "failed_manual_check";
+            case 6 -> "timeout_unconfirmed";
+            default -> "unknown";
+        };
     }
 
     public Path packagePath(String packageKey) {
