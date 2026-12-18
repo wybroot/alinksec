@@ -59,8 +59,9 @@
         <template v-if="admin && ['candidate', 'approved', 'published'].includes(selected.status)">
           <el-input v-model="note" type="textarea" maxlength="2000" show-word-limit placeholder="填写审核、测试或发布说明" />
           <el-select v-if="selected.status === 'approved'" v-model="testTargets" multiple filterable placeholder="选择适用且就绪的测试主机（最多 10 台）" style="width:100%;margin-top:12px">
-            <el-option v-for="host in applicable(selected)" :key="host.agent_id" :label="`${host.hostname} · ${host.os_version}`" :value="host.agent_id" />
+            <el-option v-for="host in testPartition.selectOptions" :key="host.agent_id" :label="host.optionLabel" :value="host.agent_id" :disabled="!host.applicable" />
           </el-select>
+          <p v-if="selected.status === 'approved'" class="hint">{{ scapTargetSummary(selected, testPartition, 10) }}</p>
           <div class="toolbar">
             <template v-if="selected.status === 'candidate'">
               <el-button type="primary" :loading="saving" @click="decide('approve')">批准测试</el-button><el-button type="danger" :loading="saving" @click="decide('reject')">拒绝内容</el-button>
@@ -84,7 +85,7 @@
       <el-form label-width="90px">
         <el-form-item label="任务名称"><el-input v-model="form.name" maxlength="128" aria-label="任务名称" /></el-form-item>
         <el-form-item label="已发布内容"><el-select v-model="form.packageId" style="width:100%" @change="form.agentIds = []"><el-option v-for="item in packages.filter(p => p.status === 'published')" :key="item.id" :label="`${item.name} · ${item.version}`" :value="item.id" /></el-select></el-form-item>
-        <el-form-item label="目标主机"><el-select v-model="form.agentIds" multiple filterable style="width:100%"><el-option v-for="host in applicable(packages.find(p => p.id === form.packageId))" :key="host.agent_id" :label="`${host.hostname} · ${host.os_version}`" :value="host.agent_id" /></el-select><span class="hint">仅显示系统类型匹配且原生引擎就绪的主机，最多 20 台；提交时检查系统版本。</span></el-form-item>
+        <el-form-item label="目标主机"><el-select v-model="form.agentIds" multiple filterable style="width:100%"><el-option v-for="host in formalPartition.selectOptions" :key="host.agent_id" :label="host.optionLabel" :value="host.agent_id" :disabled="!host.applicable" /></el-select><span class="hint">{{ scapTargetSummary(selectedFormalPackage, formalPartition, 20) }}</span></el-form-item>
       </el-form>
       <template #footer><el-button @click="createVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="create">下发核查</el-button></template>
     </el-dialog>
@@ -121,6 +122,7 @@ import BaselineUpstreamProvenance from '../components/BaselineUpstreamProvenance
 const route = useRoute()
 import { ElMessage } from 'element-plus'
 import { getUser, fetchScapPackages, fetchScapPackage, importScapPackage, decideScapPackage, fetchScapTargets, fetchScapTasks, fetchScapTask, createScapTask, downloadScap } from '../api'
+import { partitionScapTargets, scapTargetSummary } from '../utils/scapTargets'
 
 const admin = computed(() => getUser()?.role === 'admin')
 const canRun = computed(() => ['admin', 'operator'].includes(getUser()?.role))
@@ -131,7 +133,17 @@ const labels = { candidate: '待审核', approved: '已审核待测试发布', r
 const names = { pass: '通过', fail: '失败', error: '执行异常', unknown: '未知', notapplicable: '不适用', notchecked: '未检查', notselected: '未选择', informational: '信息项', fixed: '已修复' }
 const label = value => labels[value] || value
 const outcome = value => `${names[value] || value} (${value})`
-const applicable = content => content ? targets.value.filter(h => h.state === 'ready' && Number(h.os_type) === Number(content.os_type)) : []
+const selectedFormalPackage = computed(() => packages.value.find(p => p.id === form.value.packageId) || null)
+const testPartition = computed(() => partitionScapTargets(targets.value, selected.value))
+const formalPartition = computed(() => partitionScapTargets(targets.value, selectedFormalPackage.value))
+const applicable = content => partitionScapTargets(targets.value, content).applicableHosts
+async function refreshTargetsAndPrune(content, targetIdsRef) {
+  try {
+    targets.value = await fetchScapTargets()
+    const valid = new Set(applicable(content).map(h => h.agent_id))
+    targetIdsRef.value = targetIdsRef.value.filter(id => valid.has(id))
+  } catch { /* preserve primary submission error */ }
+}
 async function refresh() {
   loading.value = true
   try { packages.value = await fetchScapPackages(); targets.value = await fetchScapTargets(); tasks.value = await fetchScapTasks(page.value) } catch (e) { packages.value = []; targets.value = []; tasks.value = { items: [], total: 0 }; ElMessage.error(e.message) } finally { loading.value = false }
@@ -149,13 +161,13 @@ async function decide(action) {
   if (!note.value.trim()) return ElMessage.error('请填写操作说明')
   if (action === 'test' && (!testTargets.value.length || testTargets.value.length > 10)) return ElMessage.error('请选择 1 至 10 台测试主机')
   saving.value = true
-  try { selected.value = await decideScapPackage(selected.value.id, { revision: selected.value.revision, action, note: note.value, agentIds: testTargets.value }); note.value = ''; await refresh(); ElMessage.success('内容状态已更新') } catch (e) { ElMessage.error(e.message) } finally { saving.value = false }
+  try { selected.value = await decideScapPackage(selected.value.id, { revision: selected.value.revision, action, note: note.value, agentIds: testTargets.value }); note.value = ''; await refresh(); ElMessage.success('内容状态已更新') } catch (e) { if (action === 'test') await refreshTargetsAndPrune(selected.value, testTargets); ElMessage.error(e.message) } finally { saving.value = false }
 }
 function openCreate() { form.value = { name: '', packageId: '', agentIds: [] }; createVisible.value = true }
 async function create() {
   if (!form.value.packageId || !form.value.agentIds.length || form.value.agentIds.length > 20) return ElMessage.error('请选择已发布内容和 1 至 20 台主机')
   saving.value = true
-  try { const value = await createScapTask(form.value); createVisible.value = false; tab.value = 'tasks'; await refresh(); await viewTask({ id: value.taskId }) } catch (e) { ElMessage.error(e.message) } finally { saving.value = false }
+  try { const value = await createScapTask(form.value); createVisible.value = false; tab.value = 'tasks'; await refresh(); await viewTask({ id: value.taskId }) } catch (e) { await refreshTargetsAndPrune(selectedFormalPackage.value, computed({ get: () => form.value.agentIds, set: v => { form.value.agentIds = v } })); ElMessage.error(e.message) } finally { saving.value = false }
 }
 async function changePage(value) { page.value = value; await refresh() }
 async function download(path, name) { try { await downloadScap(path, name) } catch (e) { ElMessage.error(e.message) } }

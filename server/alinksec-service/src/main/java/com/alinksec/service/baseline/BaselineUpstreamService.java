@@ -59,10 +59,10 @@ public class BaselineUpstreamService {
     }
     public Map<String,Object> detail(String id){
         var state=one("SELECT * FROM t_baseline_upstream_source WHERE id=?",id);
-        state.put("receipt",state.get("receipt_id")==null?null:one("SELECT id,sequence,payload_sha256,key_sha256,expires_at,fetched_at FROM t_baseline_upstream_receipt WHERE id=?",state.get("receipt_id")));
+        state.put("receipt",state.get("receipt_id")==null?null:one("SELECT id,sequence,payload_sha256,key_sha256,config_hash AS receipt_config,expires_at,fetched_at FROM t_baseline_upstream_receipt WHERE id=?",state.get("receipt_id")));
         state.put("releases",jdbc.queryForList("""
                 SELECT r.id,r.kind,r.code,r.version,r.os_type,r.sha256,r.size_bytes,r.remote_status,r.state,r.attempts,r.issue,r.package_id,r.imported_at,
-                       r.first_receipt,r.current_receipt,r.import_receipt,a.sequence,a.key_sha256,a.payload_sha256,a.expires_at
+                       r.first_receipt,r.current_receipt,r.import_receipt,a.sequence,a.key_sha256,a.payload_sha256,a.expires_at,a.config_hash AS receipt_config
                 FROM t_baseline_upstream_release r JOIN t_baseline_upstream_receipt a ON a.id=r.current_receipt WHERE r.source_id=? ORDER BY a.sequence DESC,r.code,r.version
                 """,id));
         state.put("attempts",jdbc.queryForList("SELECT * FROM t_baseline_upstream_attempt WHERE source_id=? ORDER BY started_at DESC,id DESC LIMIT 100",id));

@@ -124,4 +124,35 @@ class ScapIntegrationTest {
         assertThrows(IllegalArgumentException.class,()->tasks.create(approved.get("id").toString(),List.of("linux","linux"),"Duplicate",7L,true));
         assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM t_scap_task",Integer.class));assertTrue(sent.isEmpty());
     }
+    @Test void targetsReportExactOsVersionApplicabilityAndRejectMixedCreationAtomically()throws Exception{
+        String xml="<Benchmark xmlns='http://checklists.nist.gov/xccdf/1.2' id='"+BENCHMARK+"'><Profile id='"+PROFILE+"'/>"
+                +"<Rule id='xccdf_org.alinksec_rule_pass'><title>pass</title></Rule></Benchmark>";
+        String manifest=JsonUtils.write(Map.of("schemaVersion",1,"code","UBUNTU24","version","1","name","Ubuntu 24.04 SCAP","osType",1,"osVersionPattern","(?i)^ubuntu 24\\.04.*$","benchmarkFile","fixture.xml","benchmarkId",BENCHMARK,"profileId",PROFILE));
+        byte[] zipBytes;
+        try(var out=new ByteArrayOutputStream();var zip=new ZipOutputStream(out)){
+            for(var file:Map.of("alinksec-scap.json",manifest,"fixture.xml",xml).entrySet()){zip.putNextEntry(new ZipEntry(file.getKey()));zip.write(file.getValue().getBytes(StandardCharsets.UTF_8));zip.closeEntry();}
+            zip.finish();zipBytes=out.toByteArray();
+        }
+        var approved=decision(packages.importContent(zipBytes,7L),"approve");
+        jdbc.update("INSERT INTO t_agent(agent_id,hostname,os_type,os_version,status,machine_id) VALUES('linux-22','Linux 22',1,'ubuntu 22.04',1,'scap-22')");
+        jdbc.update("INSERT INTO t_agent(agent_id,hostname,os_type,os_version,status,machine_id) VALUES('linux-unknown','Linux unknown',1,'',1,'scap-unk')");
+        jdbc.update("INSERT INTO t_agent(agent_id,hostname,os_type,os_version,status,machine_id) VALUES('linux-stale','Linux stale',1,'ubuntu 24.04',1,'scap-stale')");
+        jdbc.update("INSERT INTO t_agent(agent_id,hostname,os_type,os_version,status,machine_id) VALUES('win-host','Windows host',2,'Windows Server 2022',1,'scap-win')");
+        for(String id:List.of("linux-22","linux-unknown","linux-stale","win-host")){
+            ScapReadiness.heartbeat(jdbc,id,RptHeartbeat.newBuilder().setScapContract(1).setScapStatus(JsonUtils.write(Map.of("state","ready","version","5.15","runtime_sha256",PIN,"observed_at",System.currentTimeMillis()/1000,"last_issue",""))).build());
+        }
+        jdbc.update("UPDATE t_scap_status SET observed_at=observed_at-100000 WHERE agent_id='linux-stale'");
+        var targets=ScapReadiness.targets(jdbc,approved.get("id").toString());
+        Map<String,Map<String,Object>> byId=new LinkedHashMap<>();
+        for(var row:targets)byId.put(row.get("agent_id").toString(),row);
+        assertEquals(true,byId.get("linux").get("applicable"));assertEquals("",byId.get("linux").get("inapplicable_reason"));
+        assertEquals(false,byId.get("linux-22").get("applicable"));assertEquals("os_version_mismatch",byId.get("linux-22").get("inapplicable_reason"));
+        assertEquals(false,byId.get("linux-unknown").get("applicable"));assertEquals("os_version_unknown",byId.get("linux-unknown").get("inapplicable_reason"));
+        assertEquals(false,byId.get("linux-stale").get("applicable"));assertEquals("not_ready",byId.get("linux-stale").get("inapplicable_reason"));
+        assertEquals(false,byId.get("win-host").get("applicable"));assertEquals("os_mismatch",byId.get("win-host").get("inapplicable_reason"));
+        assertThrows(IllegalArgumentException.class,()->tasks.create(approved.get("id").toString(),List.of("linux","linux-22"),"Mixed versions",7L,true));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM t_scap_task",Integer.class));assertTrue(sent.isEmpty());
+        String taskId=tasks.create(approved.get("id").toString(),List.of("linux"),"Applicable only",7L,true);
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM t_scap_task WHERE id=?",Integer.class,taskId));
+    }
 }

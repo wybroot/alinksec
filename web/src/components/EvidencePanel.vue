@@ -4,8 +4,9 @@
     <el-form label-position="top" class="evidence-form" :disabled="busy">
       <el-form-item label="采集主机">
         <el-select v-model="form.agentId" filterable placeholder="选择在线主机" aria-label="取证主机" @change="changeTarget">
-          <el-option v-for="host in targets" :key="host.agent_id" :value="host.agent_id" :label="host.hostname + (available(host) ? '' : '（离线或需升级 Agent）')" :disabled="!available(host)" />
+          <el-option v-for="host in targets" :key="host.agent_id" :value="host.agent_id" :label="targetLabel(host)" :disabled="!available(host)" />
         </el-select>
+        <p v-if="selectedTargetIssue" class="evidence-error" role="alert">当前已选主机不可采集（{{ selectedTargetIssue }}），已保留用途说明；请确认主机恢复在线后点击「刷新状态」重试。</p>
       </el-form-item>
       <el-form-item label="采集内容"><el-select v-model="form.kind" aria-label="采集内容" @change="form.findingId = null"><el-option label="主机诊断包" value="diagnostic" /><el-option label="已隔离样本" value="quarantine_sample" /></el-select></el-form-item>
       <el-form-item v-if="form.kind === 'quarantine_sample'" label="已隔离样本">
@@ -33,25 +34,40 @@
 import { computed, onMounted, onBeforeUnmount, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { fetchEvidence, fetchEvidenceTargets, fetchEvidenceSamples, collectEvidence, removeEvidence, downloadEvidence } from '../api'
+import { evidenceTargetOptionLabel, evidenceTargetStatus } from '../utils/evidenceTargets'
 const form = reactive({ agentId: '', kind: 'diagnostic', findingId: null, reason: '' })
 const targets = ref([]), samples = ref([]), rows = ref([]), busy = ref(false), loading = ref(false), sampleLoading = ref(false), error = ref(''), sampleError = ref('')
-let alive = true, targetSequence = 0, refreshSequence = 0
+const nowMs = ref(Date.now())
+let alive = true, targetSequence = 0, refreshSequence = 0, clockTimer = null
 const states = { pending: '采集中', ready: '文件已就绪', failed: '采集失败', expired: '请求已超时' }
 const errors = { request_expired: '十分钟内未收到文件', command_timeout: '主机未及时响应', command_failed: '主机未完成采集', collection_unavailable_or_limit_exceeded: '采集失败：文件不可用、身份变化或超过限制', storage_quota_exceeded: '存储已满，请清理旧文件' }
-const available = host => host.status === 1 && host.evidence_contract === 1 && [1, 2].includes(host.os_type)
+const available = host => evidenceTargetStatus(host, nowMs.value).available
+const targetLabel = host => evidenceTargetOptionLabel(host, nowMs.value)
+const selectedTarget = computed(() => targets.value.find(host => host.agent_id === form.agentId) || null)
+const selectedTargetIssue = computed(() => {
+  if (!selectedTarget.value) return ''
+  const status = evidenceTargetStatus(selectedTarget.value, nowMs.value)
+  return status.available ? '' : status.reason
+})
 const canCollect = computed(() => !busy.value && !loading.value && !!form.reason.trim() && targets.value.some(host => host.agent_id === form.agentId && available(host)) && (form.kind === 'diagnostic' || (!!form.findingId && !sampleLoading.value && !sampleError.value)))
 const timestamp = value => value ? new Date(Number(value)).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '—'
 const hostName = agent => targets.value.find(host => host.agent_id === agent)?.hostname || agent
-async function refresh() {
-  const sequence = ++refreshSequence; loading.value = true; error.value = ''
+async function refresh(options = {}) {
+  const preserveError = Boolean(options && options.preserveError)
+  const sequence = ++refreshSequence; loading.value = true; nowMs.value = Date.now()
+  if (!preserveError) error.value = ''
   const results = await Promise.allSettled([fetchEvidenceTargets(), fetchEvidence()])
   if (!alive || sequence !== refreshSequence) return
+  nowMs.value = Date.now()
   if (results[0].status === 'fulfilled') targets.value = results[0].value
   if (results[1].status === 'fulfilled') rows.value = results[1].value
-  error.value = results.filter(result => result.status === 'rejected').map(result => result.reason?.message || '读取失败').join('；')
+  const refreshErr = results.filter(result => result.status === 'rejected').map(result => result.reason?.message || '读取失败').join('；')
+  if (!preserveError) error.value = refreshErr
+  else if (refreshErr && !error.value) error.value = refreshErr
   loading.value = false
 }
 async function changeTarget() {
+  nowMs.value = Date.now()
   const sequence = ++targetSequence; form.findingId = null; samples.value = []; sampleError.value = ''; sampleLoading.value = true
   if (!form.agentId) { sampleLoading.value = false; return }
   try { const data = await fetchEvidenceSamples(form.agentId); if (alive && sequence === targetSequence) samples.value = data }
@@ -59,10 +75,22 @@ async function changeTarget() {
   finally { if (alive && sequence === targetSequence) sampleLoading.value = false }
 }
 async function collect() {
-  if (!canCollect.value) return
+  nowMs.value = Date.now()
+  if (!canCollect.value) {
+    if (selectedTargetIssue.value) {
+      error.value = `所选主机当前不可采集（${selectedTargetIssue.value}），已保留用途说明；请确认主机恢复在线后点击「刷新状态」重试。`
+    }
+    return
+  }
   busy.value = true; error.value = ''
   try { await collectEvidence({ ...form, findingId: form.kind === 'quarantine_sample' ? form.findingId : null }); if (alive) { ElMessage.success('采集请求已提交'); await refresh() } }
-  catch (e) { if (alive) error.value = e.message || '采集请求失败' }
+  catch (e) {
+    if (alive) {
+      const submitMessage = e.message || '采集请求失败'
+      error.value = `${submitMessage}。已保留用途说明并刷新目标状态，请确认主机恢复在线后重新选择或点击「刷新状态」重试。`
+      await refresh({ preserveError: true })
+    }
+  }
   finally { if (alive) busy.value = false }
 }
 async function download(row) {
@@ -83,8 +111,8 @@ async function remove(row) {
   catch (e) { if (alive) error.value = e.message || '删除失败' }
   finally { if (alive) busy.value = false }
 }
-onMounted(refresh)
-onBeforeUnmount(() => { alive = false; targetSequence++; refreshSequence++ })
+onMounted(() => { refresh(); clockTimer = setInterval(() => { nowMs.value = Date.now() }, 5000) })
+onBeforeUnmount(() => { alive = false; targetSequence++; refreshSequence++; if (clockTimer) clearInterval(clockTimer) })
 </script>
 <style scoped>
 .evidence-form { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px;max-width:900px;margin-top:18px }

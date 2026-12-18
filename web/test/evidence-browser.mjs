@@ -44,7 +44,7 @@ try {
     if (path.startsWith('/api/evidence')) {
       assert.equal(role, 'admin'); assert.equal(request.headers().authorization, 'Bearer evidence-fixture')
       if (method === 'GET' && path === '/api/evidence') return failList ? route.fulfill({ status: 503, json: { code: 50300, msg: '取证记录暂不可用' } }) : ok(fixture.history)
-      if (method === 'GET' && path === '/api/evidence/targets') return ok(fixture.targets)
+      if (method === 'GET' && path === '/api/evidence/targets') return ok(fixture.targets.map(target => target.status === 1 && target.evidence_contract === 1 ? { ...target, last_heartbeat: new Date().toISOString() } : target))
       if (method === 'GET' && path === `/api/evidence/targets/${fixture.agent}/samples`) {
         if (holdSamples) await new Promise(done => { releaseSamples = done })
         return ok(fixture.samples)
