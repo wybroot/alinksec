@@ -52,6 +52,23 @@
             >{{ eng.name }}: {{ coverageStateLabel(eng.state) }}</el-tag>
           </div>
           <div v-for="msg in engineIssues(row)" :key="msg" class="err-line">{{ msg }}</div>
+          <div v-if="(row.rules || []).length" class="mobile-rules" data-testid="mobile-rule-list">
+            <div class="help mobile-rules-title">
+              逐规则生效明细（共 {{ row.rules.length }} 条规则，实际有效引擎 {{ row.effective_engines }}/{{ row.applicable_engines }}）
+            </div>
+            <div v-for="r in row.rules" :key="r.rule_id" class="mobile-rule-item" data-testid="mobile-rule-item">
+              <div class="mobile-rule-head">
+                <span class="mono">{{ r.rule_id }}</span>
+                <span class="mobile-rule-name">{{ r.name }}</span>
+                <el-tag size="small" :type="coverageStateType(r.state)">{{ coverageStateLabel(r.state) }}</el-tag>
+              </div>
+              <div class="help mobile-rule-meta">
+                <span>v{{ r.expected_version }} · {{ r.expected_enabled ? '启用' : '停用' }}</span>
+                <span>有效动作：{{ effectiveActionLabel(r.effective_action) }}</span>
+              </div>
+              <div v-if="r.issue" class="err-line">{{ engineIssueLabel(r.issue) }}</div>
+            </div>
+          </div>
         </article>
       </div>
 
@@ -235,4 +252,10 @@ onUnmounted(() => {
 .host-card { padding: 12px 0; border-bottom: 1px solid #334155; overflow-wrap: anywhere; }
 .host-card:last-child { border-bottom: 0; }
 .card-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.mobile-rules { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #334155; display: flex; flex-direction: column; gap: 6px; }
+.mobile-rules-title { margin-bottom: 2px; }
+.mobile-rule-item { padding: 6px 8px; border-radius: 6px; background: rgba(15, 23, 42, 0.35); border: 1px solid rgba(148, 163, 184, 0.16); }
+.mobile-rule-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; }
+.mobile-rule-name { flex: 1; min-width: 110px; font-weight: 500; }
+.mobile-rule-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-top: 2px; }
 </style>

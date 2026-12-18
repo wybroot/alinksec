@@ -197,7 +197,7 @@ func buildLoginReport(snap loginMonitorSnapshot) EngineRuntimeReport {
 		rep.Issue = "no_enabled_rules"
 		return rep
 	}
-	if !snap.SourceReady {
+	if !snap.SourceReady && snap.SourceState != "degraded" {
 		rep.State = "unavailable"
 		rep.Action = "none"
 		rep.CoverageCount = 0
@@ -216,7 +216,10 @@ func buildLoginReport(snap loginMonitorSnapshot) EngineRuntimeReport {
 	} else {
 		rep.Action = "alert_only"
 	}
-	if snap.NeedsReset {
+	if snap.SourceState == "degraded" {
+		rep.State = "degraded"
+		rep.Issue = snap.SourceIssue
+	} else if snap.NeedsReset {
 		rep.State = "degraded"
 		rep.Issue = "firewall_reset_pending"
 	} else {

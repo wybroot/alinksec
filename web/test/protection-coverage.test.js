@@ -1,5 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { fetchProtectionCoverage } from '../src/api/index.js'
 import {
   coverageStateLabel,
@@ -10,6 +13,8 @@ import {
   isEffectiveState,
   policyApplyLabel,
 } from '../src/utils/protectionCoverage.js'
+
+const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 test('fetchProtectionCoverage queries /api/protect/coverage with pagination and filter', async () => {
   const oldFetch = globalThis.fetch
@@ -61,6 +66,22 @@ test('non-ready states never report as effective or success', () => {
   assert.match(engineIssueLabel('auth_log_not_regular'), /普通文件/)
   assert.match(engineIssueLabel('auth_log_cursor_invalid'), /游标/)
   assert.match(engineIssueLabel('auth_log_unavailable'), /日志源/)
+  assert.match(engineIssueLabel('auth_log_delivery_blocked'), /交付受阻/)
+  assert.match(engineIssueLabel('auth_log_partial_delivery_blocked'), /部分认证日志源/)
+  assert.match(engineIssueLabel('auth_log_stalled'), /停滞/)
+  assert.match(engineIssueLabel('auth_log_partial_stalled'), /部分认证日志源/)
   assert.equal(engineIssueLabel('custom_issue'), 'custom_issue')
   assert.equal(engineIssueLabel(''), '')
+})
+
+test('ProtectionCoverage.vue mobile host cards render per-rule state, effective_action and issue details (REV-015/017)', () => {
+  const src = readFileSync(resolve(webRoot, 'src/components/ProtectionCoverage.vue'), 'utf8')
+  const mobileStart = src.indexOf('v-if="mobile"')
+  const desktopStart = src.indexOf('<el-table v-else')
+  assert.ok(mobileStart > 0 && desktopStart > mobileStart)
+  const mobileBlock = src.slice(mobileStart, desktopStart)
+  assert.equal(mobileBlock.includes('v-for="r in row.rules"'), true)
+  assert.equal(mobileBlock.includes('coverageStateLabel(r.state)'), true)
+  assert.equal(mobileBlock.includes('effectiveActionLabel(r.effective_action)'), true)
+  assert.equal(mobileBlock.includes('engineIssueLabel(r.issue)'), true)
 })

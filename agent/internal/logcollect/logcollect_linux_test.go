@@ -271,3 +271,58 @@ func TestStatusHandlerReflectsMissingNonRegularIdleReadingRotationAndRecovery(t 
 		t.Fatalf("unexpected symlink status: %v", linkStatuses)
 	}
 }
+
+func TestStatusHandlerReflectsDeliveryBlockedAndRecoveryWithStableEventID(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "auth.log")
+	put(t, path, []byte{})
+	var accepted, rejected []*pb.LogLine
+	refuseRaw := false
+	c := New(dir, slog.New(slog.NewTextHandler(io.Discard, nil)), func(_ string, b []*pb.LogLine) bool {
+		if len(b) > 0 && b[0].Fields["record_kind"] == "raw_log" && refuseRaw {
+			rejected = append(rejected, b...)
+			return false
+		}
+		accepted = append(accepted, b...)
+		return true
+	})
+	var statuses []string
+	c.SetStatusHandler(func(source, p, st string) {
+		if source == "auth.log" && p == path {
+			statuses = append(statuses, st)
+		}
+	})
+
+	// 1. Idle readable file -> "reading"
+	c.tailFile(path, "auth.log")
+
+	// 2. Append log line while queue refuses batch admission -> "delivery_blocked", cursor stays at 0
+	refuseRaw = true
+	put(t, path, []byte("Jan  2 03:04:05 host sshd[10]: Failed password for root from 203.0.113.10 port 50000 ssh2\n"))
+	c.tailFile(path, "auth.log")
+	c.tailFile(path, "auth.log")
+	if c.files[path].Offset != 0 {
+		t.Fatalf("cursor advanced despite refused admission: %d", c.files[path].Offset)
+	}
+	if len(rejected) != 2 || rejected[0].Fields["source_event_id"] != rejected[1].Fields["source_event_id"] {
+		t.Fatalf("expected two refused deliveries with identical source_event_id, got %+v", rejected)
+	}
+
+	// 3. Admission recovers -> delivers once with original source_event_id and returns to "reading"
+	refuseRaw = false
+	c.tailFile(path, "auth.log")
+	rows := rawOnly(accepted)
+	if len(rows) != 1 || rows[0].Fields["source_event_id"] != rejected[0].Fields["source_event_id"] {
+		t.Fatalf("recovered event identity mismatch: got=%+v want=%s", rows, rejected[0].Fields["source_event_id"])
+	}
+
+	want := []string{"reading", "delivery_blocked", "delivery_blocked", "reading"}
+	if len(statuses) != len(want) {
+		t.Fatalf("unexpected status transitions: got=%v want=%v", statuses, want)
+	}
+	for i := range want {
+		if statuses[i] != want[i] {
+			t.Fatalf("statuses[%d]=%q want %q (all=%v)", i, statuses[i], want[i], statuses)
+		}
+	}
+}

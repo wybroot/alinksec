@@ -51,6 +51,10 @@ const ENGINE_ISSUE_LABELS = {
   auth_log_unreadable: '认证日志文件不可读（请检查权限）',
   auth_log_not_regular: '认证日志路径不是普通文件（拒绝跟随）',
   auth_log_cursor_invalid: '日志采集游标文件损坏或校验失败',
+  auth_log_delivery_blocked: '认证日志批次交付受阻，登录防护暂停接收新日志',
+  auth_log_partial_delivery_blocked: '部分认证日志源交付受阻，登录防护已降级',
+  auth_log_stalled: '认证日志采集持续停滞，未能刷新日志源状态',
+  auth_log_partial_stalled: '部分认证日志源采集停滞，登录防护已降级',
 }
 
 export function engineIssueLabel(issue) {
