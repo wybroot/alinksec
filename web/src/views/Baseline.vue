@@ -153,9 +153,15 @@
         <el-table-column prop="hostname" label="主机" width="130" />
         <el-table-column prop="code" label="基线项" width="130" />
         <el-table-column prop="name" label="检查项" min-width="180" show-overflow-tooltip />
-        <el-table-column label="结果" width="100">
+        <el-table-column label="结果" width="110">
           <template #default="{ row }">
             <span :style="{ color: FIX_REC_COLOR[Number(row.status)] || '#64748b', fontWeight: 600 }">{{ FIX_REC_STATUS[Number(row.status)] || '未知' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="派发 / 执行阶段" min-width="155">
+          <template #default="{ row }">
+            <span :style="{ color: fixRecordStageDisplay(row, fixRecDlg.task).color }">{{ fixRecordStageDisplay(row, fixRecDlg.task).label }}</span>
+            <div v-if="row.command_id" class="mono" style="font-size:11px;color:#64748b">{{ row.command_id }}</div>
           </template>
         </el-table-column>
         <el-table-column prop="log" label="执行日志（备份/执行/复核/回滚）" min-width="320">
@@ -274,6 +280,7 @@ import {
 } from '../api'
 import { useChart } from '../composables/useChart'
 import BaselineCompliance from '../components/BaselineCompliance.vue'
+import { fixTaskStatusDisplay, fixRecordStageDisplay } from '../utils/fixStatus'
 const complianceVisible = ref(false)
 
 const fmtTime = (iso) => {
@@ -359,7 +366,7 @@ async function submitFix() {
     const items = fixSel.value.map((r) => ({ agentId: detail.agentId, itemId: r.item_id }))
     const res = await createFixTask(items)
     detail.visible = false
-    msg(`修复任务已下发（任务号 ${res?.taskId ?? ''}）：Agent 执行中，完成后可在「修复任务记录」查看结果`)
+    msg(`修复任务已创建并进入派发队列（任务号 ${res?.taskId ?? ''}），请在「修复任务记录」查看派发阶段与逐项结果`)
   } catch (e) {
     msg(e.message || '修复任务创建失败', 'error')
   } finally {
@@ -369,12 +376,8 @@ async function submitFix() {
 
 /* ---------------- 修复任务记录 ---------------- */
 
-const FIX_STATUS = { 0: '待执行', 1: '执行中', 2: '已完成', 3: '部分失败', 4: '已取消', 5: '待重启或复核' }
-const FIX_STATUS_COLOR = { 0: '#94a3b8', 1: '#2563eb', 2: '#16a34a', 3: '#dc2626', 4: '#64748b' }
-const fixStatusText = (row) => (Number(row.type) === 2 && !row.approved && Number(row.status) === 0
-  ? '待审批' : FIX_STATUS[Number(row.status)] || '未知')
-const fixStatusColor = (row) => (Number(row.type) === 2 && !row.approved && Number(row.status) === 0
-  ? '#f59e0b' : FIX_STATUS_COLOR[Number(row.status)] || '#64748b')
+const fixStatusText = (row) => fixTaskStatusDisplay(row).label
+const fixStatusColor = (row) => fixTaskStatusDisplay(row).color
 const FIX_REC_STATUS = { 0: '待执行', 1: '修复成功', 2: '失败已回滚', 3: '失败未回滚', 5: '未完成', 6: '等待重启复核', 7: '安装状态待复核', 8: '人工结束复核' }
 const FIX_REC_COLOR = { 0: '#94a3b8', 1: '#16a34a', 2: '#f59e0b', 3: '#dc2626', 5: '#f59e0b' }
 

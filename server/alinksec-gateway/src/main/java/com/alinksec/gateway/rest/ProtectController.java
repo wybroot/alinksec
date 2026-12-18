@@ -110,6 +110,13 @@ public class ProtectController {
         return ApiResult.ok(protectRuleService.listBlocks(Math.min(limit, 200)));
     }
 
+    /** 查询安全处置命令及逐条回执终态（含操作人、进程实例与迟到 ACK） */
+    @GetMapping("/actions")
+    public ApiResult<List<Map<String, Object>>> listActions(@RequestParam(required = false) String agentId,
+                                                            @RequestParam(defaultValue = "20") int limit) {
+        return ApiResult.ok(protectRuleService.listActions(agentId, limit));
+    }
+
     /**
      * 安全处置下发：action = kill(target=PID/进程路径) / isolate / restore。
      * Agent 端 executeProtectAction 执行并回 ACK（docs/05 §2.3 处置链）。

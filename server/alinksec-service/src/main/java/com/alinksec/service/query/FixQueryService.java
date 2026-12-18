@@ -46,7 +46,14 @@ public class FixQueryService {
                        (SELECT count(*) FROM t_fix_record r WHERE r.task_id = t.id) AS total_records,
                        (SELECT count(*) FROM t_fix_record r WHERE r.task_id = t.id AND r.status = 1) AS ok_records,
                        (SELECT count(*) FROM t_fix_record r WHERE r.task_id = t.id AND r.status IN (2,3,5,8)) AS failed_records,
-                       (SELECT count(*) FROM t_fix_record r WHERE r.task_id=t.id AND r.status IN (6,7)) AS pending_verification
+                       (SELECT count(*) FROM t_fix_record r WHERE r.task_id=t.id AND r.status IN (6,7)) AS pending_verification,
+                       (SELECT count(*) FROM t_fix_record r LEFT JOIN t_command c ON c.cmd_id = r.command_id WHERE r.task_id = t.id AND r.status = 0 AND (c.status IS NULL OR c.status = 0)) AS cmd_pending,
+                       (SELECT count(*) FROM t_fix_record r JOIN t_command c ON c.cmd_id = r.command_id WHERE r.task_id = t.id AND r.status = 0 AND c.status = 1) AS cmd_sent,
+                       (SELECT count(*) FROM t_fix_record r JOIN t_command c ON c.cmd_id = r.command_id WHERE r.task_id = t.id AND r.status = 0 AND c.status = 2) AS cmd_received,
+                       (SELECT count(*) FROM t_fix_record r JOIN t_command c ON c.cmd_id = r.command_id WHERE r.task_id = t.id AND r.status = 0 AND c.status = 3) AS cmd_running,
+                       (SELECT count(*) FROM t_fix_record r JOIN t_command c ON c.cmd_id = r.command_id WHERE r.task_id = t.id AND c.status = 6) AS cmd_timeout,
+                       (SELECT count(*) FROM t_fix_record r JOIN t_command c ON c.cmd_id = r.command_id WHERE r.task_id = t.id AND (c.status <> 0 OR COALESCE(c.retry_count, 0) > 0)) AS dispatched_records,
+                       (SELECT count(*) FROM t_fix_record r LEFT JOIN t_command c ON c.cmd_id = r.command_id WHERE r.task_id = t.id AND r.status = 1 AND (t.status = 3 OR c.status = 6)) AS late_ok_records
                 FROM t_fix_task t""" + where + " ORDER BY t.id DESC LIMIT ? OFFSET ?",
                 listArgs.toArray());
         Map<String, Object> result = new HashMap<>();
@@ -63,9 +70,13 @@ public class FixQueryService {
                        COALESCE(i.name,w.title, v.software || ' ' || COALESCE(v.installed_version,'') || ' → '
                                 || COALESCE(v.fixed_version,'')) AS name,
                        COALESCE(i.category, '漏洞修复') AS category,
-                       r.status, r.log, r.finished_at, r.created_at,r.command_id,r.reboot_required,r.verified,r.execution_evidence
+                       r.status, r.log, r.finished_at, r.created_at,r.command_id,r.reboot_required,r.verified,r.execution_evidence,
+                       c.status AS command_status, c.retry_count AS command_retry_count,
+                       CAST(c.result AS TEXT) AS command_result, c.created_at AS command_created_at,
+                       c.sent_at AS command_sent_at, c.finished_at AS command_finished_at
                 FROM t_fix_record r
                 LEFT JOIN t_agent a ON a.agent_id = r.agent_id
+                LEFT JOIN t_command c ON c.cmd_id = r.command_id
                 LEFT JOIN t_baseline_item i ON (r.ref_type = 'baseline_item' AND i.id = CAST(r.ref_id AS BIGINT))
                 LEFT JOIN t_vuln_finding v ON (r.ref_type = 'vuln_finding' AND v.id = CAST(r.ref_id AS BIGINT))
                 LEFT JOIN t_windows_update_candidate w ON (r.ref_type='windows_update' AND w.id=CAST(r.ref_id AS BIGINT))

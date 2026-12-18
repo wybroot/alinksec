@@ -22,29 +22,32 @@ func osSyscallKill(pid int32) error {
 	return syscall.Kill(int(pid), syscall.SIGKILL)
 }
 
+var (
+	pidfdOpenFn       = unix.PidfdOpen
+	pidfdSendSignalFn = unix.PidfdSendSignal
+	pidfdCloseFn      = unix.Close
+)
+
 func osKillVerifiedProcess(p *process.Process, expectedCreateTimeMS int64, expectedExe string) error {
 	pid := p.Pid
 	if err := validateKillPID(pid); err != nil {
 		return err
 	}
-	fd, err := unix.PidfdOpen(int(pid), 0)
+	fd, err := pidfdOpenFn(int(pid), 0)
 	if err != nil {
 		if err == unix.ENOSYS {
-			if err := verifyLiveGopsutilProcess(p, expectedCreateTimeMS, expectedExe); err != nil {
-				return err
-			}
-			return p.Kill()
+			return fmt.Errorf("pidfd_unsupported: kernel lacks pidfd_open for race-free process instance termination")
 		}
 		if err == unix.ESRCH {
 			return fmt.Errorf("process_exited: pid %d not found", pid)
 		}
 		return err
 	}
-	defer unix.Close(fd)
+	defer pidfdCloseFn(fd)
 	if err := verifyLiveGopsutilProcess(p, expectedCreateTimeMS, expectedExe); err != nil {
 		return err
 	}
-	if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil {
+	if err := pidfdSendSignalFn(fd, unix.SIGKILL, nil, 0); err != nil {
 		if err == unix.ESRCH {
 			return fmt.Errorf("process_exited: pid %d exited before signal", pid)
 		}

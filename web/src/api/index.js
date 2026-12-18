@@ -470,6 +470,9 @@ export async function fetchHosts({ keyword = '', status = '', page = 1, size = 2
     return {
       agentId: h.agent_id,
       virusExecutionContract: Number(h.virus_execution_contract || 0),
+      virusDbVersion: h.virus_db_version || '',
+      policyVersion: h.policy_version || '',
+      processActionContract: Number(h.process_action_contract || 0),
       identityContract: Number(h.identity_contract || 0),
       certSerial: h.cert_serial || '',
       rawStatus: Number(h.status ?? 0),
@@ -948,6 +951,14 @@ export async function fetchAgentVersions() {
   return get('/api/upgrade/versions')
 }
 
+export async function fetchUpgradeBatches(limit = 20) {
+  return get(`/api/upgrade/batches?limit=${encodeURIComponent(limit)}`)
+}
+
+export async function fetchUpgradeBatchDetail(batchId) {
+  return get(`/api/upgrade/batches/${encodeURIComponent(batchId)}`)
+}
+
 /* ---------------- 审计与报表（M4） ---------------- */
 
 export async function fetchAuditLogs(page = 1, size = 20, filters = {}) {
@@ -1083,6 +1094,12 @@ export function protectAction(agentId, action, target, reason, options = {}) {
     body.deadlineSec = options.deadlineSec
   }
   return post('/api/protect/actions', body)
+}
+
+export function fetchProtectActions(agentId = '', limit = 20) {
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (agentId) params.set('agentId', agentId)
+  return get(`/api/protect/actions?${params.toString()}`)
 }
 
 /* ---------------- 告警 ---------------- */

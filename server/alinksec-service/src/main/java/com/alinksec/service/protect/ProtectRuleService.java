@@ -112,6 +112,88 @@ public class ProtectRuleService {
                 """, limit);
     }
 
+    /** 手动/自动安全处置命令追踪（t_command.type='protect_action'，含操作人、目标进程实例与回执/迟到 ACK） */
+    public List<Map<String, Object>> listActions(String agentId, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 100));
+        StringBuilder sql = new StringBuilder("""
+                SELECT c.cmd_id, c.agent_id, a.hostname, c.status, c.retry_count,
+                       c.created_at, c.sent_at, c.finished_at, c.issued_by, u.username AS operator,
+                       CAST(c.payload AS TEXT) AS payload_json, CAST(c.result AS TEXT) AS result_json
+                FROM t_command c
+                LEFT JOIN t_agent a ON a.agent_id = c.agent_id
+                LEFT JOIN t_user u ON u.id = c.issued_by
+                WHERE c.type = 'protect_action'
+                """);
+        java.util.List<Object> args = new java.util.ArrayList<>();
+        if (agentId != null && !agentId.isBlank()) {
+            sql.append(" AND c.agent_id = ?");
+            args.add(agentId.trim());
+        }
+        sql.append(" ORDER BY c.id DESC LIMIT ?");
+        args.add(safeLimit);
+        List<Map<String, Object>> rows = jdbc.queryForList(sql.toString(), args.toArray());
+        for (Map<String, Object> row : rows) {
+            var payload = parseJsonObject(row.remove("payload_json"));
+            var result = parseJsonObject(row.remove("result_json"));
+            String actionName = "";
+            String targetVal = "";
+            String reasonVal = "";
+            long ct = 0L;
+            String exeVal = "";
+            String encoded = payload.path("command_b64").asText("");
+            if (!encoded.isBlank()) {
+                try {
+                    Command cmd = Command.parseFrom(java.util.Base64.getDecoder().decode(encoded));
+                    if (cmd.hasProtectAction()) {
+                        CmdProtectAction pa = cmd.getProtectAction();
+                        actionName = pa.getAction().name();
+                        targetVal = pa.getTarget();
+                        reasonVal = pa.getReason();
+                        ct = pa.getProcessCreateTimeMs();
+                        exeVal = pa.getProcessExe();
+                    }
+                } catch (Exception ignored) {
+                    // Fallback to JSON fields below.
+                }
+            }
+            if (actionName.isEmpty()) {
+                var pa = payload.path("protectAction");
+                if (pa.isMissingNode()) {
+                    pa = payload.path("protect_action");
+                }
+                actionName = pa.path("action").asText("");
+                targetVal = pa.path("target").asText("");
+                reasonVal = pa.path("reason").asText("");
+                ct = pa.has("processCreateTimeMs") ? pa.path("processCreateTimeMs").asLong(0L)
+                        : pa.path("process_create_time_ms").asLong(0L);
+                exeVal = pa.has("processExe") ? pa.path("processExe").asText("") : pa.path("process_exe").asText("");
+            }
+            row.put("action", actionName);
+            row.put("target", targetVal);
+            row.put("reason", reasonVal);
+            row.put("process_create_time_ms", ct);
+            row.put("process_exe", exeVal);
+            row.put("result_message", result.path("message").asText(result.path("reason").asText("")));
+            row.put("result_code", result.has("code") ? result.path("code").asInt(0) : null);
+            if (result.has("late_ack") && result.get("late_ack").isObject()) {
+                row.put("late_ack", JsonUtils.read(result.get("late_ack").toString(), Map.class));
+            }
+        }
+        return rows;
+    }
+
+    private static com.fasterxml.jackson.databind.JsonNode parseJsonObject(Object raw) {
+        if (raw == null) {
+            return JsonUtils.mapper().createObjectNode();
+        }
+        try {
+            var node = JsonUtils.read(String.valueOf(raw));
+            return node != null && node.isObject() ? node : JsonUtils.mapper().createObjectNode();
+        } catch (RuntimeException ignored) {
+            return JsonUtils.mapper().createObjectNode();
+        }
+    }
+
     /** 下发安全处置指令 */
     public String dispatchAction(String agentId, String action, String target, String reason, Long issuedBy) {
         return dispatchAction(agentId, action, target, reason, issuedBy, null, null, null);
