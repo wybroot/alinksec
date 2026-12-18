@@ -27,10 +27,11 @@ export function fixTaskStatusDisplay(row) {
     const sent = Number(row?.cmd_sent || 0)
     const pending = Number(row?.cmd_pending || 0)
     const dispatched = Number(row?.dispatched_records || 0)
+    const isPackage = Number(row?.type) === 2
     if (running > 0) return { label: '执行中', color: '#2563eb' }
-    if (received > 0) return { label: 'Agent 已接收', color: '#0284c7' }
-    if (sent > 0 || dispatched > 0) return { label: '已发送待接收', color: '#d97706' }
-    if (pending > 0) return { label: '等待派发', color: '#64748b' }
+    if (received > 0) return { label: isPackage ? '执行中（Agent 已接收）' : 'Agent 已接收', color: '#0284c7' }
+    if (sent > 0 || dispatched > 0) return { label: isPackage ? '执行中（已发送待接收）' : '已发送待接收', color: '#d97706' }
+    if (pending > 0) return { label: isPackage ? '执行中（等待派发）' : '等待派发', color: '#64748b' }
   }
   if (status === 3) {
     const lateOk = Number(row?.late_ok_records || 0)

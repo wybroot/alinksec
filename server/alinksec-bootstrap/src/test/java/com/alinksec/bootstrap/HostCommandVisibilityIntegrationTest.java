@@ -102,6 +102,9 @@ class HostCommandVisibilityIntegrationTest {
     }
 
     @AfterEach void tearDown() {
+        if (commands != null) {
+            commands.close();
+        }
         if (pool != null) {
             pool.close();
         }
@@ -235,6 +238,21 @@ class HostCommandVisibilityIntegrationTest {
         Map<String, String> cmdByAgent = new LinkedHashMap<>();
         for (var row : initialDetail) {
             cmdByAgent.put(row.get("agent_id").toString(), row.get("cmd_id").toString());
+        }
+        long deadline = System.currentTimeMillis() + 5_000L;
+        while (System.currentTimeMillis() < deadline) {
+            int sentOnline = jdbc.queryForObject(
+                    "SELECT count(*) FROM t_command WHERE batch_id = ? AND status = 1 AND agent_id IN (?, ?, ?)",
+                    Integer.class, batchId, okHost, rbHost, failHost);
+            if (sentOnline == 3) {
+                break;
+            }
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
         }
         commandRepository.onAck(okHost, RptAck.newBuilder().setCmdId(cmdByAgent.get(okHost)).setStage(RptAck.Stage.DONE).setMessage("upgraded").build());
         commandRepository.onAck(rbHost, RptAck.newBuilder().setCmdId(cmdByAgent.get(rbHost)).setStage(RptAck.Stage.FAILED).setCode(1).setMessage("health check failed, rolled back to previous binary").build());
