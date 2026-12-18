@@ -536,7 +536,7 @@ public class PlatformHealthService {
                     SELECT COALESCE(SUM(CASE WHEN attempts < 5 THEN 1 ELSE 0 END), 0) AS pending,
                            COALESCE(SUM(CASE WHEN attempts >= 5 THEN 1 ELSE 0 END), 0) AS exhausted
                     FROM t_alert_notify_delivery
-                    WHERE delivered_at IS NULL
+                    WHERE delivered_at IS NULL AND alert_no NOT LIKE 'TEST-%'
                     """);
             notifyPending = asLong(notifyRow.get("pending"));
             notifyExhausted = asLong(notifyRow.get("exhausted"));

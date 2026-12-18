@@ -20,13 +20,13 @@ public class NotifyChannelService {
         return jdbc.queryForList("""
                 SELECT c.id, c.name, c.type, c.provider, c.webhook_url, c.min_severity, c.enabled, c.created_at,
                        (SELECT count(*) FROM t_alert_notify_delivery d
-                        WHERE d.channel_id = c.id AND d.delivery_status = 'delivered') AS delivered_count,
+                        WHERE d.channel_id = c.id AND d.alert_no NOT LIKE 'TEST-%' AND d.delivery_status = 'delivered') AS delivered_count,
                        (SELECT count(*) FROM t_alert_notify_delivery d
-                        WHERE d.channel_id = c.id AND d.delivery_status = 'retrying') AS retrying_count,
+                        WHERE d.channel_id = c.id AND d.alert_no NOT LIKE 'TEST-%' AND d.delivery_status = 'retrying') AS retrying_count,
                        (SELECT count(*) FROM t_alert_notify_delivery d
-                        WHERE d.channel_id = c.id AND d.delivery_status = 'rate_limited') AS rate_limited_count,
+                        WHERE d.channel_id = c.id AND d.alert_no NOT LIKE 'TEST-%' AND d.delivery_status = 'rate_limited') AS rate_limited_count,
                        (SELECT count(*) FROM t_alert_notify_delivery d
-                        WHERE d.channel_id = c.id AND d.delivery_status = 'exhausted') AS exhausted_count,
+                        WHERE d.channel_id = c.id AND d.alert_no NOT LIKE 'TEST-%' AND d.delivery_status = 'exhausted') AS exhausted_count,
                        (SELECT MAX(d.attempted_at) FROM t_alert_notify_delivery d
                         WHERE d.channel_id = c.id) AS last_attempted_at,
                        (SELECT d.last_error FROM t_alert_notify_delivery d

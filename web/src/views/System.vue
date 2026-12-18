@@ -112,14 +112,25 @@
             <el-option label="重试中" value="retrying" />
             <el-option label="限流退避" value="rate_limited" />
             <el-option label="已耗尽" value="exhausted" />
+            <el-option label="待核对" value="pending_verification" />
+            <el-option label="已拒绝" value="rejected" />
           </el-select>
+          <el-input v-model="deliveryFilter.testId" size="small" clearable placeholder="按测试编号查询 (TEST-...)" style="width:220px" @keyup.enter="resetAndLoadDeliveries" @clear="resetAndLoadDeliveries" />
           <el-button size="small" :loading="deliveriesLoading" @click="loadDeliveries">刷新</el-button>
-          <span class="hint">送达 {{ deliverySummary.delivered || 0 }} · 重试中 {{ deliverySummary.retrying || 0 }} · 限流 {{ deliverySummary.rate_limited || 0 }} · 已耗尽 {{ deliverySummary.exhausted || 0 }}</span>
+          <span class="hint">送达 {{ deliverySummary.delivered || 0 }} · 重试中 {{ deliverySummary.retrying || 0 }} · 限流 {{ deliverySummary.rate_limited || 0 }} · 已耗尽 {{ deliverySummary.exhausted || 0 }} · 待核对 {{ deliverySummary.pending_verification || 0 }} · 已拒绝 {{ deliverySummary.rejected || 0 }}</span>
         </div>
         <el-alert v-if="deliveryError" type="error" :title="deliveryError" :closable="false" style="margin-bottom:8px" />
         <el-table :data="deliveries" v-loading="deliveriesLoading" stripe size="small">
-          <el-table-column prop="alert_no" label="告警号" width="150" show-overflow-tooltip />
+          <el-table-column label="告警号 / 测试编号" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">
+              <el-tag v-if="row.delivery_kind === 'test'" size="small" type="info" effect="plain" style="margin-right:4px">测试</el-tag>
+              <span class="mono">{{ row.alert_no }}</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="channel_name" label="通道" width="120" show-overflow-tooltip />
+          <el-table-column label="操作人" width="100" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.operator || '—' }}</template>
+          </el-table-column>
           <el-table-column label="类型" width="96">
             <template #default="{ row }">{{ providerLabel(row.provider) }}</template>
           </el-table-column>
@@ -135,7 +146,7 @@
           <el-table-column prop="last_error" label="最近错误" min-width="150" show-overflow-tooltip />
           <el-table-column label="操作" width="90" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="row.delivery_status !== 'delivered'" link type="primary" size="small" :loading="retryingDeliveryId === row.id" @click="doRetryDelivery(row)">重新投递</el-button>
+              <el-button v-if="row.delivery_kind !== 'test' && row.delivery_status !== 'delivered'" link type="primary" size="small" :loading="retryingDeliveryId === row.id" @click="doRetryDelivery(row)">重新投递</el-button>
               <span v-else class="hint">—</span>
             </template>
           </el-table-column>
@@ -308,8 +319,8 @@ const channelForm = ref({ id: null, name: '', provider: 'generic', webhookUrl: '
 const testingChannelId = ref(null)
 const deliveries = ref([])
 const deliveryTotal = ref(0)
-const deliverySummary = ref({ delivered: 0, retrying: 0, rate_limited: 0, exhausted: 0 })
-const deliveryFilter = ref({ status: '', page: 1, size: 20 })
+const deliverySummary = ref({ delivered: 0, retrying: 0, rate_limited: 0, exhausted: 0, pending_verification: 0, rejected: 0 })
+const deliveryFilter = ref({ status: '', testId: '', page: 1, size: 20 })
 const deliveriesLoading = ref(false)
 const deliveryError = ref('')
 const retryingDeliveryId = ref(null)
@@ -320,6 +331,8 @@ const deliveryStatusTag = (st) => ({
   retrying: { type: 'warning', label: '重试中' },
   rate_limited: { type: 'warning', label: '限流退避' },
   exhausted: { type: 'danger', label: '已耗尽' },
+  pending_verification: { type: 'warning', label: '待核对' },
+  rejected: { type: 'danger', label: '已拒绝' },
 }[st] || { type: 'info', label: st || '未知' })
 
 async function loadChannels() {
@@ -332,12 +345,13 @@ async function loadDeliveries() {
   try {
     const res = await fetchNotifyDeliveries({
       status: deliveryFilter.value.status,
+      testId: deliveryFilter.value.testId,
       page: deliveryFilter.value.page,
       size: deliveryFilter.value.size,
     })
     deliveries.value = res?.list || []
     deliveryTotal.value = Number(res?.total ?? deliveries.value.length)
-    deliverySummary.value = res?.summary || { delivered: 0, retrying: 0, rate_limited: 0, exhausted: 0 }
+    deliverySummary.value = res?.summary || { delivered: 0, retrying: 0, rate_limited: 0, exhausted: 0, pending_verification: 0, rejected: 0 }
     deliveryError.value = ''
   } catch (e) {
     deliveryError.value = e?.message || '投递记录加载失败'
@@ -393,15 +407,19 @@ async function runChannelTest(row) {
   testingChannelId.value = row.id
   try {
     const res = await testNotifyChannel(row.id, { recipientConfirmed: true, recipient: row.name })
-    if (res?.accepted) {
-      msg(`通道测试成功（HTTP ${res.httpStatus} / 回执码 ${res.receiptCode || 'OK'}）`)
+    const tid = res?.testId ? `，编号 ${res.testId}` : ''
+    if (res?.verificationRequired || res?.deliveryStatus === 'pending_verification') {
+      msg(`通道测试结果待核对（${res?.error || '需核对实际回执'}${tid}），请在下方投递记录确认`, 'warning')
+    } else if (res?.accepted) {
+      msg(`通道测试成功（HTTP ${res.httpStatus} / 回执码 ${res.receiptCode || 'OK'}${tid}）`)
     } else {
-      msg(`通道测试被拒绝：${res?.error || '未知原因'}`, 'error')
+      msg(`通道测试被拒绝：${res?.error || '未知原因'}${tid}`, 'error')
     }
   } catch (e) {
     msg(e?.message || '通道测试失败', 'error')
   } finally {
     testingChannelId.value = null
+    await loadDeliveries()
   }
 }
 

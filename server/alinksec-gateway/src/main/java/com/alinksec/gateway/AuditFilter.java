@@ -39,6 +39,8 @@ public class AuditFilter extends OncePerRequestFilter {
     private static final Pattern SOURCE_POLICY = Pattern.compile("^/api/libraries/sources/([^/]+)/(retire|policy|tier)$");
     private static final Pattern CVE_DECISION = Pattern.compile("^/api/libraries/sources/([^/]+)/cves/([^/]+)/decision$");
     private static final Pattern NOTIFY_CHANNEL_ID = Pattern.compile("^/api/notify/channels/([^/]+)$");
+    private static final Pattern NOTIFY_CHANNEL_TEST = Pattern.compile("^/api/notify/channels/([^/]+)/test$");
+    private static final Pattern NOTIFY_DELIVERY_RETRY = Pattern.compile("^/api/notify/deliveries/([^/]+)/retry$");
 
     private final AuditService auditService;
 
@@ -258,6 +260,12 @@ public class AuditFilter extends OncePerRequestFilter {
         }
         if ("DELETE".equals(method) && (m = NOTIFY_CHANNEL_ID.matcher(uri)).matches()) {
             return new Inferred("notify_channel_delete", "notify_channel", m.group(1), true);
+        }
+        if ("POST".equals(method) && (m = NOTIFY_CHANNEL_TEST.matcher(uri)).matches()) {
+            return new Inferred("notify_channel_test", "notify_channel", m.group(1), true);
+        }
+        if ("POST".equals(method) && (m = NOTIFY_DELIVERY_RETRY.matcher(uri)).matches()) {
+            return new Inferred("notify_delivery_retry", "notify_delivery", m.group(1), true);
         }
         if ("POST".equals(method) && "/api/libraries/selection/decision".equals(uri)) {
             return new Inferred("source_policy_update", "library_selection", null, true);

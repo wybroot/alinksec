@@ -34,18 +34,24 @@ public class NotifyDeliveryController {
     @GetMapping
     public ApiResult<Map<String, Object>> list(@RequestParam(required = false) Long channelId,
                                                @RequestParam(required = false) String status,
+                                               @RequestParam(required = false) String testId,
                                                @RequestParam(defaultValue = "1") int page,
                                                @RequestParam(defaultValue = "20") int size) {
-        return ApiResult.ok(notifyService.listDeliveries(channelId, status, page, size));
+        return ApiResult.ok(notifyService.listDeliveries(channelId, status, testId, page, size));
+    }
+
+    @GetMapping("/test/{testId}")
+    public ApiResult<Map<String, Object>> testDetail(@PathVariable String testId) {
+        return ApiResult.ok(notifyService.getTestDelivery(testId));
     }
 
     @PostMapping("/{id}/retry")
     public ApiResult<Map<String, Object>> retry(@PathVariable long id, HttpServletRequest request) {
-        Map<String, Object> updated = AuditContext.runCritical(auditService, request,
+        NotifyService.RetryDeliveryIntent intent = AuditContext.runCritical(auditService, request,
                 "notify_delivery_retry", "notify_delivery", String.valueOf(id), null,
-                () -> notifyService.retryDelivery(id),
+                () -> notifyService.prepareRetryDelivery(id),
                 null, null,
-                res -> res == null ? null : "status=" + res.get("delivery_status"));
-        return ApiResult.ok(updated);
+                prepared -> "alertNo=" + prepared.alertNo());
+        return ApiResult.ok(notifyService.completeRetryDelivery(intent));
     }
 }

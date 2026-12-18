@@ -37,6 +37,8 @@ export const ACTION_LABELS = {
   notify_channel_create: '新增告警通道',
   notify_channel_update: '修改告警通道',
   notify_channel_delete: '删除告警通道',
+  notify_channel_test: '测试告警通道',
+  notify_delivery_retry: '重试告警投递',
   source_policy_update: '变更情报源策略',
   cve_decision: '变更漏洞声明',
   ops_health_check: '执行平台健康巡检'
