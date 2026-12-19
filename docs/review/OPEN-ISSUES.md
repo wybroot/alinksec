@@ -24,6 +24,7 @@ REV-024～027 的历史浏览器复现证据见 [操作与结果](evidence/2026-
 
 | ID | 原状态 | 后续关注 |
 | --- | --- | --- |
+| BKL-004 | IN_PROGRESS | 已随 PR #86（`686d63cd`，`main` CI `50477159872` 首轮 27/27）补齐进程规则 `quarantine` 非破坏性身份与摘要绑定二进制捕获（`process_capture.go` 防进程退出/替换/超限，不删除原文件）及 `Alerts.vue` 样本捕获证据弹窗，并随 PR #87（`3e73a31e`）纳入生产 Chromium E2E 验收；实机取证与中心上传扩展待复核。 |
 | BKL-008 | OPEN | 四个原生环境的常规文件事件与恢复通过，页面可解释降级。现场目录范围、队列溢出后实际恢复覆盖仍待补证。 [功能验收](DESIGN-ACCEPTANCE.md#文件事件可选引擎与特征库增量) |
 | BKL-011 | NEEDS_DECISION | Windows Server 2022／2025 的原生处置与恢复通过。现场 RDP／SMB、外部身份源及其他登录类型按启用范围验收。 [功能验收](DESIGN-ACCEPTANCE.md#本地口令检测与-windows-登录防护) |
 | BKL-012 | NEEDS_DECISION | Linux 双架构有限字典和双库结果契约通过。候选及算法更新策略、目标身份源仍待确认。 [功能验收](DESIGN-ACCEPTANCE.md#本地口令检测与-windows-登录防护) |
@@ -39,7 +40,7 @@ REV-024～027 的历史浏览器复现证据见 [操作与结果](evidence/2026-
 | BKL-041 | WAIT_VALIDATION | 同宿主双副本和依赖重启通过。跨宿主、依赖高可用接入、共享卷与入口切换待验。 [功能验收](DESIGN-ACCEPTANCE.md#集中取证报表与恢复切换) |
 | BKL-045 | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）与 PR #84（`f3f091bd`）在主机详情展示 Agent 资源自适应退避倍率、采样状态、内存与单核 CPU 反馈、人工暂停采集状态及配置防篡改副本恢复/受阻状态，现场长稳与真实规模待验。 [功能验收](DESIGN-ACCEPTANCE.md#主机详情的版本与资源状态) |
 | BKL-054 | WAIT_VALIDATION | 已核对 v0.0.4 历史发布元数据和精确 CI。后续候选的成品与交付验收单独记账。 [29 项验收总表](DESIGN-ACCEPTANCE.md#29-项验收总表) |
-| BKL-035 | IN_PROGRESS | 已随 PR #83（`79933d20`，`main` CI `50426203770` 27/27）补齐规则变更审计与策略同步批次/单条 `policy_sync` 指令双向追溯（`GET /api/protect/policy-syncs` + 双库集成测试 + 审计页查看同步批次弹窗），待审阅复核。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |
+| BKL-035 | IN_PROGRESS | 已随 PR #83（`79933d20`，`main` CI `50426203770` 27/27）与 PR #87（`3e73a31e`，`main` CI `50486359571` 首轮 27/27）补齐规则变更审计与策略同步批次/单条 `policy_sync` 指令双向追溯（`GET /api/protect/policy-syncs` + 双库集成测试 + 修复 `System.vue` 审计行 `action` 映射并通过双架构生产 Chromium E2E 实测），待审阅复核。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |
 | BKL-037 | IN_PROGRESS | PR #73 与 PR #78（`REV-016`）已合入，`WebhookReceiptIntegrationTest` 已在 SQLite 与 PostgreSQL `schema` CI 中均通过（3/3）；真实机器人收信与现场通道演练待验。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |
 | BKL-027 | IN_PROGRESS | 已经 PR #74 合入 `main`（`5676566cc8349192b3292be4e87e06765905c910`，合并后 `main` CI `47823682587` 27/27 通过）；200/2000 台规模现场压测待续 |
 | BKL-047 | IN_PROGRESS | 已经 PR #75 合入 `main`（`e60505c0034ad60bbb4bac4055c1d5fa7413a968`，合并后 `main` CI `47835136285` 27/27 通过）；全平台八域保留、归档与引用保护等实现及证据见 [112 号](../112-全平台数据保留生命周期、容量监控与安全归档清理规范.md#4-合并与交接证据)，大规模长周期归档待现场验收 |
