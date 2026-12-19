@@ -212,6 +212,7 @@ public class PlatformHealthService {
         result.put("optionalEngines", evaluateOptionalEngines());
         result.put("latencyTelemetry", latencyTelemetry != null ? latencyTelemetry.snapshot() : new LatencyTelemetryService(clock).snapshot());
         result.put("assetFreshness", evaluateAssetFreshness());
+        result.put("agentRuntimeHealth", evaluateAgentRuntimeHealth());
         result.put("thresholds", thresholds);
         return result;
     }
@@ -414,6 +415,19 @@ public class PlatformHealthService {
                             .append(asLong(row.get(st))).append('\n');
                 }
             }
+        }
+
+        Object runtimeRaw = snap.get("agentRuntimeHealth");
+        if (runtimeRaw instanceof Map<?, ?> rt) {
+            sb.append("# HELP alinksec_platform_agent_runtime_hosts Online agent runtime, queue, workdir and quarantine pressure host counts\n");
+            sb.append("# TYPE alinksec_platform_agent_runtime_hosts gauge\n");
+            sb.append("alinksec_platform_agent_runtime_hosts{state=\"observed\"} ").append(asLong(rt.get("observedHosts"))).append('\n');
+            sb.append("alinksec_platform_agent_runtime_hosts{state=\"backoff\"} ").append(asLong(rt.get("backoffHosts"))).append('\n');
+            sb.append("alinksec_platform_agent_runtime_hosts{state=\"manual_paused\"} ").append(asLong(rt.get("manualPausedHosts"))).append('\n');
+            sb.append("alinksec_platform_agent_runtime_hosts{state=\"queue_pressure\"} ").append(asLong(rt.get("queuePressureHosts"))).append('\n');
+            sb.append("alinksec_platform_agent_runtime_hosts{state=\"workdir_pressure\"} ").append(asLong(rt.get("workdirPressureHosts"))).append('\n');
+            sb.append("alinksec_platform_agent_runtime_hosts{state=\"quarantine_review\"} ").append(asLong(rt.get("quarantineReviewHosts"))).append('\n');
+            sb.append("alinksec_platform_agent_runtime_hosts{state=\"quarantine_corrupt\"} ").append(asLong(rt.get("quarantineCorruptHosts"))).append('\n');
         }
 
         return sb.toString();
@@ -1232,6 +1246,105 @@ public class PlatformHealthService {
             result.add(item);
         }
         return result;
+    }
+
+    private Map<String, Object> evaluateAgentRuntimeHealth() {
+        long onlineHosts = 0L;
+        long observedHosts = 0L;
+        long backoffHosts = 0L;
+        long manualPausedHosts = 0L;
+        long queuePressureHosts = 0L;
+        long workdirPressureHosts = 0L;
+        long quarantineReviewHosts = 0L;
+        long quarantineCorruptHosts = 0L;
+        String queryError = "";
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList("""
+                    SELECT a.agent_id, CAST(al.detail AS TEXT) AS detail_json
+                    FROM t_agent a
+                    LEFT JOIN (
+                        SELECT agent_id, MAX(id) AS max_id
+                        FROM t_alert
+                        WHERE event_type = 'self_defense' AND rule_id = 'agent-resources'
+                        GROUP BY agent_id
+                    ) latest ON latest.agent_id = a.agent_id
+                    LEFT JOIN t_alert al ON al.id = latest.max_id
+                    WHERE a.deleted = FALSE AND a.status = 1
+                    """);
+            onlineHosts = rows.size();
+            for (Map<String, Object> row : rows) {
+                Object raw = row.get("detail_json");
+                if (raw == null || String.valueOf(raw).isBlank()) {
+                    continue;
+                }
+                observedHosts++;
+                try {
+                    JsonNode node = JsonUtils.read(String.valueOf(raw));
+                    if (node == null || !node.isObject()) {
+                        continue;
+                    }
+                    if (node.path("factor").asInt(1) > 1) {
+                        backoffHosts++;
+                    }
+                    if (node.path("manual_paused").asBoolean(false)) {
+                        manualPausedHosts++;
+                    }
+                    JsonNode qs = node.get("queue_stats");
+                    if (qs != null && qs.isObject()) {
+                        long capRej = qs.path("capacityRejected").asLong(qs.path("capacity_rejected").asLong(0L));
+                        long critEv = qs.path("criticalEvicted").asLong(qs.path("critical_evicted").asLong(0L));
+                        long stdEv = qs.path("standardEvicted").asLong(qs.path("standard_evicted").asLong(0L));
+                        if (capRej > 0L || critEv > 0L || stdEv > 0L) {
+                            queuePressureHosts++;
+                        }
+                    }
+                    JsonNode wu = node.get("workdir_usage");
+                    if (wu != null && wu.isObject()) {
+                        long budRej = wu.path("budgetRejects").asLong(wu.path("budget_rejects").asLong(0L));
+                        long freeBytes = wu.path("freeDiskBytes").asLong(wu.path("free_disk_bytes").asLong(0L));
+                        if (budRej > 0L || (freeBytes > 0L && freeBytes < 134_217_728L)) {
+                            workdirPressureHosts++;
+                        }
+                    }
+                    JsonNode qr = node.get("quarantine_reconcile");
+                    if (qr != null && qr.isObject()) {
+                        if (qr.path("review_required").asInt(0) > 0) {
+                            quarantineReviewHosts++;
+                        }
+                        if (qr.path("corrupt_meta").asInt(0) > 0) {
+                            quarantineCorruptHosts++;
+                        }
+                    }
+                } catch (RuntimeException ignored) {
+                    // Ignore malformed historical agent-resources JSON.
+                }
+            }
+        } catch (RuntimeException ex) {
+            queryError = "agent_runtime_health_query_failed";
+        }
+        String status = "ok";
+        if (!queryError.isEmpty()) {
+            status = "degraded";
+        } else if (quarantineCorruptHosts > 0L || workdirPressureHosts > 0L || queuePressureHosts > 0L) {
+            status = "critical";
+        } else if (quarantineReviewHosts > 0L || backoffHosts > 0L || manualPausedHosts > 0L) {
+            status = "degraded";
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", status);
+        out.put("onlineHosts", onlineHosts);
+        out.put("observedHosts", observedHosts);
+        out.put("backoffHosts", backoffHosts);
+        out.put("manualPausedHosts", manualPausedHosts);
+        out.put("queuePressureHosts", queuePressureHosts);
+        out.put("workdirPressureHosts", workdirPressureHosts);
+        out.put("quarantineReviewHosts", quarantineReviewHosts);
+        out.put("quarantineCorruptHosts", quarantineCorruptHosts);
+        out.put("queryError", queryError);
+        out.put("summary", "在线 " + onlineHosts + " 台（已上报运行态 " + observedHosts + " 台）· 队列压力 " + queuePressureHosts
+                + " · 目录超限 " + workdirPressureHosts + " · 隔离待复核 " + quarantineReviewHosts
+                + " · 元数据损坏 " + quarantineCorruptHosts + " · 退避 " + backoffHosts + " · 人工暂停 " + manualPausedHosts);
+        return out;
     }
 
     private static int statusCode(String status) {

@@ -123,6 +123,25 @@
         </el-table>
       </div>
 
+      <div v-if="agentRuntimeHealth" class="dispatch-section" aria-label="Agent 运行态与本地配额健康">
+        <div class="dispatch-header">
+          <div>
+            <h4>Agent 运行态、本地队列与隔离对账健康（在线主机汇总）</h4>
+            <p class="hint">汇总各在线主机最近一次 agent-resources 运行态上报，集中暴露离线队列拒收/淘汰、工作目录超限、隔离对账待复核或元数据损坏主机。</p>
+          </div>
+          <div class="dispatch-pills">
+            <el-tag size="small" :type="tagType(agentRuntimeHealth.status)">{{ statusLabel(agentRuntimeHealth.status) }}</el-tag>
+            <el-tag size="small" type="info">在线 {{ agentRuntimeHealth.onlineHosts ?? 0 }} / 已上报 {{ agentRuntimeHealth.observedHosts ?? 0 }}</el-tag>
+            <el-tag size="small" :type="(agentRuntimeHealth.queuePressureHosts || 0) > 0 ? 'danger' : 'success'">队列压力 {{ agentRuntimeHealth.queuePressureHosts ?? 0 }}</el-tag>
+            <el-tag size="small" :type="(agentRuntimeHealth.workdirPressureHosts || 0) > 0 ? 'danger' : 'success'">目录超限 {{ agentRuntimeHealth.workdirPressureHosts ?? 0 }}</el-tag>
+            <el-tag size="small" :type="(agentRuntimeHealth.quarantineReviewHosts || 0) > 0 ? 'warning' : 'success'">隔离待复核 {{ agentRuntimeHealth.quarantineReviewHosts ?? 0 }}</el-tag>
+            <el-tag size="small" :type="(agentRuntimeHealth.quarantineCorruptHosts || 0) > 0 ? 'danger' : 'success'">元数据损坏 {{ agentRuntimeHealth.quarantineCorruptHosts ?? 0 }}</el-tag>
+            <el-tag size="small" :type="(agentRuntimeHealth.backoffHosts || 0) > 0 ? 'warning' : 'info'">资源退避 {{ agentRuntimeHealth.backoffHosts ?? 0 }}</el-tag>
+            <el-tag size="small" :type="(agentRuntimeHealth.manualPausedHosts || 0) > 0 ? 'warning' : 'info'">人工暂停 {{ agentRuntimeHealth.manualPausedHosts ?? 0 }}</el-tag>
+          </div>
+        </div>
+      </div>
+
       <div class="dispatch-section" aria-label="指令分批调度与节流">
         <div class="dispatch-header">
           <div>
@@ -261,6 +280,7 @@ const rows = computed(() => {
 const optionalEngines = computed(() => Array.isArray(data.value?.optionalEngines) ? data.value.optionalEngines : [])
 const latencyTelemetry = computed(() => Array.isArray(data.value?.latencyTelemetry) ? data.value.latencyTelemetry : [])
 const assetFreshness = computed(() => Array.isArray(data.value?.assetFreshness) ? data.value.assetFreshness : [])
+const agentRuntimeHealth = computed(() => data.value?.agentRuntimeHealth && typeof data.value.agentRuntimeHealth === 'object' ? data.value.agentRuntimeHealth : null)
 const latencyStatusTag = status => ({ within_target: 'success', above_target: 'warning', insufficient_samples: 'info' }[status] || 'info')
 const latencyStatusLabel = status => ({ within_target: '参考内', above_target: '超出参考', insufficient_samples: '样本不足' }[status] || status || '未知')
 

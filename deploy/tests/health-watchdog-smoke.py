@@ -90,7 +90,9 @@ try:
     assert snap['checks']['retention']['status'] == 'ok'
     assert snap['checks']['certificates']['status'] == 'ok'
     assert isinstance(snap.get('assetFreshness'), list) and len(snap['assetFreshness']) == 6
-    result['checks'].append('ops health snapshot reports ok with all 8 domains and asset freshness')
+    assert isinstance(snap.get('agentRuntimeHealth'), dict)
+    assert snap['agentRuntimeHealth']['queryError'] == ''
+    result['checks'].append('ops health snapshot reports ok with all 8 domains, asset freshness and agent runtime health')
 
     _, check_body = api_call('/api/ops/health/check', method='POST', token=admin_token, body={})
     assert json.loads(check_body)['data']['overall'] == 'ok'
@@ -99,6 +101,7 @@ try:
     assert 'alinksec_platform_health_overall 0' in prom_body
     assert 'alinksec_platform_agent_certs_expired 0' in prom_body
     assert 'alinksec_platform_asset_collection_hosts{category="ports",state="complete"}' in prom_body
+    assert 'alinksec_platform_agent_runtime_hosts{state="queue_pressure"}' in prom_body
     result['checks'].append('manual ops health check and prometheus endpoint succeed')
 
     with tempfile.TemporaryDirectory(prefix='alinksec-watchdog-ci-') as directory:

@@ -136,6 +136,7 @@ class OpsHealthIntegrationTest {
                 jdbc.update("DELETE FROM t_command WHERE cmd_id = ?", cmdId);
             }
             for (String agentId : agentIds) {
+                jdbc.update("DELETE FROM t_alert WHERE agent_id = ?", agentId);
                 jdbc.update("DELETE FROM t_protection_status WHERE agent_id = ?", agentId);
                 jdbc.update("DELETE FROM t_agent WHERE agent_id = ?", agentId);
             }
@@ -567,5 +568,76 @@ class OpsHealthIntegrationTest {
         Map<String, Object> certsAfter = ((Map<String, Map<String, Object>>) recovered.get("checks")).get("certificates");
         assertEquals("ok", certsAfter.get("status"));
         jdbc.update("DELETE FROM t_asset_collection_state WHERE agent_id IN (?, ?)", agentSoon, agentFresh);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void bkl048AgentRuntimeHealthAggregatesQueueWorkdirAndQuarantinePressure() {
+        Instant fixedNow = Instant.parse("2026-12-19T12:00:00Z");
+        Clock fixedClock = Clock.fixed(fixedNow, ZoneOffset.UTC);
+        String agentPressured = "bkl048-rt-pressure-" + UUID.randomUUID().toString().substring(0, 8);
+        String agentHealthy = "bkl048-rt-ok-" + UUID.randomUUID().toString().substring(0, 8);
+        agentIds.add(agentPressured);
+        agentIds.add(agentHealthy);
+
+        jdbc.update("""
+                INSERT INTO t_agent (agent_id, hostname, ip, os_type, status, last_heartbeat)
+                VALUES (?, 'rt-pressure-host', '10.0.9.1', 1, 1, ?)
+                """, agentPressured, dialect.timestamp(fixedNow));
+        jdbc.update("""
+                INSERT INTO t_agent (agent_id, hostname, ip, os_type, status, last_heartbeat)
+                VALUES (?, 'rt-ok-host', '10.0.9.2', 1, 1, ?)
+                """, agentHealthy, dialect.timestamp(fixedNow));
+
+        jdbc.update("""
+                INSERT INTO t_alert (alert_no, agent_id, event_type, rule_id, title, severity, status, action_taken, detail, first_time, last_time)
+                VALUES (?, ?, 'self_defense', 'agent-resources', 'Agent 资源状态', 2, 0, 'alert_only', ?, ?, ?)
+                """, "ALT-RT-PRESSURE-" + UUID.randomUUID().toString().substring(0, 8), agentPressured, """
+                {
+                  "factor": 2,
+                  "manual_paused": true,
+                  "queue_stats": {"bytes": 268435456, "limitBytes": 268435456, "capacityRejected": 3},
+                  "workdir_usage": {"totalBytes": 503316480, "hardLimitBytes": 503316480, "freeDiskBytes": 67108864, "budgetRejects": 1},
+                  "quarantine_reconcile": {"scanned_objects": 4, "active_objects": 2, "review_required": 1, "corrupt_meta": 1}
+                }
+                """, dialect.timestamp(fixedNow), dialect.timestamp(fixedNow));
+        jdbc.update("""
+                INSERT INTO t_alert (alert_no, agent_id, event_type, rule_id, title, severity, status, action_taken, detail, first_time, last_time)
+                VALUES (?, ?, 'self_defense', 'agent-resources', 'Agent 资源状态', 1, 0, 'alert_only', ?, ?, ?)
+                """, "ALT-RT-OK-" + UUID.randomUUID().toString().substring(0, 8), agentHealthy, """
+                {
+                  "factor": 1,
+                  "manual_paused": false,
+                  "queue_stats": {"bytes": 4096, "limitBytes": 268435456, "capacityRejected": 0},
+                  "workdir_usage": {"totalBytes": 1048576, "hardLimitBytes": 503316480, "freeDiskBytes": 1073741824, "budgetRejects": 0},
+                  "quarantine_reconcile": {"scanned_objects": 1, "active_objects": 1, "review_required": 0, "corrupt_meta": 0}
+                }
+                """, dialect.timestamp(fixedNow), dialect.timestamp(fixedNow));
+
+        PlatformHealthService.DiskProbe okDisk = paths -> List.of(
+                new PlatformHealthService.DiskStoreUsage(root.toString(), "test-disk", 10_000_000_000L, 6_000_000_000L, 40, 5722L, "")
+        );
+        BusinessReadiness readiness = mock(BusinessReadiness.class);
+        when(readiness.ready()).thenReturn(true);
+        PlatformHealthService svc = buildService(readiness, new AuditService(jdbc), okDisk, fixedClock);
+
+        Map<String, Object> snap = svc.snapshot();
+        Map<String, Object> rt = (Map<String, Object>) snap.get("agentRuntimeHealth");
+        assertNotNull(rt);
+        assertEquals("", rt.get("queryError"));
+        assertEquals("critical", rt.get("status"));
+        assertTrue(((Number) rt.get("onlineHosts")).longValue() >= 2L);
+        assertTrue(((Number) rt.get("observedHosts")).longValue() >= 2L);
+        assertTrue(((Number) rt.get("backoffHosts")).longValue() >= 1L);
+        assertTrue(((Number) rt.get("manualPausedHosts")).longValue() >= 1L);
+        assertTrue(((Number) rt.get("queuePressureHosts")).longValue() >= 1L);
+        assertTrue(((Number) rt.get("workdirPressureHosts")).longValue() >= 1L);
+        assertTrue(((Number) rt.get("quarantineReviewHosts")).longValue() >= 1L);
+        assertTrue(((Number) rt.get("quarantineCorruptHosts")).longValue() >= 1L);
+
+        String prom = svc.prometheusMetrics();
+        assertTrue(prom.contains("alinksec_platform_agent_runtime_hosts{state=\"queue_pressure\"} "));
+        assertTrue(prom.contains("alinksec_platform_agent_runtime_hosts{state=\"workdir_pressure\"} "));
+        assertTrue(prom.contains("alinksec_platform_agent_runtime_hosts{state=\"quarantine_corrupt\"} "));
     }
 }
