@@ -457,7 +457,7 @@ export async function isolateHost(agentId, isolated) {
   return post(`/api/hosts/${agentId}/${isolated ? 'isolate' : 'unisolate'}`, {})
 }
 
-export async function fetchHosts({ keyword = '', status = '', page = 1, size = 20 } = {}) {
+export async function fetchHosts({ keyword = '', status = '', groupId = null, page = 1, size = 20 } = {}) {
   const params = new URLSearchParams({ page: String(page), size: String(size) })
   if (keyword.trim()) params.set('keyword', keyword.trim())
   const connectionFilter = { pending: 0, online: 1, offline: 2 }[status]
@@ -466,6 +466,7 @@ export async function fetchHosts({ keyword = '', status = '', page = 1, size = 2
   }[status]
   if (connectionFilter !== undefined) params.set('status', String(connectionFilter))
   if (isolationFilter !== undefined) params.set('isolationStatus', String(isolationFilter))
+  if (groupId !== null && groupId !== undefined && groupId !== '') params.set('groupId', String(groupId))
   const data = await get(`/api/hosts?${params}`)
   const list = (data?.list || []).map((h) => {
     const state = hostConnectionAndIsolation(h)
@@ -482,7 +483,8 @@ export async function fetchHosts({ keyword = '', status = '', page = 1, size = 2
       ip: h.ip || '—',
       os: OS[h.os_type]?.(h.os_version) || h.os_version || '—',
       arch: h.arch || '—',
-      group: '—',
+      groupId: h.group_id ?? null,
+      group: h.group_name || '—',
       ver: h.agent_version || '—',
       ...state,
       maintenanceUntil:Number(h.maintenance_until || 0),
@@ -536,7 +538,7 @@ function alertText(alert) {
 
 export async function fetchGroups() {
   const list = await get('/api/hosts/groups')
-  return (list || []).map((g) => g.name)
+  return (list || []).map((g) => ({ id: g.id, name: g.name, hostCount: Number(g.host_count || 0) }))
 }
 
 export async function fetchHostSoftware(agentId, { keyword = '', page = 1, size = 100 } = {}) {

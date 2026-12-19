@@ -22,6 +22,11 @@ public class HostQueryService {
 
     public Map<String, Object> list(String keyword, Integer status, Integer isolationStatus,
                                     int page, int size) {
+        return list(keyword, status, isolationStatus, null, page, size);
+    }
+
+    public Map<String, Object> list(String keyword, Integer status, Integer isolationStatus, Long groupId,
+                                    int page, int size) {
         StringBuilder where = new StringBuilder(" WHERE a.status <> 4");
         List<Object> args = new ArrayList<>();
         if (keyword != null && !keyword.isBlank()) {
@@ -39,6 +44,10 @@ public class HostQueryService {
             where.append(" AND a.isolation_status = ?");
             args.add(isolationStatus);
         }
+        if (groupId != null) {
+            where.append(" AND a.group_id = ?");
+            args.add(groupId);
+        }
         String cond = where.toString();
         Long total = jdbc.queryForObject(
                 "SELECT count(*) FROM t_agent a" + cond, Long.class,
@@ -49,6 +58,7 @@ public class HostQueryService {
         pageArgs.add(com.alinksec.common.web.PageBounds.offset(page,size));
         List<Map<String, Object>> list = jdbc.queryForList("""
                 SELECT a.agent_id, a.hostname, a.ip, a.os_type, a.os_version, a.kernel, a.arch,
+                       a.group_id, g.name AS group_name,
                        a.agent_version, a.policy_version, a.maintenance_until, a.status, a.protect_enabled, a.last_heartbeat,
                        a.virus_execution_contract, a.virus_db_version, a.process_action_contract,
                        a.identity_contract, a.cert_serial,
@@ -63,6 +73,7 @@ public class HostQueryService {
                        (SELECT title FROM t_alert t2 WHERE t2.agent_id = a.agent_id
                         ORDER BY t2.last_time DESC LIMIT 1) AS last_event
                 FROM t_agent a
+                LEFT JOIN t_host_group g ON g.id = a.group_id
                 """ + cond + "\n" + """
                 ORDER BY a.status, a.hostname
                 LIMIT ? OFFSET ?

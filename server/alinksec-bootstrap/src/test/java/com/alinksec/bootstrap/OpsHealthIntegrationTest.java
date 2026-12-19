@@ -546,6 +546,11 @@ class OpsHealthIntegrationTest {
         assertEquals("agent_cert_expiring_7d", certs.get("reason"));
         assertTrue(((Number) certs.get("expiring7d")).longValue() >= 1L);
         assertTrue(((Number) certs.get("pendingRotation")).longValue() >= 1L);
+        List<Map<String, Object>> certAffected = (List<Map<String, Object>>) certs.get("affectedAgents");
+        assertNotNull(certAffected);
+        assertTrue(certAffected.stream().anyMatch(m -> agentSoon.equals(m.get("agentId"))
+                && "expiring_7d".equals(m.get("state"))
+                && Boolean.TRUE.equals(m.get("pendingRotation"))));
 
         List<Map<String, Object>> assets = (List<Map<String, Object>>) snap.get("assetFreshness");
         assertNotNull(assets);
@@ -634,6 +639,14 @@ class OpsHealthIntegrationTest {
         assertTrue(((Number) rt.get("workdirPressureHosts")).longValue() >= 1L);
         assertTrue(((Number) rt.get("quarantineReviewHosts")).longValue() >= 1L);
         assertTrue(((Number) rt.get("quarantineCorruptHosts")).longValue() >= 1L);
+        List<Map<String, Object>> rtAffected = (List<Map<String, Object>>) rt.get("affectedHosts");
+        assertNotNull(rtAffected);
+        Map<String, Object> pressuredRow = rtAffected.stream()
+                .filter(m -> agentPressured.equals(m.get("agentId")))
+                .findFirst().orElseThrow();
+        assertEquals("critical", pressuredRow.get("severity"));
+        List<String> issues = (List<String>) pressuredRow.get("issues");
+        assertTrue(issues.containsAll(List.of("queue_pressure", "workdir_pressure", "quarantine_corrupt", "quarantine_review")));
 
         String prom = svc.prometheusMetrics();
         assertTrue(prom.contains("alinksec_platform_agent_runtime_hosts{state=\"queue_pressure\"} "));

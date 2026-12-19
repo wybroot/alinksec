@@ -358,7 +358,16 @@ try {
         externalWatchdogRequired: true,
         checks: {
           database: { title: '数据库', status: 'ok', summary: '正常', reason: 'ok', runbook: '—' },
-          certificates: { title: 'Agent 身份与证书到期', status: 'degraded', summary: '已到期 0 台 · 7日内到期 0 台 · 30日内到期 1 台', reason: 'agent_cert_expiring_30d', runbook: '触发在线换证' },
+          certificates: {
+            title: 'Agent 身份与证书到期',
+            status: 'degraded',
+            summary: '已到期 0 台 · 7日内到期 0 台 · 30日内到期 1 台',
+            reason: 'agent_cert_expiring_30d',
+            runbook: '触发在线换证',
+            affectedAgents: [
+              { agentId: 'agent-cert-1', hostname: 'cert-expiring-01', ip: '10.0.1.30', state: 'expiring_30d', expiresAt: '2027-01-05T00:00:00Z', pendingRotation: false },
+            ],
+          },
         },
         optionalEngines: [
           { engine: 'clamav', title: 'ClamAV 病毒引擎', defaultEnabled: false, totalHosts: 2, ready: 1, running: 0, disabled: 1, unavailable: 0, stale: 0, unsupported: 0, offline: 0, deliveryBoundary: '需独立部署 clamd' },
@@ -382,6 +391,9 @@ try {
           workdirPressureHosts: 0,
           quarantineReviewHosts: 1,
           quarantineCorruptHosts: 0,
+          affectedHosts: [
+            { agentId: 'agent-rt-1', hostname: 'runtime-warn-01', ip: '10.0.1.31', severity: 'degraded', issues: ['quarantine_review', 'manual_paused'] },
+          ],
           queryError: '',
         },
       })
@@ -845,7 +857,14 @@ try {
   await expect(healthPane).toContainText('监听端口')
   await expect(healthPane).toContainText('Agent 运行态、本地队列与隔离对账健康')
   await expect(healthPane).toContainText('隔离待复核 1')
-  checks.push('bkl-013-017-031-043-048-platform-health-engines-latency-certs-assets-and-agent-runtime')
+  await expect(healthPane).toContainText('cert-expiring-01')
+  await expect(healthPane).toContainText('30日内到期')
+  await expect(healthPane).toContainText('runtime-warn-01')
+  await expect(healthPane).toContainText('隔离待人工复核')
+  await healthPane.getByRole('button', { name: '定位主机', exact: true }).first().click()
+  await expect(page).toHaveURL(/\/hosts\?keyword=cert-expiring-01/)
+  await expect(page.getByPlaceholder('主机名 / IP 搜索')).toHaveValue('cert-expiring-01')
+  checks.push('bkl-013-017-031-043-048-platform-health-engines-latency-certs-assets-agent-runtime-and-host-jump')
 
   // 4. BKL-004: Alerts process binary capture captured vs failed dialogs + central vault pull
   await page.goto(`${base}/alerts`)

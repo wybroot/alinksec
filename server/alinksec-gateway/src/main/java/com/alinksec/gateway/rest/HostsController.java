@@ -83,9 +83,10 @@ public class HostsController {
     public ApiResult<Map<String, Object>> list(@RequestParam(required = false) String keyword,
                                                @RequestParam(required = false) Integer status,
                                                @RequestParam(required = false) Integer isolationStatus,
+                                               @RequestParam(required = false) Long groupId,
                                                @RequestParam(defaultValue = "1") int page,
                                                @RequestParam(defaultValue = "20") int size) {
-        return ApiResult.ok(query.list(keyword, status, isolationStatus,
+        return ApiResult.ok(query.list(keyword, status, isolationStatus, groupId,
                 Math.max(page, 1), Math.max(1, Math.min(size, 100))));
     }
 
