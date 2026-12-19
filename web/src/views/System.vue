@@ -429,6 +429,7 @@ async function loadAudit() {
     time: fmtTime(l.created_at),
     username: l.username || '—',
     method: l.method,
+    action: l.action || '',
     actionLabel: formatAuditAction(l),
     critical: isCriticalAudit(l),
     target: formatAuditTarget(l),

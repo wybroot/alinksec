@@ -498,11 +498,11 @@ try {
   // 5. REV-027: Weak-password controlled pagination failure retains page and disables stale detail
   await page.goto(`${base}/vuln`)
   await page.getByRole('tab', { name: '弱口令', exact: true }).click()
-  await expect(page.locator('.el-table')).toContainText('weakpwd-page1-host')
+  await expect(page.locator('.el-table').first()).toContainText('weakpwd-page1-host')
   failWeakPwdPage2 = true
-  await page.locator('.btn-next').click()
+  await page.locator('.btn-next').first().click()
   await expect(page.getByText('分页查询服务暂不可用')).toBeVisible()
-  await expect(page.locator('.el-pager li.is-active')).toHaveText('1')
+  await expect(page.locator('.el-pager li.is-active').first()).toHaveText('1')
   await expect(page.getByRole('button', { name: '已过期', exact: true }).first()).toBeDisabled()
   failWeakPwdPage2 = false
   await page.getByRole('button', { name: '重试第 2 页', exact: true }).click()
