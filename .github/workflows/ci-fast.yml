@@ -1,0 +1,67 @@
+name: Fast CI
+
+on:
+  push:
+    branches-ignore:
+      - main
+    paths-ignore:
+      - '**/*.md'
+
+concurrency:
+  group: ci-fast-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  fast-agent:
+    name: fast-agent
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache-dependency-path: agent/go.sum
+      - name: Run core Agent unit tests and Linux cross-vet
+        working-directory: agent
+        run: |
+          go test -count=1 ./internal/filewatch/... ./internal/virusscan/... ./internal/guard/... ./internal/logcollect/... ./internal/comm/...
+          CGO_ENABLED=0 go vet ./...
+
+  fast-server:
+    name: fast-server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: server/**/pom.xml
+      - name: Compile all modules and run fast unit tests
+        run: |
+          mvn -B -ntp -T1 -f server/pom.xml -pl alinksec-common,alinksec-service,alinksec-gateway -am test
+          mvn -B -ntp -T1 -f server/pom.xml -pl alinksec-bootstrap -DskipTests test-compile
+        env:
+          MAVEN_OPTS: -Xmx512m
+
+  fast-web-and-deploy:
+    name: fast-web-and-deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Run web unit tests and production bundle build
+        working-directory: web
+        run: npm ci && npm test && npm run build
+      - name: Run documented defaults and SBOM policy checks
+        run: |
+          python3 -B deploy/tests/test_documented_defaults.py
+          node --test --test-concurrency=1 deploy/tests/sbom-audit.test.mjs

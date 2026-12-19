@@ -108,7 +108,20 @@ try {
       ])
     }
     if (method === 'GET' && path === '/api/protect/windows-login-status') return ok({ list: [], total: 0 })
-    if (method === 'GET' && path === '/api/protect/file-watch-status') return ok({ list: [], total: 0 })
+    if (method === 'GET' && path === '/api/protect/file-watch-status') {
+      return ok({
+        items: [
+          {
+            agent_id: 'agent-edge-1',
+            hostname: 'edge-ubuntu-01',
+            ip: '192.0.2.11',
+            state: 'degraded',
+            coverage: { state: 'degraded', issue: 'root_unavailable', watches: 12, uncovered_roots: 2, skipped_dirs: 5, pending: 0, dropped: 0, gaps: 1, last_sweep_at: Date.now() },
+          },
+        ],
+        total: 1,
+      })
+    }
     if (method === 'GET' && path === '/api/protect/coverage') {
       return ok({
         expected_policy_version: 'v12',
@@ -323,6 +336,44 @@ try {
         { agent_id: 'agent-stale', hostname: 'stale-hb-host', os_type: 1, status: 1, evidence_contract: 1, last_heartbeat: new Date(Date.now() - 180_000).toISOString() },
       ])
     }
+    if (method === 'GET' && path === '/api/ops/health') {
+      return ok({
+        checkedAt: new Date().toISOString(),
+        mode: 'single',
+        overall: 'ok',
+        externalWatchdogRequired: true,
+        checks: {
+          database: { title: '数据库', status: 'ok', summary: '正常', reason: 'ok', runbook: '—' },
+        },
+        optionalEngines: [
+          { engine: 'clamav', title: 'ClamAV 病毒引擎', defaultEnabled: false, totalHosts: 2, ready: 1, running: 0, disabled: 1, unavailable: 0, stale: 0, unsupported: 0, offline: 0, deliveryBoundary: '需独立部署 clamd' },
+          { engine: 'yara', title: '原生 YARA 规则引擎', defaultEnabled: false, totalHosts: 2, ready: 0, running: 0, disabled: 0, unavailable: 0, stale: 0, unsupported: 2, offline: 0, deliveryBoundary: '需原生构建与审核规则' },
+          { engine: 'scap', title: 'SCAP 原生合规解释器', defaultEnabled: false, totalHosts: 2, ready: 1, running: 0, disabled: 0, unavailable: 1, stale: 0, unsupported: 0, offline: 0, deliveryBoundary: '需批准 SCAP 运行时' },
+        ],
+      })
+    }
+    if (method === 'GET' && path === '/api/ops/health/dispatch') {
+      return ok({ config: { batchSize: 200, batchIntervalMs: 5000, maxDispatchesPerSecond: 100, reconnectBurstPerAgent: 10 }, queue: { pendingReady: 0, pendingScheduled: 0, pendingCritical: 0 }, rateLimiter: { throttledTotal: 0 }, recentBatches: [] })
+    }
+    if (method === 'GET' && path === '/api/ops/retention') {
+      return ok({ overallStatus: 'ok', totalExpiredBacklog: 0, maxQuotaPercent: 5, archiveStorageBytes: 0, failedDomains: 0, domains: [], runs: [] })
+    }
+    if (method === 'GET' && path === '/api/baseline/packages') return ok([])
+    if (method === 'GET' && path === '/api/baseline/templates') {
+      return ok([{ id: 10, code: 'ALINKSEC-MLPS2-L2-LINUX', name: '等保 2.0 2级 · Linux', os_type: 1, version: '1.0', os_version_pattern: '(?i)^ubuntu 24\\.04.*$', item_count: 25, enabled: true }])
+    }
+    if (method === 'GET' && path === '/api/baseline/os-matrix') {
+      return ok({
+        published_templates: 1,
+        total_hosts: 2,
+        covered_hosts: 1,
+        uncovered_hosts: 1,
+        distro_matrix: [
+          { os_type: 1, os_version: 'Ubuntu 24.04.1 LTS', host_count: 1, covered_hosts: 1, uncovered_hosts: 0, matched_templates: ['ALINKSEC-MLPS2-L2-LINUX'], coverage_status: 'covered' },
+          { os_type: 1, os_version: 'Rocky Linux 9.4', host_count: 1, covered_hosts: 0, uncovered_hosts: 1, matched_templates: [], coverage_status: 'uncovered' },
+        ],
+      })
+    }
 
     // Alerts route (BKL-004)
     if (method === 'GET' && path === '/api/alerts') {
@@ -420,8 +471,10 @@ try {
   await expect(mobileRuleList).toContainText('PR-0011')
   await expect(mobileRuleList).toContainText('PR-0003')
   await expect(mobileRuleList).toContainText('认证日志批次交付受阻')
+  await expect(page.getByTestId('file-watch')).toContainText('未覆盖根目录 2')
+  await expect(page.getByTestId('file-watch')).toContainText('跳过子目录 5')
   await shot('protect-mobile-rules.png')
-  checks.push('rev-015-017-018-mobile-per-rule-coverage-and-login-delivery-blockage')
+  checks.push('rev-015-017-018-bkl-008-mobile-per-rule-coverage-and-file-watch-scope')
 
   // 2. REV-022 / BKL-010 / BKL-020 / BKL-026 / BKL-045 / Config Integrity: Host drawer & manual IP block
   await page.setViewportSize({ width: 1440, height: 960 })
@@ -482,6 +535,13 @@ try {
   await page.keyboard.press('Escape')
   checks.push('rev-024-evidence-target-120s-stale-heartbeat-disabled')
 
+  await page.getByRole('tab', { name: '平台健康', exact: true }).click()
+  const healthPane = page.getByRole('tabpanel', { name: '平台健康' })
+  await expect(healthPane).toContainText('可选引擎就绪矩阵')
+  await expect(healthPane).toContainText('ClamAV 病毒引擎')
+  await expect(healthPane).toContainText('原生 YARA 规则引擎')
+  checks.push('bkl-013-optional-engines-readiness-matrix')
+
   // 4. BKL-004: Alerts process binary capture captured vs failed dialogs
   await page.goto(`${base}/alerts`)
   await page.getByRole('button', { name: '查看样本捕获', exact: true }).click()
@@ -510,6 +570,14 @@ try {
   await weakPane.getByRole('button', { name: '重试第 2 页', exact: true }).click()
   await expect(weakPane.locator('.el-table').first()).toContainText('weakpwd-page2-host')
   checks.push('rev-027-weak-password-controlled-pagination-failure-and-retry')
+
+  // 6. BKL-022: Baseline templates OS/distro coverage matrix on demand
+  await page.goto(`${base}/baseline-templates`)
+  await expect(page.getByText('系统与基线标准覆盖矩阵')).toBeVisible()
+  await page.getByRole('button', { name: '核查纳管主机系统覆盖', exact: true }).click()
+  await expect(page.getByText('Rocky Linux 9.4')).toBeVisible()
+  await expect(page.getByText('无匹配模板（需导入适用候选包）')).toBeVisible()
+  checks.push('bkl-022-baseline-os-distro-coverage-matrix')
 
   assert.deepEqual(errors, [])
   assert.deepEqual(unexpected, [])
