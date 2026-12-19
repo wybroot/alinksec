@@ -1002,10 +1002,9 @@ public class PlatformHealthService {
             List<Map<String, Object>> rows = jdbc.queryForList("""
                     SELECT a.agent_id, a.status, COALESCE(s.contract, 0) AS contract, s.coverage, s.observed_at
                     FROM t_agent a
-                    LEFT JOIN """ + table + """
-                     s ON s.agent_id = a.agent_id
+                    LEFT JOIN %s s ON s.agent_id = a.agent_id
                     WHERE a.deleted = FALSE AND a.status <> 4
-                    """);
+                    """.formatted(table));
             total = rows.size();
             for (Map<String, Object> row : rows) {
                 String st = classifier.apply(row);

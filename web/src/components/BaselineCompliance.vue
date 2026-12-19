@@ -7,7 +7,7 @@
       <h3>{{ profile.scope }} · {{ profile.version }}</h3>
       <p>{{ profile.scopeNote }}</p>
       <p>条款 {{ profile.total }} · 已确认通过 {{ profile.counts.pass }} · 未通过 {{ profile.counts.fail }} · 异常 {{ profile.counts.error }} · 待核验 {{ profile.counts.pending }} · 不适用 {{ profile.counts.not_applicable }}</p>
-      <p v-if="profile.evidenceSummary" class="evidence-boundary">自动+人工复核 {{ profile.evidenceSummary.automaticControls }} 条（自动通过 {{ profile.evidenceSummary.automaticPassedControls }} · 未通过 {{ profile.evidenceSummary.automaticFailedControls }} · 异常 {{ profile.evidenceSummary.automaticErrorControls }}）· 纯人工取证 {{ profile.evidenceSummary.manualOnlyControls }} 条 · 已人工复核 {{ profile.evidenceSummary.reviewedControls }} / {{ profile.evidenceSummary.totalControls }} 条；配置声明检查不替代运行态与现场证据。</p>
+      <p v-if="profile.evidenceSummary" class="evidence-boundary">自动+人工复核 {{ profile.evidenceSummary.automaticControls }} 条（自动通过 {{ profile.evidenceSummary.automaticPassedControls }} · 自动未通过 {{ profile.evidenceSummary.automaticFailedControls }} · 执行报错 {{ profile.evidenceSummary.automaticErrorControls }}）· 纯人工取证 {{ profile.evidenceSummary.manualOnlyControls }} 条 · 已人工复核 {{ profile.evidenceSummary.reviewedControls }} / {{ profile.evidenceSummary.totalControls }} 条；配置声明检查不替代运行态与现场证据。</p>
       <p class="digest">快照 SHA256：{{ profile.contentSha256 }}</p>
       <el-table :data="profile.controls" row-key="id" max-height="520">
         <el-table-column type="expand"><template #default="{ row }">

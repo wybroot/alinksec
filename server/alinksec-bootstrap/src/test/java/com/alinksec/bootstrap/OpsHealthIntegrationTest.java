@@ -412,8 +412,11 @@ class OpsHealthIntegrationTest {
                 .andExpect(jsonPath("$.data.optionalEngines.length()").value(3))
                 .andExpect(jsonPath("$.data.optionalEngines[0].engine").value("clamav"))
                 .andExpect(jsonPath("$.data.optionalEngines[0].defaultEnabled").value(false))
+                .andExpect(jsonPath("$.data.optionalEngines[0].queryError").value(""))
                 .andExpect(jsonPath("$.data.optionalEngines[1].engine").value("yara"))
-                .andExpect(jsonPath("$.data.optionalEngines[2].engine").value("scap"));
+                .andExpect(jsonPath("$.data.optionalEngines[1].queryError").value(""))
+                .andExpect(jsonPath("$.data.optionalEngines[2].engine").value("scap"))
+                .andExpect(jsonPath("$.data.optionalEngines[2].queryError").value(""));
 
         mvc.perform(post("/api/ops/health/check").header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
