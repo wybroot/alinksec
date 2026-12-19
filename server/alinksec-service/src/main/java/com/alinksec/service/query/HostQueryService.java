@@ -185,6 +185,17 @@ public class HostQueryService {
                         wm.put("budget_rejects", wu.path("budgetRejects").asLong(0L));
                         out.put("workdir_usage", wm);
                     }
+                    if (node.has("quarantine_reconcile") && node.get("quarantine_reconcile").isObject()) {
+                        var qr = node.get("quarantine_reconcile");
+                        Map<String, Object> qrm = new HashMap<>();
+                        qrm.put("scanned_objects", qr.path("scanned_objects").asInt(0));
+                        qrm.put("active_objects", qr.path("active_objects").asInt(0));
+                        qrm.put("promoted_active", qr.path("promoted_active").asInt(0));
+                        qrm.put("rolled_back_prepared", qr.path("rolled_back_prepared").asInt(0));
+                        qrm.put("review_required", qr.path("review_required").asInt(0));
+                        qrm.put("corrupt_meta", qr.path("corrupt_meta").asInt(0));
+                        out.put("quarantine_reconcile", qrm);
+                    }
                 }
             } catch (RuntimeException ignored) {
                 // Keep raw observed_at even if detail JSON is malformed.

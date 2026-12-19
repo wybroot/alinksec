@@ -13,9 +13,15 @@ import (
 
 type resourceEventPayload struct {
 	resources.State
-	ManualPaused bool          `json:"manual_paused"`
-	QueueStats   *QueueStats   `json:"queue_stats,omitempty"`
-	WorkdirUsage *WorkdirUsage `json:"workdir_usage,omitempty"`
+	ManualPaused        bool                        `json:"manual_paused"`
+	QueueStats          *QueueStats                 `json:"queue_stats,omitempty"`
+	WorkdirUsage        *WorkdirUsage               `json:"workdir_usage,omitempty"`
+	QuarantineReconcile *virusscan.ReconcileReport  `json:"quarantine_reconcile,omitempty"`
+}
+
+func hasQuarantineReconcileActivity(r virusscan.ReconcileReport) bool {
+	return r.ScannedObjects > 0 || r.ActiveObjects > 0 || r.PromotedActive > 0 ||
+		r.RolledBackPrepared > 0 || r.ReviewRequired > 0 || r.CorruptMeta > 0
 }
 
 func (c *Client) reportResourceState(state resources.State, actionTaken string) {
@@ -30,6 +36,10 @@ func (c *Client) reportResourceState(state resources.State, actionTaken string) 
 	if c.workdirBudget != nil {
 		wu := c.workdirBudget.Snapshot()
 		payload.WorkdirUsage = &wu
+	}
+	if hasQuarantineReconcileActivity(c.quarantineReconcile) {
+		qr := c.quarantineReconcile
+		payload.QuarantineReconcile = &qr
 	}
 	data, _ := json.Marshal(payload)
 	c.reportSecurityEvent(&pb.RptSecurityEvent{
@@ -83,7 +93,12 @@ func (c *Client) monitorResources(ctx context.Context, interval time.Duration, r
 			v := c.workdirBudget.Snapshot()
 			wu = &v
 		}
-		c.pushMetrics(resourceMetricsWithRuntime(d.State, c.collectPaused.Load(), qs, wu))
+		var qr *virusscan.ReconcileReport
+		if hasQuarantineReconcileActivity(c.quarantineReconcile) {
+			v := c.quarantineReconcile
+			qr = &v
+		}
+		c.pushMetrics(resourceMetricsWithRuntime(d.State, c.collectPaused.Load(), qs, wu, qr))
 		select {
 		case <-ctx.Done():
 			return
@@ -93,10 +108,10 @@ func (c *Client) monitorResources(ctx context.Context, interval time.Duration, r
 }
 
 func resourceMetricsWithPause(s resources.State, manualPaused bool) []*pb.MetricSample {
-	return resourceMetricsWithRuntime(s, manualPaused, nil, nil)
+	return resourceMetricsWithRuntime(s, manualPaused, nil, nil, nil)
 }
 
-func resourceMetricsWithRuntime(s resources.State, manualPaused bool, qs *QueueStats, wu *WorkdirUsage) []*pb.MetricSample {
+func resourceMetricsWithRuntime(s resources.State, manualPaused bool, qs *QueueStats, wu *WorkdirUsage, qr *virusscan.ReconcileReport) []*pb.MetricSample {
 	out := resourceMetrics(s)
 	v := 0.0
 	if manualPaused {
@@ -118,6 +133,12 @@ func resourceMetricsWithRuntime(s resources.State, manualPaused bool, qs *QueueS
 		out = append(out,
 			&pb.MetricSample{Name: "alinksec_agent_workdir_bytes", Value: float64(wu.TotalBytes), Ts: ts},
 			&pb.MetricSample{Name: "alinksec_agent_workdir_budget_rejects_total", Value: float64(wu.BudgetRejects), Ts: ts},
+		)
+	}
+	if qr != nil {
+		out = append(out,
+			&pb.MetricSample{Name: "alinksec_agent_quarantine_review_required", Value: float64(qr.ReviewRequired), Ts: ts},
+			&pb.MetricSample{Name: "alinksec_agent_quarantine_corrupt_meta", Value: float64(qr.CorruptMeta), Ts: ts},
 		)
 	}
 	return out

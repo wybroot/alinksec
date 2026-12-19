@@ -206,6 +206,7 @@ try {
           manual_paused: true,
           queue_stats: { bytes: 2 * 1024 * 1024, bulk_evicted: 3, standard_evicted: 0, critical_evicted: 0, capacity_rejected: 0 },
           workdir_usage: { total_bytes: 48 * 1024 * 1024, hard_limit_bytes: 480 * 1024 * 1024, budget_rejects: 0 },
+          quarantine_reconcile: { scanned_objects: 3, active_objects: 1, promoted_active: 1, rolled_back_prepared: 0, review_required: 1, corrupt_meta: 0 },
         },
         config_integrity: {
           file: 'agent.yml',
@@ -762,6 +763,7 @@ try {
   await expect(drawer).toContainText('人工暂停采集')
   await expect(drawer).toContainText('离线队列 2.0 MiB（淘汰 3 / 拒收 0）')
   await expect(drawer).toContainText('工作目录 48.0 MiB / 480.0 MiB')
+  await expect(drawer).toContainText('隔离对账待人工复核 1 / 损坏元数据 0')
   await expect(drawer).toContainText('副本恢复受阻')
   await expect(drawer).toContainText('本机安全处置指令记录')
   await drawer.getByRole('button', { name: '封禁 IP', exact: true }).click()
