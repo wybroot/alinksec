@@ -60,6 +60,7 @@ func (g *Guard) respondWithAttributionFiles(trigger, ruleID, ruleName string, ta
 }
 
 func (g *Guard) respondWithDetails(trigger, ruleID, ruleName string, tampered, files, attributionFiles []string, since time.Time, extra map[string]any) *proto.RptSecurityEvent {
+	started := time.Now()
 	c := g.cur()
 	_, response := c.RulePolicy(ruleID)
 	detail := map[string]any{
@@ -84,6 +85,7 @@ func (g *Guard) respondWithDetails(trigger, ruleID, ruleName string, tampered, f
 	} else {
 		proc, terminate = g.attributeResponseForRule(ruleID, attributionFiles, since, detail)
 	}
+	detail["attribution_ms"] = time.Since(started).Milliseconds()
 	if proc != nil {
 		detail["process"] = proc
 		if g.excluded(proc.Exe) {
@@ -132,6 +134,7 @@ func (g *Guard) respondWithDetails(trigger, ruleID, ruleName string, tampered, f
 		evKeys = ek
 		detail["evidence"] = ek
 	}
+	detail["response_latency_ms"] = time.Since(started).Milliseconds()
 
 	return g.buildEvent(ruleID, ruleName, detail, actionTaken, evKeys)
 }

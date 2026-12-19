@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alinksec/alinksec-agent/internal/config"
 	pb "github.com/alinksec/alinksec-agent/internal/proto"
@@ -197,5 +198,27 @@ func TestBKL004_ExportProcessSampleStrictVerificationAndNonDestructive(t *testin
 	}
 	if _, err := ExportProcessSample(context.Background(), workDir, samplePath, "../escape", wantHash, 1<<20); err == nil {
 		t.Fatal("expected error for invalid capture ID")
+	}
+}
+
+func TestBKL043_DecoyResponseRecordsLatencyMetrics(t *testing.T) {
+	enabled := true
+	g := New(&config.DecoyConfig{Enabled: &enabled}, nil, t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	g.attribFn = func(string, []string, time.Time, map[string]any) (*suspectProc, func() error) {
+		return nil, nil
+	}
+	ev := g.respondWithDetails("decoy_modify", "PR-0010", "勒索诱饵防护", []string{"/tmp/decoy.docx"}, []string{"/tmp/decoy.docx"}, []string{"/tmp/decoy.docx"}, time.Now(), nil)
+	if ev == nil {
+		t.Fatal("expected decoy response event")
+	}
+	var detail map[string]any
+	if err := json.Unmarshal([]byte(ev.GetDetail()), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := detail["response_latency_ms"].(float64); !ok {
+		t.Fatalf("expected numeric response_latency_ms in detail, got %+v", detail)
+	}
+	if _, ok := detail["attribution_ms"].(float64); !ok {
+		t.Fatalf("expected numeric attribution_ms in detail, got %+v", detail)
 	}
 }
