@@ -861,7 +861,10 @@ try {
   await expect(healthPane).toContainText('30日内到期')
   await expect(healthPane).toContainText('runtime-warn-01')
   await expect(healthPane).toContainText('隔离待人工复核')
-  checks.push('bkl-013-017-031-043-048-platform-health-engines-latency-certs-assets-and-agent-runtime')
+  await healthPane.getByRole('button', { name: '定位主机', exact: true }).first().click()
+  await expect(page).toHaveURL(/\/hosts\?keyword=cert-expiring-01/)
+  await expect(page.getByPlaceholder('主机名 / IP 搜索')).toHaveValue('cert-expiring-01')
+  checks.push('bkl-013-017-031-043-048-platform-health-engines-latency-certs-assets-agent-runtime-and-host-jump')
 
   // 4. BKL-004: Alerts process binary capture captured vs failed dialogs + central vault pull
   await page.goto(`${base}/alerts`)

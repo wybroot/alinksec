@@ -123,6 +123,10 @@ class HostCommandVisibilityIntegrationTest {
 
     @Test void hostDetailExposesPolicySignatureResourceAndProtectActions() {
         String agent = seedAgent("host1", 1, "0.0.4", "v20261219-01", "sig-20261219", 1, 1);
+        jdbc.update("INSERT INTO t_host_group (name) VALUES (?)", prefix + "-prod");
+        Long groupId = jdbc.queryForObject("SELECT id FROM t_host_group WHERE name = ?", Long.class, prefix + "-prod");
+        assertNotNull(groupId);
+        jdbc.update("UPDATE t_agent SET group_id = ? WHERE agent_id = ?", groupId, agent);
         jdbc.update("""
                 INSERT INTO t_asset_process (agent_id, pid, name, exe, cmdline, username, rss_bytes, create_time_ms)
                 VALUES (?, 4321, 'suspect', '/tmp/suspect', '/tmp/suspect --run', 'root', 10485760, 1734500000000)
@@ -153,11 +157,15 @@ class HostCommandVisibilityIntegrationTest {
         commandRepository.onAck(agent, RptAck.newBuilder().setCmdId(killCmd).setStage(RptAck.Stage.DONE).setMessage("terminated").build());
 
         @SuppressWarnings("unchecked")
-        var list = (List<Map<String, Object>>) hostQueryService.list(prefix, null, null, 1, 20).get("list");
+        var list = (List<Map<String, Object>>) hostQueryService.list(prefix, null, null, groupId, 1, 20).get("list");
         assertEquals(1, list.size());
         assertEquals("v20261219-01", list.get(0).get("policy_version"));
         assertEquals("sig-20261219", list.get(0).get("virus_db_version"));
+        assertEquals(prefix + "-prod", list.get(0).get("group_name"));
         assertEquals(1, ((Number) list.get(0).get("process_action_contract")).intValue());
+        @SuppressWarnings("unchecked")
+        var emptyGroupList = (List<Map<String, Object>>) hostQueryService.list(prefix, null, null, groupId + 99999L, 1, 20).get("list");
+        assertEquals(0, emptyGroupList.size());
 
         var detail = hostQueryService.detail(agent);
         assertEquals("v20261219-01", detail.get("policy_version"));

@@ -65,6 +65,11 @@
           <el-table-column label="轮换待激活" width="100">
             <template #default="{ row }">{{ row.pendingRotation ? '是' : '否' }}</template>
           </el-table-column>
+          <el-table-column label="操作" width="95" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="primary" size="small" @click="locateHost(row)">定位主机</el-button>
+            </template>
+          </el-table-column>
         </el-table>
       </div>
 
@@ -177,6 +182,11 @@
               <el-tag v-for="code in row.issues || []" :key="code" size="small" :type="runtimeIssueTag(code)" style="margin-right:6px">
                 {{ runtimeIssueLabel(code) }}
               </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="95" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="primary" size="small" @click="locateHost(row)">定位主机</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -297,8 +307,15 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { fetchOpsDispatchStatus, fetchOpsHealth, fetchOpsRetention, triggerOpsHealthCheck, triggerOpsRetentionRun } from '../api'
+
+const router = useRouter()
+const locateHost = row => {
+  const kw = row?.hostname || row?.ip || row?.agentId || ''
+  if (kw && router) router.push({ path: '/hosts', query: { keyword: kw } })
+}
 
 const data = ref(null)
 const dispatchData = ref(null)

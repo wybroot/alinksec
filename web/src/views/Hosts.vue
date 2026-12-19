@@ -8,8 +8,8 @@
         <el-option label="隔离中" value="isolating" /><el-option label="已隔离" value="isolated" />
         <el-option label="隔离状态待确认" value="isolation_unknown" /><el-option label="解除中" value="restoring" /><el-option label="隔离失败" value="isolate_failed" />
         <el-option label="解除失败" value="restore_failed" /><el-option label="待激活" value="pending" /></el-select>
-      <el-select placeholder="主机组" clearable style="width:150px">
-        <el-option v-for="g in groups" :key="g" :label="g" :value="g" /></el-select>
+      <el-select v-model="groupFilter" placeholder="主机组" clearable style="width:150px">
+        <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.id" /></el-select>
       <div class="spacer"></div>
       <el-button type="primary" @click="newInstallToken">+ 安装 Agent</el-button>
       <el-button @click="router.push('/system')">Agent 升级</el-button>
@@ -294,7 +294,7 @@
 
 <script setup>
 import { computed, onMounted, onBeforeUnmount, reactive, ref, nextTick, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as echarts from 'echarts'
 import AssetCollectionStatus from '../components/AssetCollectionStatus.vue'
@@ -308,13 +308,15 @@ async function maintenance(host){
 
 import { hostTagType, hostStatusLabel, AX } from '../utils/format'
 
+const route = useRoute()
 const router = useRouter()
 
 // 数据源：GET /api/hosts → t_agent（注册/心跳/策略版本均来自 Agent 实采）
 const hosts = reactive([])
 const groups = ref([])
-const query = ref('')
+const query = ref(typeof route.query?.keyword === 'string' ? route.query.keyword : '')
 const statusFilter = ref('')
+const groupFilter = ref(null)
 const page = ref(1)
 const pageSize = 20
 const total = ref(0)
@@ -497,6 +499,7 @@ const loadHosts = async (silent = false) => {
     const result = await fetchHosts({
       keyword: query.value,
       status: statusFilter.value,
+      groupId: groupFilter.value,
       page: page.value,
       size: pageSize,
     })
@@ -526,6 +529,16 @@ watch(query, () => {
 watch(statusFilter, () => {
   page.value = 1
   loadHosts()
+})
+watch(groupFilter, () => {
+  page.value = 1
+  loadHosts()
+})
+watch(() => route.query?.keyword, (nextKw) => {
+  const normalized = typeof nextKw === 'string' ? nextKw : ''
+  if (normalized !== query.value) {
+    query.value = normalized
+  }
 })
 
 const msg = t => ElMessage({ message: t, type: 'success', duration: 1800 })

@@ -244,7 +244,7 @@ class DocumentedDefaultsTest(unittest.TestCase):
 
     def test_ci_release_gate_and_fast_ci_contracts(self):
         ci_fast = (ROOT / ".github/workflows/ci-fast.yml").read_text(encoding="utf-8")
-        self.assertIn("deploy/release/sbom-audit.mjs", ci_fast)
+        self.assertIn("deploy/tests/sbom-audit.test.mjs", ci_fast)
         self.assertIn("go vet ./...", ci_fast)
         ci_full = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         ci_gate = (ROOT / "deploy/release/ci-gate.mjs").read_text(encoding="utf-8")

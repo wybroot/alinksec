@@ -4,7 +4,7 @@
 
 ## 角色与源码基线
 
-- 2026-12-19 实现 Agent 连续合入 19 个修复/完善批次（PR #78～#96），`main` 最新软件合并基线为 `f760f54d85f3f869248a6c7dac8444e1071d8e96`（PR #96，分支 CI [50539301150](https://github.com/wybroot/alinksec/actions/runs/50539301150) 首轮 27/27 通过，合并后 `main` CI [50542233538](https://github.com/wybroot/alinksec/actions/runs/50542233538) 运行中；最新已完成合并后 `main` CI 为 PR #95 `f92ec20b` 的 [50538964664](https://github.com/wybroot/alinksec/actions/runs/50538964664) **首轮 27/27 通过**），本地 `main` 已快进对齐 `origin/main`。
+- 2026-12-19 实现 Agent 连续合入 19 个修复/完善批次（PR #78～#96），`main` 最新软件合并基线为 `f760f54d85f3f869248a6c7dac8444e1071d8e96`（PR #96），最新精确 `main` CI [50542233538](https://github.com/wybroot/alinksec/actions/runs/50542233538) **首轮 27/27 通过**（PR #91～#96 连续 6 个合并后 `main` CI 均首轮 27/27 零重跑通过），本地 `main` 已快进对齐 `origin/main`。
   - **PR #78**（`REV-016` 通知测试/重试审计边界与测试编号核对 + Ubuntu 24.04 `sudo` Launchpad SHA256 固定）：合入 `5766337a302ba151ee448d499988a16e05d90251`，分支 CI [50347012147](https://github.com/wybroot/alinksec/actions/runs/50347012147) 27/27、合并后 `main` CI [50351317034](https://github.com/wybroot/alinksec/actions/runs/50351317034) 27/27。
   - **PR #79**（`REV-020`／`REV-023` 已有业务结果收敛、迟到 ACK 保留、旧去重账本兼容、中断升级收尾、开放流升级回执重试及 PostgreSQL CI 补入）：合入 `2b63d700c5e0cc12262861e88b332a5805255b1f`，分支 CI [50352779881](https://github.com/wybroot/alinksec/actions/runs/50352779881) 首轮 27/27、合并后 `main` CI [50359173912](https://github.com/wybroot/alinksec/actions/runs/50359173912)（重跑 `BKL-044` arm64 瞬态后）27/27。
   - **PR #80**（`REV-015`／`REV-017`／`REV-018` 移动端逐规则覆盖明细与 Linux 登录日志交付受阻/停滞降级就绪）：合入 `ebfa72f9e50083bc887435bbce99acac5b5444b9`，分支 CI [50359859595](https://github.com/wybroot/alinksec/actions/runs/50359859595) 27/27、合并后 `main` CI [50369980668](https://github.com/wybroot/alinksec/actions/runs/50369980668) 首轮 27/27。
@@ -23,7 +23,7 @@
   - **PR #93**（`BKL-043` 诱饵/勒索单调响应时延埋点 + `BKL-028`/`029`/`045` Agent 离线队列淘汰与工作目录预算遥测透传至主机详情 + 根治 `deploy/tests/firewall-local.mjs` 9443 端口关闭竞态）：合入 `2e9b0662437029123a34ab4033bda0bebf33e94c`，Fast CI [50527383316](https://github.com/wybroot/alinksec/actions/runs/50527383316) 3/3、分支全量 CI [50527549388](https://github.com/wybroot/alinksec/actions/runs/50527549388) 首轮 27/27、合并后 `main` CI [50530053487](https://github.com/wybroot/alinksec/actions/runs/50530053487) 首轮 27/27。
   - **PR #94**（`BKL-031`/`048` 全网 Agent mTLS 证书到期与轮换待激活巡检域 `certificates` + `BKL-017`/`048` 在线主机六类资产采集新鲜度矩阵 + `deploy/health_watchdog.py` 转发故障子域根因 + 根治 `TestBKL001_EventDrivenDetectionAndDedupWithPolling` `/proc/<pid>/cmdline` 可见竞态）：合入 `266d2a10d4e92a51e0c50234872a30588a610996`，Fast CI [50533001201](https://github.com/wybroot/alinksec/actions/runs/50533001201) 3/3、分支全量 CI [50533001263](https://github.com/wybroot/alinksec/actions/runs/50533001263) 首轮 27/27、合并后 `main` CI [50535569619](https://github.com/wybroot/alinksec/actions/runs/50535569619) 首轮 27/27。
   - **PR #95**（`BKL-016` Agent 启动病毒隔离灾后对账状态 `quarantine_reconcile` 随 `agent-resources` 与 Prometheus 指标上报并在主机详情区分展示「待人工复核/元数据损坏/自动修复」）：合入 `f92ec20b87a31b0a352c67e3f85cbf93fe1fecc2`，Fast CI [50535874197](https://github.com/wybroot/alinksec/actions/runs/50535874197) 3/3、分支全量 CI [50535874905](https://github.com/wybroot/alinksec/actions/runs/50535874905) 首轮 27/27、合并后 `main` CI [50538964664](https://github.com/wybroot/alinksec/actions/runs/50538964664) 首轮 27/27。
-  - **PR #96**（`BKL-048`/`016`/`028`/`029` 平台健康新增全网在线 Agent 运行态/队列压力/目录超限/隔离对账汇总 `agentRuntimeHealth`、Prometheus `alinksec_platform_agent_runtime_hosts` 与控制台聚合卡片）：合入 `f760f54d85f3f869248a6c7dac8444e1071d8e96`，Fast CI [50539299827](https://github.com/wybroot/alinksec/actions/runs/50539299827) 3/3、分支全量 CI [50539301150](https://github.com/wybroot/alinksec/actions/runs/50539301150) 首轮 27/27、合并后 `main` CI [50542233538](https://github.com/wybroot/alinksec/actions/runs/50542233538) 运行中。
+  - **PR #96**（`BKL-048`/`016`/`028`/`029` 平台健康新增全网在线 Agent 运行态/队列压力/目录超限/隔离对账汇总 `agentRuntimeHealth`、Prometheus `alinksec_platform_agent_runtime_hosts` 与控制台聚合卡片）：合入 `f760f54d85f3f869248a6c7dac8444e1071d8e96`，Fast CI [50539299827](https://github.com/wybroot/alinksec/actions/runs/50539299827) 3/3、分支全量 CI [50539301150](https://github.com/wybroot/alinksec/actions/runs/50539301150) 首轮 27/27、合并后 `main` CI [50542233538](https://github.com/wybroot/alinksec/actions/runs/50542233538) 首轮 27/27。
 - 历史基线：BKL-051（PR #76 `34325e82`）、BKL-044 诊断（PR #77 `662ec12f`）、BKL-047（PR #75 `e60505c0`）均保留原始范围。
 
 ## 当前结论
@@ -60,7 +60,7 @@
 
 ## 下一步
 
-1. 审查 Agent 基于 `main` `f760f54d`（PR #78～#96，PR #91～#95 连续 5 个合并后 `main` CI 均首轮 27/27 零重跑通过，PR #96 分支 CI [50539301150](https://github.com/wybroot/alinksec/actions/runs/50539301150) 首轮 27/27 通过，含覆盖全部 11/11 `VERIFY` 缺陷及全部新增运维/防护能力的双架构生产 Chromium E2E 证据 `browser-validation-<arch>`）逐项复核并决定关闭 `REV-015`～`REV-027`（11 项 `VERIFY`），以及核对相关 `BKL-*` 能力补齐场景。 [未解决事项](OPEN-ISSUES.md)
+1. 审查 Agent 基于 `main` `f760f54d`（PR #78～#96，PR #91～#96 连续 6 个合并后 `main` CI 均首轮 27/27 零重跑通过，最新精确 `main` CI [50542233538](https://github.com/wybroot/alinksec/actions/runs/50542233538) 首轮 27/27 通过，含覆盖全部 11/11 `VERIFY` 缺陷及全部新增运维/防护能力的双架构生产 Chromium E2E 证据 `browser-validation-<arch>`）逐项复核并决定关闭 `REV-015`～`REV-027`（11 项 `VERIFY`），以及核对相关 `BKL-*` 能力补齐场景。 [未解决事项](OPEN-ISSUES.md)
 2. 第 25～27 项现场验收（真机系统适配、规模与长稳压测、真实外部通知机器人与现场安全源/补丁演练）按用户决定延期，第 28 项在当前全新部署范围不适用；后续版本发布与生产部署需等待用户独立指示。 [现场交付条件](../80-发版准备与现场交付.md#现场待验收记录)
 
 ## 同步检查
