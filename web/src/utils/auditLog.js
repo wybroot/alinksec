@@ -41,7 +41,16 @@ export const ACTION_LABELS = {
   notify_delivery_retry: '重试告警投递',
   source_policy_update: '变更情报源策略',
   cve_decision: '变更漏洞声明',
-  ops_health_check: '执行平台健康巡检'
+  ops_health_check: '执行平台健康巡检',
+  ops_retention_run: '执行数据归档清理',
+  host_group_create: '创建主机分组',
+  host_group_delete: '删除主机分组',
+  host_group_assign: '分配主机分组',
+  enroll_token_revoke: '吊销注册口令',
+  agent_cert_rotate: '轮换 Agent 证书',
+  agent_identity_revoke: '吊销 Agent 身份',
+  agent_recovery_token_create: '生成恢复注册码',
+  jwt_sessions_revoke_all: '撤销全部会话'
 }
 
 export function formatAuditAction(row) {

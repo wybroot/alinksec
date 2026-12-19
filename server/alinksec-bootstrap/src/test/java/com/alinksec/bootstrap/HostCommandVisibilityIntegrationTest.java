@@ -379,7 +379,7 @@ class HostCommandVisibilityIntegrationTest {
         String schedId = prefix + "-sched";
         jdbc.update("""
                 INSERT INTO t_report_schedule (id, title, cadence, days, group_id, enabled, revision, owner_id, next_run, retry_at, failures, last_error)
-                VALUES (?, 'weekly', 'weekly', 7, ?, TRUE, 1, ?, 0, 0, 0, '')
+                VALUES (?, 'weekly', 'weekly', 7, ?, 1, 1, ?, 0, 0, 0, '')
                 """, schedId, groupId, uid);
         assertThrows(IllegalArgumentException.class, () -> hostQueryService.deleteGroup(groupId));
 

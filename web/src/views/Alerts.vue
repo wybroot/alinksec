@@ -18,7 +18,12 @@
         <el-button v-if="['windows_kernel_file_etw', 'linux_writer_evidence'].includes(row.detail?.attribution?.source)" link type="primary" size="small" @click="evidence = row">查看归因证据</el-button>
         <el-button v-if="row.detail?.binary_capture" link :type="row.detail.binary_capture.status === 'captured' ? 'warning' : 'danger'" size="small" @click="captureDlg = row">{{ row.detail.binary_capture.status === 'captured' ? '查看样本捕获' : '样本捕获失败' }}</el-button>
       </template></el-table-column>
-      <el-table-column prop="host" label="主机" width="130" />
+      <el-table-column label="主机" width="140" show-overflow-tooltip>
+        <template #default="{ row }">
+          <el-button v-if="row.agentId && row.agentId !== 'platform' && row.host && row.host !== '—'" link type="primary" size="small" @click="jumpToHost(row)">{{ row.host }}</el-button>
+          <span v-else>{{ row.host || '—' }}</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="time" label="时间" width="150" />
       <el-table-column label="状态" width="90">
         <template #default="{ row }"><el-tag size="small" :type="row.done ? 'success' : 'danger'" effect="plain">{{ row.done ? '已处理' : '待处理' }}</el-tag></template>
@@ -61,6 +66,7 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { collectEvidence, fetchAlertPage, getUser, handleAlert } from '../api'
 import { sevType, sevLabel } from '../utils/format'
@@ -68,6 +74,11 @@ import RansomAttribution from '../components/RansomAttribution.vue'
 
 // 数据源：GET /api/alerts → t_alert；处置/忽略 POST /api/alerts/{id}/handle（M3 闭环）
 const alerts = ref([])
+const router = useRouter()
+const jumpToHost = row => {
+  const kw = row?.host && row.host !== '—' ? row.host : (row?.agentId || '')
+  if (kw && router) router.push({ path: '/hosts', query: { keyword: kw } })
+}
 const tab = ref('all')
 const evidence = ref(null)
 const captureDlg = ref(null)
