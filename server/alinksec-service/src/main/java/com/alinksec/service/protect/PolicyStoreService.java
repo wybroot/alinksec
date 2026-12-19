@@ -117,8 +117,9 @@ public class PolicyStoreService {
         Long version = jdbc.queryForObject(
                 "UPDATE t_policy_state SET version = version + 1, content = ?, updated_at = CURRENT_TIMESTAMP " +
                         "WHERE id = 1 RETURNING version", Long.class, content);
-        log.info("策略快照已重建: version={} content_bytes={}", version, content.length());
-        return pushToOnlineAgents(issuedBy, "v" + version, content);
+        String persisted = contentJson();
+        log.info("策略快照已重建: version={} content_bytes={}", version, persisted != null ? persisted.length() : 0);
+        return pushToOnlineAgents(issuedBy, "v" + version, persisted != null ? persisted : content);
     }
 
     /** 聚合 t_protect_rule → policy_json（诱饵配置 + EDR 进程规则）。 */
