@@ -168,6 +168,7 @@ public class PlatformHealthService {
         checks.put("queue", checkQueue());
         checks.put("audit", checkAudit());
         checks.put("engines", checkEngines());
+        checks.put("certificates", checkCertificates());
         checks.put("backup", checkBackup());
         checks.put("retention", checkRetention());
 
@@ -210,6 +211,7 @@ public class PlatformHealthService {
         result.put("checks", checks);
         result.put("optionalEngines", evaluateOptionalEngines());
         result.put("latencyTelemetry", latencyTelemetry != null ? latencyTelemetry.snapshot() : new LatencyTelemetryService(clock).snapshot());
+        result.put("assetFreshness", evaluateAssetFreshness());
         result.put("thresholds", thresholds);
         return result;
     }
@@ -321,6 +323,22 @@ public class PlatformHealthService {
         sb.append("# TYPE alinksec_platform_engine_unavailable_hosts gauge\n");
         sb.append("alinksec_platform_engine_unavailable_hosts ").append(asLong(engines.get("unavailableHosts"))).append('\n');
 
+        Map<String, Object> certs = checks.get("certificates");
+        if (certs != null) {
+            sb.append("# HELP alinksec_platform_agent_certs_expired Active agents with expired mTLS certificates\n");
+            sb.append("# TYPE alinksec_platform_agent_certs_expired gauge\n");
+            sb.append("alinksec_platform_agent_certs_expired ").append(asLong(certs.get("expired"))).append('\n');
+            sb.append("# HELP alinksec_platform_agent_certs_expiring_7d Active agents with mTLS certificates expiring within 7 days\n");
+            sb.append("# TYPE alinksec_platform_agent_certs_expiring_7d gauge\n");
+            sb.append("alinksec_platform_agent_certs_expiring_7d ").append(asLong(certs.get("expiring7d"))).append('\n');
+            sb.append("# HELP alinksec_platform_agent_certs_expiring_30d Active agents with mTLS certificates expiring within 30 days\n");
+            sb.append("# TYPE alinksec_platform_agent_certs_expiring_30d gauge\n");
+            sb.append("alinksec_platform_agent_certs_expiring_30d ").append(asLong(certs.get("expiring30d"))).append('\n');
+            sb.append("# HELP alinksec_platform_agent_certs_pending_rotation Active agents with pending certificate rotations\n");
+            sb.append("# TYPE alinksec_platform_agent_certs_pending_rotation gauge\n");
+            sb.append("alinksec_platform_agent_certs_pending_rotation ").append(asLong(certs.get("pendingRotation"))).append('\n');
+        }
+
         Map<String, Object> backup = checks.get("backup");
         sb.append("# HELP alinksec_platform_backup_age_minutes Last successful backup age in minutes (-1 if external/unknown)\n");
         sb.append("# TYPE alinksec_platform_backup_age_minutes gauge\n");
@@ -380,6 +398,21 @@ public class PlatformHealthService {
                         .append(asLong(row.get("sampleCount"))).append('\n');
                 sb.append("alinksec_platform_latency_excluded_samples{metric=\"").append(key).append("\"} ")
                         .append(asLong(row.get("excludedSamples"))).append('\n');
+            }
+        }
+
+        Object assetRaw = snap.get("assetFreshness");
+        if (assetRaw instanceof List<?> assetList) {
+            sb.append("# HELP alinksec_platform_asset_collection_hosts Online host asset collection counts by category and state\n");
+            sb.append("# TYPE alinksec_platform_asset_collection_hosts gauge\n");
+            for (Object item : assetList) {
+                if (!(item instanceof Map<?, ?> row)) continue;
+                String cat = String.valueOf(row.get("category"));
+                for (String st : List.of("complete", "partial", "failed", "stale", "unobserved")) {
+                    sb.append("alinksec_platform_asset_collection_hosts{category=\"").append(cat)
+                            .append("\",state=\"").append(st).append("\"} ")
+                            .append(asLong(row.get(st))).append('\n');
+                }
             }
         }
 
@@ -1066,6 +1099,139 @@ public class PlatformHealthService {
         out.put("unsupported", unsupported);
         out.put("offline", offline);
         return out;
+    }
+
+    private Map<String, Object> checkCertificates() {
+        long nowMs = clock.millis();
+        long warn7dMs = nowMs + Duration.ofDays(7).toMillis();
+        long warn30dMs = nowMs + Duration.ofDays(30).toMillis();
+        long total = 0L, tracked = 0L, expired = 0L, expiring7d = 0L, expiring30d = 0L, pendingRotation = 0L, unknownExpiry = 0L;
+        String queryError = "";
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList("""
+                    SELECT cert_expires_at, pending_cert_serial
+                    FROM t_agent
+                    WHERE deleted = FALSE AND status <> 4
+                    """);
+            total = rows.size();
+            for (Map<String, Object> row : rows) {
+                long expiresAt = asLong(row.get("cert_expires_at"), 0L);
+                String pending = row.get("pending_cert_serial") == null ? "" : String.valueOf(row.get("pending_cert_serial")).trim();
+                if (!pending.isEmpty()) {
+                    pendingRotation++;
+                }
+                if (expiresAt <= 0L) {
+                    unknownExpiry++;
+                } else {
+                    tracked++;
+                    if (expiresAt <= nowMs) {
+                        expired++;
+                    } else if (expiresAt <= warn7dMs) {
+                        expiring7d++;
+                    } else if (expiresAt <= warn30dMs) {
+                        expiring30d++;
+                    }
+                }
+            }
+        } catch (RuntimeException ex) {
+            queryError = "certificate_query_failed";
+        }
+        String status = "ok";
+        String reason = "agent_certs_healthy";
+        if (!queryError.isEmpty()) {
+            status = "degraded";
+            reason = queryError;
+        } else if (expired > 0 || expiring7d > 0) {
+            status = "critical";
+            reason = expired > 0 ? "agent_cert_expired" : "agent_cert_expiring_7d";
+        } else if (expiring30d > 0) {
+            status = "degraded";
+            reason = "agent_cert_expiring_30d";
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("key", "certificates");
+        out.put("title", "Agent 身份与证书到期");
+        out.put("status", status);
+        out.put("reason", reason);
+        out.put("totalAgents", total);
+        out.put("trackedExpiry", tracked);
+        out.put("expired", expired);
+        out.put("expiring7d", expiring7d);
+        out.put("expiring30d", expiring30d);
+        out.put("pendingRotation", pendingRotation);
+        out.put("unknownExpiry", unknownExpiry);
+        out.put("summary", "已到期 " + expired + " 台 · 7日内到期 " + expiring7d + " 台 · 30日内到期 " + expiring30d
+                + " 台 · 轮换待激活 " + pendingRotation + " 台（已追踪 " + tracked + "/" + total + " 台）");
+        out.put("runbook", "对即将到期或已过期 Agent 在主机详情触发在线换证（ROTATE_CERT）或颁发恢复注册码重新接入。");
+        return out;
+    }
+
+    private List<Map<String, Object>> evaluateAssetFreshness() {
+        long staleCutoffMs = clock.millis() - Duration.ofHours(24).toMillis();
+        List<String> categories = List.of("software", "ports", "processes", "accounts", "containers", "disks");
+        Map<String, String> titles = Map.of(
+                "software", "软件包清单",
+                "ports", "监听端口",
+                "processes", "运行进程",
+                "accounts", "系统账户",
+                "containers", "容器清点",
+                "disks", "磁盘分区"
+        );
+        long onlineHosts = 0L;
+        Map<String, long[]> counts = new LinkedHashMap<>();
+        for (String cat : categories) {
+            // [0]=complete, [1]=partial, [2]=failed, [3]=stale
+            counts.put(cat, new long[4]);
+        }
+        String queryError = "";
+        try {
+            Long online = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM t_agent WHERE deleted = FALSE AND status = 1", Long.class);
+            onlineHosts = online == null ? 0L : online;
+            List<Map<String, Object>> rows = jdbc.queryForList("""
+                    SELECT s.category, s.status, s.succeeded_received_at
+                    FROM t_asset_collection_state s
+                    JOIN t_agent a ON a.agent_id = s.agent_id
+                    WHERE a.deleted = FALSE AND a.status = 1
+                    """);
+            for (Map<String, Object> row : rows) {
+                String cat = String.valueOf(row.get("category"));
+                long[] c = counts.get(cat);
+                if (c == null) continue;
+                String st = String.valueOf(row.get("status"));
+                long okTs = asLong(row.get("succeeded_received_at"), 0L);
+                if ("complete".equals(st)) {
+                    c[0]++;
+                } else if ("partial".equals(st)) {
+                    c[1]++;
+                } else {
+                    c[2]++;
+                }
+                if (okTs > 0L && okTs < staleCutoffMs) {
+                    c[3]++;
+                }
+            }
+        } catch (RuntimeException ex) {
+            queryError = "asset_freshness_query_failed";
+        }
+        List<Map<String, Object>> result = new ArrayList<>(categories.size());
+        for (String cat : categories) {
+            long[] c = counts.get(cat);
+            long observed = c[0] + c[1] + c[2];
+            long unobserved = Math.max(0L, onlineHosts - observed);
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("category", cat);
+            item.put("title", titles.getOrDefault(cat, cat));
+            item.put("onlineHosts", onlineHosts);
+            item.put("complete", c[0]);
+            item.put("partial", c[1]);
+            item.put("failed", c[2]);
+            item.put("stale", c[3]);
+            item.put("unobserved", unobserved);
+            item.put("queryError", queryError);
+            result.add(item);
+        }
+        return result;
     }
 
     private static int statusCode(String status) {

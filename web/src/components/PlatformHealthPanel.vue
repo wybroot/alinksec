@@ -100,6 +100,29 @@
         </el-table>
       </div>
 
+      <div v-if="assetFreshness.length" class="dispatch-section" aria-label="全网资产采集健康度">
+        <div class="dispatch-header">
+          <div>
+            <h4>全网资产采集健康度（在线主机逐类别覆盖与时效）</h4>
+            <p class="hint">按在线主机区分完整采集、部分失败、采集失败、超 24 小时陈旧及尚未观测；采集失败不视为资产为空。</p>
+          </div>
+        </div>
+        <el-table :data="assetFreshness" stripe size="small" empty-text="暂无在线主机资产观测">
+          <el-table-column prop="title" label="资产类别" min-width="120" />
+          <el-table-column prop="onlineHosts" label="在线主机" width="85" />
+          <el-table-column prop="complete" label="完整采集" width="85" />
+          <el-table-column label="部分/失败" width="95">
+            <template #default="{ row }">
+              <el-tag size="small" :type="Number(row.partial || 0) + Number(row.failed || 0) > 0 ? 'warning' : 'success'">
+                {{ Number(row.partial || 0) + Number(row.failed || 0) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="stale" label="超24h陈旧" width="95" />
+          <el-table-column prop="unobserved" label="尚未观测" width="85" />
+        </el-table>
+      </div>
+
       <div class="dispatch-section" aria-label="指令分批调度与节流">
         <div class="dispatch-header">
           <div>
@@ -231,12 +254,13 @@ let alive = true
 
 const rows = computed(() => {
   const checks = data.value?.checks || {}
-  return ['database', 'disk', 'queue', 'audit', 'engines', 'backup', 'retention']
+  return ['database', 'disk', 'queue', 'audit', 'engines', 'certificates', 'backup', 'retention']
     .map(key => checks[key])
     .filter(Boolean)
 })
 const optionalEngines = computed(() => Array.isArray(data.value?.optionalEngines) ? data.value.optionalEngines : [])
 const latencyTelemetry = computed(() => Array.isArray(data.value?.latencyTelemetry) ? data.value.latencyTelemetry : [])
+const assetFreshness = computed(() => Array.isArray(data.value?.assetFreshness) ? data.value.assetFreshness : [])
 const latencyStatusTag = status => ({ within_target: 'success', above_target: 'warning', insufficient_samples: 'info' }[status] || 'info')
 const latencyStatusLabel = status => ({ within_target: '参考内', above_target: '超出参考', insufficient_samples: '样本不足' }[status] || status || '未知')
 

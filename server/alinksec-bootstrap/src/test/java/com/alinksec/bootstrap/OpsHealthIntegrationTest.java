@@ -499,4 +499,73 @@ class OpsHealthIntegrationTest {
         assertTrue(prom.contains("alinksec_platform_latency_p95_ms{metric=\"command_dispatch_to_ack\"} 480"));
         assertTrue(prom.contains("alinksec_platform_latency_excluded_samples{metric=\"alert_event_to_ingest\"} 2"));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void bkl031AndBkl017CertificateExpiryAndAssetFreshnessMonitoredAndExported() {
+        Instant fixedNow = Instant.parse("2026-12-19T12:00:00Z");
+        Clock fixedClock = Clock.fixed(fixedNow, ZoneOffset.UTC);
+        String agentSoon = "bkl031-cert-soon-" + UUID.randomUUID().toString().substring(0, 8);
+        String agentFresh = "bkl031-cert-ok-" + UUID.randomUUID().toString().substring(0, 8);
+        agentIds.add(agentSoon);
+        agentIds.add(agentFresh);
+
+        jdbc.update("""
+                INSERT INTO t_agent (agent_id, hostname, ip, os_type, status, last_heartbeat, cert_expires_at, pending_cert_serial)
+                VALUES (?, 'cert-soon-host', '10.0.8.1', 1, 1, ?, ?, 'pending-serial-01')
+                """, agentSoon, dialect.timestamp(fixedNow), fixedNow.plus(Duration.ofDays(3)).toEpochMilli());
+        jdbc.update("""
+                INSERT INTO t_agent (agent_id, hostname, ip, os_type, status, last_heartbeat, cert_expires_at)
+                VALUES (?, 'cert-ok-host', '10.0.8.2', 1, 1, ?, ?)
+                """, agentFresh, dialect.timestamp(fixedNow), fixedNow.plus(Duration.ofDays(180)).toEpochMilli());
+
+        jdbc.update("""
+                INSERT INTO t_asset_collection_state (agent_id, category, sequence, status, collected_at, received_at, succeeded_sequence, succeeded_collected_at, succeeded_received_at)
+                VALUES (?, 'ports', 2, 'failed', ?, ?, 1, ?, ?)
+                """, agentSoon, fixedNow.toEpochMilli(), fixedNow.toEpochMilli(),
+                fixedNow.minus(Duration.ofHours(36)).toEpochMilli(), fixedNow.minus(Duration.ofHours(36)).toEpochMilli());
+        jdbc.update("""
+                INSERT INTO t_asset_collection_state (agent_id, category, sequence, status, collected_at, received_at, succeeded_sequence, succeeded_collected_at, succeeded_received_at)
+                VALUES (?, 'ports', 3, 'complete', ?, ?, 3, ?, ?)
+                """, agentFresh, fixedNow.toEpochMilli(), fixedNow.toEpochMilli(),
+                fixedNow.toEpochMilli(), fixedNow.toEpochMilli());
+
+        PlatformHealthService.DiskProbe okDisk = paths -> List.of(
+                new PlatformHealthService.DiskStoreUsage(root.toString(), "test-disk", 10_000_000_000L, 6_000_000_000L, 40, 5722L, "")
+        );
+        BusinessReadiness readiness = mock(BusinessReadiness.class);
+        when(readiness.ready()).thenReturn(true);
+        PlatformHealthService svc = buildService(readiness, new AuditService(jdbc), okDisk, fixedClock);
+
+        Map<String, Object> snap = svc.evaluateAndNotify();
+        Map<String, Map<String, Object>> checks = (Map<String, Map<String, Object>>) snap.get("checks");
+        Map<String, Object> certs = checks.get("certificates");
+        assertNotNull(certs);
+        assertEquals("critical", certs.get("status"));
+        assertEquals("agent_cert_expiring_7d", certs.get("reason"));
+        assertTrue(((Number) certs.get("expiring7d")).longValue() >= 1L);
+        assertTrue(((Number) certs.get("pendingRotation")).longValue() >= 1L);
+
+        List<Map<String, Object>> assets = (List<Map<String, Object>>) snap.get("assetFreshness");
+        assertNotNull(assets);
+        Map<String, Object> ports = assets.stream()
+                .filter(m -> "ports".equals(m.get("category")))
+                .findFirst().orElseThrow();
+        assertEquals("", ports.get("queryError"));
+        assertTrue(((Number) ports.get("complete")).longValue() >= 1L);
+        assertTrue(((Number) ports.get("failed")).longValue() >= 1L);
+        assertTrue(((Number) ports.get("stale")).longValue() >= 1L);
+
+        String prom = svc.prometheusMetrics();
+        assertTrue(prom.contains("alinksec_platform_agent_certs_expiring_7d "));
+        assertTrue(prom.contains("alinksec_platform_asset_collection_hosts{category=\"ports\",state=\"failed\"} "));
+
+        // Rotating certificate to +180d recovers check to ok and resolves open alert.
+        jdbc.update("UPDATE t_agent SET cert_expires_at = ?, pending_cert_serial = NULL WHERE agent_id = ?",
+                fixedNow.plus(Duration.ofDays(180)).toEpochMilli(), agentSoon);
+        Map<String, Object> recovered = svc.evaluateAndNotify();
+        Map<String, Object> certsAfter = ((Map<String, Map<String, Object>>) recovered.get("checks")).get("certificates");
+        assertEquals("ok", certsAfter.get("status"));
+        jdbc.update("DELETE FROM t_asset_collection_state WHERE agent_id IN (?, ?)", agentSoon, agentFresh);
+    }
 }
