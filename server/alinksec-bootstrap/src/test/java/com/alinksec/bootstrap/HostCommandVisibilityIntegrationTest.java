@@ -140,7 +140,8 @@ class HostCommandVisibilityIntegrationTest {
                         "rss_bytes", 80L << 20,
                         "scan_active", true,
                         "queue_stats", Map.of("bytes", 2L << 20, "limitBytes", 256L << 20, "bulkEvicted", 3, "standardEvicted", 0, "criticalEvicted", 0, "capacityRejected", 1),
-                        "workdir_usage", Map.of("totalBytes", 48L << 20, "hardLimitBytes", 480L << 20, "freeDiskBytes", 1024L << 20, "budgetRejects", 0))));
+                        "workdir_usage", Map.of("totalBytes", 48L << 20, "hardLimitBytes", 480L << 20, "freeDiskBytes", 1024L << 20, "budgetRejects", 0),
+                        "quarantine_reconcile", Map.of("scanned_objects", 4, "active_objects", 2, "promoted_active", 1, "rolled_back_prepared", 0, "review_required", 1, "corrupt_meta", 0))));
         String sigCmd = prefix + "-sig-cmd";
         commandRepository.insert(sigCmd, agent, "signature_update", "{}", uid);
         commandRepository.markSent(sigCmd);
@@ -183,6 +184,11 @@ class HostCommandVisibilityIntegrationTest {
         assertNotNull(workdirUsage);
         assertEquals(48L << 20, ((Number) workdirUsage.get("total_bytes")).longValue());
         assertEquals(480L << 20, ((Number) workdirUsage.get("hard_limit_bytes")).longValue());
+        @SuppressWarnings("unchecked")
+        var qr = (Map<String, Object>) resource.get("quarantine_reconcile");
+        assertNotNull(qr);
+        assertEquals(1, ((Number) qr.get("promoted_active")).intValue());
+        assertEquals(1, ((Number) qr.get("review_required")).intValue());
 
         var actions = protectRuleService.listActions(agent, 10);
         assertEquals(1, actions.size());

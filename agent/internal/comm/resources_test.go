@@ -10,6 +10,7 @@ import (
 	"github.com/alinksec/alinksec-agent/internal/config"
 	pb "github.com/alinksec/alinksec-agent/internal/proto"
 	"github.com/alinksec/alinksec-agent/internal/resources"
+	"github.com/alinksec/alinksec-agent/internal/virusscan"
 )
 
 func TestResourcePressureKeepsControlAndOfflineEvents(t *testing.T) {
@@ -188,18 +189,21 @@ func TestManualPauseAndResumePublishResourceStateAndMetric(t *testing.T) {
 		t.Fatalf("expected alinksec_agent_collect_paused=1, got %v", foundPaused)
 	}
 
-	// BKL-028 / BKL-029: runtime resource metrics include offline queue and workdir budget counters.
+	// BKL-028 / BKL-029 / BKL-016: runtime resource metrics include offline queue, workdir budget, and quarantine reconcile counters.
 	qs := &QueueStats{Bytes: 2 << 20, BulkEvicted: 3, StandardEvicted: 1, CapacityRejected: 2}
 	wu := &WorkdirUsage{TotalBytes: 42 << 20, HardLimitBytes: 480 << 20, BudgetRejects: 1}
+	qr := &virusscan.ReconcileReport{ScannedObjects: 3, ReviewRequired: 2, CorruptMeta: 1}
 	metrics := map[string]float64{}
-	for _, m := range resourceMetricsWithRuntime(resources.State{Factor: 1, SamplingOK: true}, false, qs, wu) {
+	for _, m := range resourceMetricsWithRuntime(resources.State{Factor: 1, SamplingOK: true}, false, qs, wu, qr) {
 		metrics[m.Name] = m.Value
 	}
 	if metrics["alinksec_agent_queue_bytes"] != float64(2<<20) ||
 		metrics["alinksec_agent_queue_evicted_total"] != 4 ||
 		metrics["alinksec_agent_queue_rejected_total"] != 2 ||
 		metrics["alinksec_agent_workdir_bytes"] != float64(42<<20) ||
-		metrics["alinksec_agent_workdir_budget_rejects_total"] != 1 {
-		t.Fatalf("unexpected runtime queue/workdir metrics: %+v", metrics)
+		metrics["alinksec_agent_workdir_budget_rejects_total"] != 1 ||
+		metrics["alinksec_agent_quarantine_review_required"] != 2 ||
+		metrics["alinksec_agent_quarantine_corrupt_meta"] != 1 {
+		t.Fatalf("unexpected runtime queue/workdir/quarantine metrics: %+v", metrics)
 	}
 }

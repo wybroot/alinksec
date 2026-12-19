@@ -194,4 +194,13 @@ test('BKL-028 / BKL-029 queue evictions and workdir budget telemetry surface in 
   assert.equal(withPressure.tagType, 'warning')
   assert.match(withPressure.detailText, /离线队列 2\.0 MiB（淘汰 4 \/ 拒收 1）/)
   assert.match(withPressure.detailText, /工作目录 48\.0 MiB \/ 480\.0 MiB/)
+
+  const withQuarantineCorrupt = formatAgentResourceSummary({
+    factor: 1,
+    reason: 'normal',
+    sampling_ok: true,
+    quarantine_reconcile: { scanned_objects: 3, review_required: 1, corrupt_meta: 1, promoted_active: 0, rolled_back_prepared: 0 },
+  })
+  assert.equal(withQuarantineCorrupt.tagType, 'danger')
+  assert.match(withQuarantineCorrupt.detailText, /隔离对账待人工复核 1 \/ 损坏元数据 1/)
 })

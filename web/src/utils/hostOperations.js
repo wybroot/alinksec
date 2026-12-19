@@ -114,6 +114,19 @@ export function formatAgentResourceSummary(resource) {
     const limitPart = Number(workdirUsage.hard_limit_bytes || 0) > 0 ? ` / ${fmtMiB(workdirUsage.hard_limit_bytes)}` : ''
     extraParts.push(`工作目录 ${fmtMiB(workdirUsage.total_bytes)}${limitPart}${rejects > 0 ? `（超预算拒收 ${rejects}）` : ''}`)
   }
+  const quarantineReconcile = resource.quarantine_reconcile && typeof resource.quarantine_reconcile === 'object' ? resource.quarantine_reconcile : null
+  if (quarantineReconcile) {
+    const reviewReq = Number(quarantineReconcile.review_required || 0)
+    const corruptMeta = Number(quarantineReconcile.corrupt_meta || 0)
+    const repaired = Number(quarantineReconcile.promoted_active || 0) + Number(quarantineReconcile.rolled_back_prepared || 0)
+    if (reviewReq > 0 || corruptMeta > 0) {
+      extraParts.push(`隔离对账待人工复核 ${reviewReq} / 损坏元数据 ${corruptMeta}`)
+      if (corruptMeta > 0) tagType = 'danger'
+      else storagePressure = true
+    } else if (repaired > 0) {
+      extraParts.push(`隔离对账自动修复 ${repaired}`)
+    }
+  }
   if (storagePressure && tagType === 'success') {
     tagType = 'warning'
   }
