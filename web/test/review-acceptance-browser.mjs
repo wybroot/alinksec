@@ -372,6 +372,18 @@ try {
         assetFreshness: [
           { category: 'ports', title: '监听端口', onlineHosts: 2, complete: 1, partial: 0, failed: 1, stale: 1, unobserved: 0, queryError: '' },
         ],
+        agentRuntimeHealth: {
+          status: 'degraded',
+          onlineHosts: 2,
+          observedHosts: 2,
+          backoffHosts: 0,
+          manualPausedHosts: 1,
+          queuePressureHosts: 0,
+          workdirPressureHosts: 0,
+          quarantineReviewHosts: 1,
+          quarantineCorruptHosts: 0,
+          queryError: '',
+        },
       })
     }
     if (method === 'GET' && path === '/api/ops/health/dispatch') {
@@ -831,7 +843,9 @@ try {
   await expect(healthPane).toContainText('Agent 身份与证书到期')
   await expect(healthPane).toContainText('全网资产采集健康度')
   await expect(healthPane).toContainText('监听端口')
-  checks.push('bkl-013-017-031-043-platform-health-engines-latency-certs-and-assets')
+  await expect(healthPane).toContainText('Agent 运行态、本地队列与隔离对账健康')
+  await expect(healthPane).toContainText('隔离待复核 1')
+  checks.push('bkl-013-017-031-043-048-platform-health-engines-latency-certs-assets-and-agent-runtime')
 
   // 4. BKL-004: Alerts process binary capture captured vs failed dialogs + central vault pull
   await page.goto(`${base}/alerts`)
