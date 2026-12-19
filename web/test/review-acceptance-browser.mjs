@@ -357,6 +357,7 @@ try {
         externalWatchdogRequired: true,
         checks: {
           database: { title: '数据库', status: 'ok', summary: '正常', reason: 'ok', runbook: '—' },
+          certificates: { title: 'Agent 身份与证书到期', status: 'degraded', summary: '已到期 0 台 · 7日内到期 0 台 · 30日内到期 1 台', reason: 'agent_cert_expiring_30d', runbook: '触发在线换证' },
         },
         optionalEngines: [
           { engine: 'clamav', title: 'ClamAV 病毒引擎', defaultEnabled: false, totalHosts: 2, ready: 1, running: 0, disabled: 1, unavailable: 0, stale: 0, unsupported: 0, offline: 0, deliveryBoundary: '需独立部署 clamd' },
@@ -366,6 +367,9 @@ try {
         latencyTelemetry: [
           { key: 'command_dispatch_to_ack', title: '指令下发→Agent回执', boundary: '起点：服务端向在线通道发出指令；终点：Agent ACK 到达服务端。', targetReferenceMs: 1000, sampleCount: 12, windowSamples: 12, excludedSamples: 1, p50Ms: 120, p95Ms: 240, p99Ms: 480, maxMs: 480, status: 'within_target' },
           { key: 'alert_event_to_ingest', title: '安全事件产生→平台入库', boundary: '起点：Agent event_ts；终点：服务端 t_alert 入库。', targetReferenceMs: 5000, sampleCount: 0, windowSamples: 0, excludedSamples: 0, p50Ms: null, p95Ms: null, p99Ms: null, maxMs: null, status: 'insufficient_samples' },
+        ],
+        assetFreshness: [
+          { category: 'ports', title: '监听端口', onlineHosts: 2, complete: 1, partial: 0, failed: 1, stale: 1, unobserved: 0, queryError: '' },
         ],
       })
     }
@@ -822,7 +826,10 @@ try {
   await expect(healthPane).toContainText('指令下发→Agent回执')
   await expect(healthPane).toContainText('120 / 240 / 480')
   await expect(healthPane).toContainText('样本不足')
-  checks.push('bkl-013-and-bkl-043-optional-engines-matrix-and-latency-telemetry')
+  await expect(healthPane).toContainText('Agent 身份与证书到期')
+  await expect(healthPane).toContainText('全网资产采集健康度')
+  await expect(healthPane).toContainText('监听端口')
+  checks.push('bkl-013-017-031-043-platform-health-engines-latency-certs-and-assets')
 
   // 4. BKL-004: Alerts process binary capture captured vs failed dialogs + central vault pull
   await page.goto(`${base}/alerts`)

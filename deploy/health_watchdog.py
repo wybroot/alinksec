@@ -192,14 +192,28 @@ def check_platform_http(base_url, ca_cert=None, resolve_host=None, timeout=10, o
             )
             parsed = json.loads(body)
             if status == 200 and parsed.get('code') == 0 and isinstance(parsed.get('data'), dict):
-                overall = str(parsed['data'].get('overall', 'critical'))
+                data = parsed['data']
+                overall = str(data.get('overall', 'critical'))
                 if overall not in STATUS_RANK:
                     overall = 'critical'
-                checks['platform_ops'] = {
+                failing_domains = []
+                server_checks = data.get('checks')
+                if isinstance(server_checks, dict):
+                    for key, item in server_checks.items():
+                        if isinstance(item, dict) and str(item.get('status', '')) in ('degraded', 'critical'):
+                            sub_reason = str(item.get('reason') or item.get('status'))
+                            failing_domains.append(f'{key}({sub_reason})')
+                reason = f'server_ops_{overall}'
+                if failing_domains and overall != 'ok':
+                    reason = f'{reason}:' + ','.join(failing_domains[:5])
+                entry = {
                     'status': overall,
-                    'reason': f'server_ops_{overall}',
+                    'reason': reason,
                     'httpStatus': status,
                 }
+                if failing_domains:
+                    entry['failingDomains'] = failing_domains
+                checks['platform_ops'] = entry
             else:
                 checks['platform_ops'] = {'status': 'critical', 'reason': f'ops_api_http_{status}', 'httpStatus': status}
         except Exception as exc:

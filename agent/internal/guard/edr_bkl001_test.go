@@ -10,9 +10,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/shirou/gopsutil/v3/process"
 
 	"github.com/alinksec/alinksec-agent/internal/config"
 	"github.com/alinksec/alinksec-agent/internal/proctrace"
@@ -113,6 +116,17 @@ func TestBKL001_EventDrivenDetectionAndDedupWithPolling(t *testing.T) {
 		}
 		_ = cmd.Wait()
 	}()
+
+	// Wait until the child's execve cmdline is visible in /proc (matching real PROC_EVENT_EXEC timing).
+	waitDeadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(waitDeadline) {
+		if p, err := process.NewProcess(int32(cmd.Process.Pid)); err == nil {
+			if cl, err := p.Cmdline(); err == nil && strings.Contains(cl, "TestBKL001HelperProcess") {
+				break
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 
 	g.handleProcessEvent(proctrace.Event{
 		PID:       int32(cmd.Process.Pid),

@@ -184,4 +184,7 @@ test('BKL-043 PlatformHealthPanel surfaces explicit end-to-end latency SLO telem
   assert.equal(healthVue.includes('latencyTelemetry'), true)
   assert.equal(healthVue.includes('insufficient_samples'), true)
   assert.equal(healthVue.includes('样本不足'), true)
+  assert.equal(healthVue.includes("'certificates'"), true)
+  assert.equal(healthVue.includes('全网资产采集健康度'), true)
+  assert.equal(healthVue.includes('assetFreshness'), true)
 })
