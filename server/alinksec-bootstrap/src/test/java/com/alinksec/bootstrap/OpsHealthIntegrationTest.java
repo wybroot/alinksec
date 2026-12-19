@@ -19,6 +19,7 @@ import com.alinksec.service.config.DatabaseDialect;
 import com.alinksec.service.library.LibraryProperties;
 import com.alinksec.service.metrics.MetricsForwarder;
 import com.alinksec.service.notify.NotifyService;
+import com.alinksec.service.ops.LatencyTelemetryService;
 import com.alinksec.service.ops.OpsHealthProperties;
 import com.alinksec.service.ops.PlatformHealthService;
 import com.alinksec.service.protect.EngineStatusService;
@@ -425,12 +426,77 @@ class OpsHealthIntegrationTest {
 
         mvc.perform(get("/api/ops/health/prometheus").header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
-                .andExpect(content().string(org.hamcrest.Matchers.containsString("alinksec_platform_health_overall 0")));
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("alinksec_platform_health_overall 0")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("alinksec_platform_latency_p95_ms{metric=\"command_dispatch_to_ack\"}")));
 
         Integer auditCount = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM t_audit_log WHERE action = 'ops_health_check' AND critical = TRUE",
                 Integer.class);
         assertNotNull(auditCount);
         assertTrue(auditCount >= 1);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void bkl043LatencyTelemetryReportsPercentilesAndExcludesOfflineAndClockSkew() {
+        Instant fixedNow = Instant.parse("2026-12-19T12:00:00Z");
+        Clock fixedClock = Clock.fixed(fixedNow, ZoneOffset.UTC);
+        LatencyTelemetryService telemetry = new LatencyTelemetryService(fixedClock);
+
+        // 0 samples -> insufficient_samples and null percentiles (never fabricated).
+        List<Map<String, Object>> emptySnap = telemetry.snapshot();
+        assertEquals(3, emptySnap.size());
+        assertEquals("insufficient_samples", emptySnap.get(0).get("status"));
+        assertNull(emptySnap.get(0).get("p95Ms"));
+
+        // Live command dispatch -> ack samples plus out-of-range excluded samples.
+        telemetry.recordCommandLatencyMs(120);
+        telemetry.recordCommandLatencyMs(240);
+        telemetry.recordCommandLatencyMs(480);
+        telemetry.recordCommandLatencyMs(-5);
+        telemetry.recordCommandLatencyMs(90_000);
+
+        // Live alert event -> ingest samples plus offline replay (>300s) and negative clock skew.
+        telemetry.recordSecurityEvent("process", fixedNow.toEpochMilli() - 350, "{}");
+        telemetry.recordSecurityEvent("decoy_tamper", fixedNow.toEpochMilli() - 1200, "{\"response_latency_ms\":850}");
+        telemetry.recordSecurityEvent("process", fixedNow.toEpochMilli() - 600_000, "{}"); // offline replay
+        telemetry.recordSecurityEvent("process", fixedNow.toEpochMilli() + 15_000, "{}");  // clock skew
+
+        PlatformHealthService.DiskProbe okDisk = paths -> List.of(
+                new PlatformHealthService.DiskStoreUsage(root.toString(), "test-disk", 10_000_000_000L, 6_000_000_000L, 40, 5722L, "")
+        );
+        BusinessReadiness readiness = mock(BusinessReadiness.class);
+        when(readiness.ready()).thenReturn(true);
+        PlatformHealthService svc = buildService(readiness, new AuditService(jdbc), okDisk, fixedClock);
+        svc.setLatencyTelemetry(telemetry);
+
+        Map<String, Object> health = svc.snapshot();
+        List<Map<String, Object>> lat = (List<Map<String, Object>>) health.get("latencyTelemetry");
+        assertNotNull(lat);
+        assertEquals(3, lat.size());
+
+        Map<String, Object> cmd = lat.get(0);
+        assertEquals("command_dispatch_to_ack", cmd.get("key"));
+        assertEquals(3L, cmd.get("sampleCount"));
+        assertEquals(2L, cmd.get("excludedSamples"));
+        assertEquals("within_target", cmd.get("status"));
+        assertEquals(240L, cmd.get("p50Ms"));
+        assertEquals(480L, cmd.get("p95Ms"));
+
+        Map<String, Object> alert = lat.get(1);
+        assertEquals("alert_event_to_ingest", alert.get("key"));
+        assertEquals(2L, alert.get("sampleCount"));
+        assertEquals(2L, alert.get("excludedSamples"));
+        assertEquals("within_target", alert.get("status"));
+
+        Map<String, Object> decoy = lat.get(2);
+        assertEquals("decoy_local_response", decoy.get("key"));
+        assertEquals(1L, decoy.get("sampleCount"));
+        assertEquals(850L, decoy.get("p95Ms"));
+        assertEquals("within_target", decoy.get("status"));
+
+        String prom = svc.prometheusMetrics();
+        assertTrue(prom.contains("alinksec_platform_latency_p95_ms{metric=\"command_dispatch_to_ack\"} 480"));
+        assertTrue(prom.contains("alinksec_platform_latency_excluded_samples{metric=\"alert_event_to_ingest\"} 2"));
     }
 }

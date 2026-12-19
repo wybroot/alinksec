@@ -336,6 +336,17 @@ try {
         { agent_id: 'agent-stale', hostname: 'stale-hb-host', os_type: 1, status: 1, evidence_contract: 1, last_heartbeat: new Date(Date.now() - 180_000).toISOString() },
       ])
     }
+    if (method === 'GET' && path === '/api/evidence/targets/agent-fresh/samples') return ok([])
+    if (method === 'GET' && path === '/api/evidence/targets/agent-fresh/process-samples') {
+      return ok([
+        { id: 501, title: 'EDR 挖矿进程命中', capture_id: 'aabbccddeeff00112233445566778899', path: '/tmp/xmrig', sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', size: 51200 },
+      ])
+    }
+    if (method === 'POST' && path === '/api/evidence') {
+      const body = req.postDataJSON()
+      posts.push({ path, body })
+      return ok({ id: '11111111-1111-4111-8111-111111111111', agent_id: body.agentId, kind: body.kind, state: 'pending', reason: body.reason, created_at: Date.now() })
+    }
     if (method === 'GET' && path === '/api/ops/health') {
       return ok({
         checkedAt: new Date().toISOString(),
@@ -349,6 +360,10 @@ try {
           { engine: 'clamav', title: 'ClamAV 病毒引擎', defaultEnabled: false, totalHosts: 2, ready: 1, running: 0, disabled: 1, unavailable: 0, stale: 0, unsupported: 0, offline: 0, deliveryBoundary: '需独立部署 clamd' },
           { engine: 'yara', title: '原生 YARA 规则引擎', defaultEnabled: false, totalHosts: 2, ready: 0, running: 0, disabled: 0, unavailable: 0, stale: 0, unsupported: 2, offline: 0, deliveryBoundary: '需原生构建与审核规则' },
           { engine: 'scap', title: 'SCAP 原生合规解释器', defaultEnabled: false, totalHosts: 2, ready: 1, running: 0, disabled: 0, unavailable: 1, stale: 0, unsupported: 0, offline: 0, deliveryBoundary: '需批准 SCAP 运行时' },
+        ],
+        latencyTelemetry: [
+          { key: 'command_dispatch_to_ack', title: '指令下发→Agent回执', boundary: '起点：服务端向在线通道发出指令；终点：Agent ACK 到达服务端。', targetReferenceMs: 1000, sampleCount: 12, windowSamples: 12, excludedSamples: 1, p50Ms: 120, p95Ms: 240, p99Ms: 480, maxMs: 480, status: 'within_target' },
+          { key: 'alert_event_to_ingest', title: '安全事件产生→平台入库', boundary: '起点：Agent event_ts；终点：服务端 t_alert 入库。', targetReferenceMs: 5000, sampleCount: 0, windowSamples: 0, excludedSamples: 0, p50Ms: null, p95Ms: null, p99Ms: null, maxMs: null, status: 'insufficient_samples' },
         ],
       })
     }
@@ -634,6 +649,7 @@ try {
         list: [
           {
             id: 501,
+            agent_id: 'agent-edge-1',
             title: 'EDR 挖矿进程命中（样本已捕获）',
             event_type: 'process',
             severity_level: 4,
@@ -656,6 +672,7 @@ try {
           },
           {
             id: 502,
+            agent_id: 'agent-edge-1',
             title: '短命进程命中（捕获失败）',
             event_type: 'process',
             severity_level: 3,
@@ -784,23 +801,38 @@ try {
   await evPanel.locator('.el-select').nth(0).click()
   await expect(page.getByRole('option', { name: /fresh-host/ })).toBeVisible()
   await expect(page.getByRole('option', { name: /stale-hb-host/ })).toHaveAttribute('aria-disabled', 'true')
+  await page.getByRole('option', { name: /fresh-host/ }).click()
+  await evPanel.locator('.el-select').nth(1).click()
+  await page.getByRole('option', { name: '进程捕获样本', exact: true }).click()
+  await evPanel.locator('.el-select').nth(2).click()
+  await expect(page.getByRole('option', { name: /\/tmp\/xmrig/ })).toBeVisible()
   await page.keyboard.press('Escape')
-  checks.push('rev-024-evidence-target-120s-stale-heartbeat-disabled')
+  checks.push('rev-024-and-bkl-004-evidence-target-120s-clock-and-process-sample-picker')
 
   await page.getByRole('tab', { name: '平台健康', exact: true }).click()
   const healthPane = page.getByRole('tabpanel', { name: '平台健康' })
   await expect(healthPane).toContainText('可选引擎就绪矩阵')
   await expect(healthPane).toContainText('ClamAV 病毒引擎')
   await expect(healthPane).toContainText('原生 YARA 规则引擎')
-  checks.push('bkl-013-optional-engines-readiness-matrix')
+  await expect(healthPane).toContainText('端到端时延观测')
+  await expect(healthPane).toContainText('指令下发→Agent回执')
+  await expect(healthPane).toContainText('120 / 240 / 480')
+  await expect(healthPane).toContainText('样本不足')
+  checks.push('bkl-013-and-bkl-043-optional-engines-matrix-and-latency-telemetry')
 
-  // 4. BKL-004: Alerts process binary capture captured vs failed dialogs
+  // 4. BKL-004: Alerts process binary capture captured vs failed dialogs + central vault pull
   await page.goto(`${base}/alerts`)
   await page.getByRole('button', { name: '查看样本捕获', exact: true }).click()
   const capDlg = page.getByRole('dialog', { name: '进程二进制样本捕获证据' })
   await expect(capDlg).toContainText('已捕获（非破坏性副本）')
   await expect(capDlg).toContainText('aabbccddeeff00112233445566778899')
+  await expect(capDlg.getByRole('button', { name: '拉取至集中取证库', exact: true })).toBeVisible()
   await shot('alerts-binary-capture.png')
+  await capDlg.getByRole('button', { name: '拉取至集中取证库', exact: true }).click()
+  await page.getByRole('button', { name: '发起拉取', exact: true }).click()
+  await expect.poll(() => posts.at(-1)?.path).toBe('/api/evidence')
+  assert.equal(posts.at(-1).body.kind, 'process_sample')
+  assert.equal(posts.at(-1).body.alertId, 501)
   await capDlg.locator('.el-dialog__headerbtn').click()
   await page.getByRole('button', { name: '样本捕获失败', exact: true }).click()
   await expect(capDlg).toContainText('捕获失败（未宣称成功）')

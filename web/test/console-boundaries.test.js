@@ -167,3 +167,21 @@ test('REV-027 weak-password coverage keeps page aligned on pagination failure an
   assert.equal(vue.includes(':current-page="state.page"'), true)
   assert.equal(vue.includes(':disabled="state.stale"'), true)
 })
+
+test('BKL-004 EvidencePanel and Alerts wire process_sample vault on demand without breaking diagnostic payload', () => {
+  const evPanel = readFileSync(resolve(webRoot, 'src/components/EvidencePanel.vue'), 'utf8')
+  assert.equal(evPanel.includes('value="process_sample"'), true)
+  assert.equal(evPanel.includes('fetchEvidenceProcessSamples'), true)
+  assert.equal(evPanel.includes("if (form.kind === 'process_sample' && form.agentId) loadProcessSamples()"), true)
+  const alertsVue = readFileSync(resolve(webRoot, 'src/views/Alerts.vue'), 'utf8')
+  assert.equal(alertsVue.includes('拉取至集中取证库'), true)
+  assert.equal(alertsVue.includes("kind: 'process_sample'"), true)
+})
+
+test('BKL-043 PlatformHealthPanel surfaces explicit end-to-end latency SLO telemetry and sample boundaries', () => {
+  const healthVue = readFileSync(resolve(webRoot, 'src/components/PlatformHealthPanel.vue'), 'utf8')
+  assert.equal(healthVue.includes('端到端时延观测'), true)
+  assert.equal(healthVue.includes('latencyTelemetry'), true)
+  assert.equal(healthVue.includes('insufficient_samples'), true)
+  assert.equal(healthVue.includes('样本不足'), true)
+})

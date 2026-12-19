@@ -51,14 +51,18 @@
         <el-descriptions-item v-if="captureDlg.detail.binary_capture.evidence_key" label="证据索引"><span class="mono">{{ captureDlg.detail.binary_capture.evidence_key }}</span></el-descriptions-item>
         <el-descriptions-item v-if="captureDlg.detail.binary_capture.reason" label="失败原因">{{ captureDlg.detail.binary_capture.reason }}</el-descriptions-item>
       </el-descriptions>
+      <div v-if="isAdmin && captureDlg?.detail?.binary_capture?.status === 'captured' && captureDlg.agentId" style="margin-top:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+        <el-button v-if="Number(captureDlg.detail.binary_capture.size_bytes || 0) <= 1048576" type="primary" size="small" :loading="pullingSample" @click="pullProcessSample(captureDlg)">拉取至集中取证库</el-button>
+        <span v-else style="font-size:12px;color:#64748b">样本超过 1 MiB 集中取证上限，请按宿主受控流程线下提取。</span>
+      </div>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
-import { fetchAlertPage, getUser, handleAlert } from '../api'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { collectEvidence, fetchAlertPage, getUser, handleAlert } from '../api'
 import { sevType, sevLabel } from '../utils/format'
 import RansomAttribution from '../components/RansomAttribution.vue'
 
@@ -67,7 +71,9 @@ const alerts = ref([])
 const tab = ref('all')
 const evidence = ref(null)
 const captureDlg = ref(null)
+const pullingSample = ref(false)
 const readOnly = getUser()?.role === 'viewer'
+const isAdmin = getUser()?.role === 'admin'
 const loadError = ref('')
 const page=ref(1), total=ref(0)
 let generation=0
@@ -95,6 +101,25 @@ const handle = async (row, remark) => {
     await load()
   } finally {
     row._busy = false
+  }
+}
+
+const pullProcessSample = async (row) => {
+  if (!row?.agentId || !row?.id) return
+  try {
+    const { value } = await ElMessageBox.prompt('填写拉取用途（1 至 256 字），样本将以 SHA-256 绑定写入集中取证库（≤1 MiB）。', '拉取进程样本至集中取证库', {
+      confirmButtonText: '发起拉取',
+      cancelButtonText: '取消',
+      inputValue: `排查进程样本 ${row.detail?.binary_capture?.capture_id || row.id}`,
+      inputValidator: v => (!!v?.trim() && v.trim().length <= 256) || '请填写 1 至 256 字用途',
+    })
+    pullingSample.value = true
+    await collectEvidence({ agentId: row.agentId, kind: 'process_sample', findingId: null, alertId: row.id, reason: value.trim() })
+    msg('已提交集中取证拉取请求，请在「系统管理 → 集中取证」查看与下载')
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage({ message: e?.message || '拉取请求失败', type: 'error' })
+  } finally {
+    pullingSample.value = false
   }
 }
 

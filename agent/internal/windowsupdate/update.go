@@ -70,9 +70,9 @@ type Outcome struct {
 	Error          string `json:"error"`
 }
 type response struct {
-	Snapshot
-	Outcome
-	Update *Update `json:"update,omitempty"`
+	Snapshot Snapshot
+	Outcome  Outcome
+	Update   *Update `json:"update,omitempty"`
 }
 type runner func(context.Context, Request) (response, error)
 type record struct {

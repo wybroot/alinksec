@@ -1,6 +1,8 @@
 package guard
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/alinksec/alinksec-agent/internal/config"
@@ -150,5 +153,49 @@ func TestExitedShortLivedProcessNeverClaimsCaptured(t *testing.T) {
 	}
 	if st := g.ProcessMonitorStats(); st.CapturesFailed != 1 || st.CapturesSucceeded != 0 {
 		t.Fatalf("expected CapturesFailed=1 CapturesSucceeded=0, got %+v", st)
+	}
+}
+
+func TestBKL004_ExportProcessSampleStrictVerificationAndNonDestructive(t *testing.T) {
+	workDir := t.TempDir()
+	binDir := t.TempDir()
+	samplePath := filepath.Join(binDir, "miner-sample.bin")
+	payload := []byte("ELF-harmless-process-binary-fixture-for-evidence-export")
+	if err := os.WriteFile(samplePath, payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(payload)
+	wantHash := hex.EncodeToString(sum[:])
+
+	obs := processObservation{pid: 8123, created: 1734500000456, exe: samplePath}
+	res := captureProcessBinarySample(workDir, obs, wantHash, 1<<20, func(int32, int64, string) error { return nil })
+	if res.Status != "captured" || res.CaptureID == "" {
+		t.Fatalf("capture failed: %+v", res)
+	}
+
+	got, err := ExportProcessSample(context.Background(), workDir, samplePath, res.CaptureID, wantHash, 1<<20)
+	if err != nil {
+		t.Fatalf("ExportProcessSample failed: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("exported bytes mismatch: got %d want %d", len(got), len(payload))
+	}
+	// Non-destructive: local captured copy must remain intact after export.
+	if _, err := os.Stat(filepath.Join(workDir, "evidence", processCaptureSubdir, res.CaptureID+".bin")); err != nil {
+		t.Fatalf("local captured binary must remain after export: %v", err)
+	}
+
+	// Reject wrong digest, wrong original path, oversized limit, or invalid ID.
+	if _, err := ExportProcessSample(context.Background(), workDir, samplePath, res.CaptureID, strings.Repeat("0", 64), 1<<20); err == nil {
+		t.Fatal("expected error for mismatched digest")
+	}
+	if _, err := ExportProcessSample(context.Background(), workDir, filepath.Join(binDir, "other.bin"), res.CaptureID, wantHash, 1<<20); err == nil {
+		t.Fatal("expected error for mismatched exe path")
+	}
+	if _, err := ExportProcessSample(context.Background(), workDir, samplePath, res.CaptureID, wantHash, int64(len(payload)-1)); err == nil {
+		t.Fatal("expected error when sample exceeds maxBytes")
+	}
+	if _, err := ExportProcessSample(context.Background(), workDir, samplePath, "../escape", wantHash, 1<<20); err == nil {
+		t.Fatal("expected error for invalid capture ID")
 	}
 }

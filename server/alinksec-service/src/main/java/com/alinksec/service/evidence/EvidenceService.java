@@ -47,7 +47,9 @@ public class EvidenceService {
     private int retentionDays() { return retention == null ? 30 : retention.getEvidenceRetentionDays(); }
     private int maxRequests() { return retention == null ? MAX_REQUESTS : retention.getEvidenceMaxRequests(); }
     private long maxStoredBytes() { return retention == null ? MAX_STORED_BYTES : retention.getEvidenceMaxStoredBytes(); }
-    public record Request(String agentId,String kind,Long findingId,String reason){}
+    public record Request(String agentId,String kind,Long findingId,Long alertId,String reason){
+        public Request(String agentId,String kind,Long findingId,String reason){this(agentId,kind,findingId,null,reason);}
+    }
     public record Download(byte[] bytes,String sha256,String filename){}
     public static void admin(JdbcTemplate jdbc,Long actor) {
         if(actor==null || actor<=0 || jdbc.update("UPDATE t_user SET status=status WHERE id=? AND status=1",actor)!=1
@@ -75,15 +77,62 @@ public class EvidenceService {
         if(agent==null || agent.length()>64)throw new IllegalArgumentException("主机标识无效");
         return tx.execute(s->{admin(jdbc,actor);return jdbc.queryForList("SELECT f.id,f.path,f.sha256,f.size,f.quarantine_id,f.created_at FROM t_virus_finding f JOIN t_agent a ON a.agent_id=f.agent_id WHERE f.agent_id=? AND a.deleted=false AND a.status<>4 AND f.status=1 AND f.quarantine_id<>'' ORDER BY f.id DESC LIMIT 200",agent);});
     }
+    public List<Map<String,Object>> processSamples(String agent,Long actor) {
+        if(agent==null || agent.length()>64)throw new IllegalArgumentException("主机标识无效");
+        return tx.execute(s->{
+            admin(jdbc,actor);
+            var rows = jdbc.queryForList(
+                    "SELECT al.id,al.title,al.detail,al.last_time FROM t_alert al JOIN t_agent a ON a.agent_id=al.agent_id WHERE al.agent_id=? AND a.deleted=false AND a.status<>4 AND al.event_type='process' ORDER BY al.id DESC LIMIT 200",
+                    agent);
+            List<Map<String,Object>> out = new ArrayList<>();
+            for (var row : rows) {
+                var parsed = parseProcessSample(row.get("detail"));
+                if (parsed == null) continue;
+                Map<String,Object> item = new LinkedHashMap<>();
+                item.put("id", row.get("id"));
+                item.put("title", row.get("title"));
+                item.put("capture_id", parsed.captureId());
+                item.put("path", parsed.exePath());
+                item.put("sha256", parsed.sha256());
+                item.put("size", parsed.sizeBytes());
+                item.put("evidence_key", parsed.evidenceKey());
+                item.put("created_at", row.get("last_time"));
+                out.add(item);
+            }
+            return out;
+        });
+    }
+    private record ParsedProcessSample(String captureId, String exePath, String sha256, long sizeBytes, String evidenceKey) {}
+    private static ParsedProcessSample parseProcessSample(Object rawDetail) {
+        String detail = Objects.toString(rawDetail, "");
+        if (detail.isBlank()) return null;
+        try {
+            var root = com.alinksec.common.util.JsonUtils.read(detail);
+            var bc = root == null ? null : root.path("binary_capture");
+            if (bc == null || !bc.isObject() || !"captured".equals(bc.path("status").asText(""))) return null;
+            String captureId = bc.path("capture_id").asText("");
+            String exePath = bc.path("exe_path").asText("");
+            String sha256 = bc.path("sha256").asText("");
+            long sizeBytes = bc.path("size_bytes").asLong(-1L);
+            String evidenceKey = bc.path("evidence_key").asText("");
+            if (!captureId.matches("[0-9a-f]{32}") || !sha256.matches("[0-9a-f]{64}")
+                    || exePath.isBlank() || exePath.length() > 4096 || sizeBytes < 0) {
+                return null;
+            }
+            return new ParsedProcessSample(captureId, exePath, sha256, sizeBytes, evidenceKey);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
     public List<Map<String,Object>> history(Long actor) {
         return tx.execute(s->{admin(jdbc,actor);gate(jdbc);clean(System.currentTimeMillis());return jdbc.queryForList("SELECT "+COLUMNS+" FROM t_evidence_request ORDER BY created_at DESC,id DESC LIMIT "+maxRequests());});
     }
     public Map<String,Object> create(Request body,Long actor) {
         if(body==null || body.agentId()==null || body.agentId().isBlank() || body.agentId().length()>64
-                || !Set.of("diagnostic","quarantine_sample").contains(body.kind()==null?"":body.kind())
+                || !Set.of("diagnostic","quarantine_sample","process_sample").contains(body.kind()==null?"":body.kind())
                 || body.reason()==null || body.reason().isBlank() || body.reason().length()>256
                 || body.reason().codePoints().anyMatch(Character::isISOControl))throw new IllegalArgumentException("请选择主机、采集类型并填写 1 至 256 字用途");
-        if(body.kind().equals("diagnostic") && body.findingId()!=null)throw new IllegalArgumentException("诊断包不能指定样本");
+        if(body.kind().equals("diagnostic") && (body.findingId()!=null || body.alertId()!=null))throw new IllegalArgumentException("诊断包不能指定样本");
         return tx.execute(s->{
             admin(jdbc,actor);gate(jdbc);long now=System.currentTimeMillis();clean(now);
             int cap = maxRequests();
@@ -92,6 +141,7 @@ public class EvidenceService {
                     body.agentId(),database.timestampBefore(Duration.ofMinutes(2)))!=1)throw new IllegalArgumentException("需要最近在线且支持取证协议的 Linux／Windows Agent");
             if(jdbc.queryForObject("SELECT COUNT(*) FROM t_evidence_request WHERE agent_id=? AND state='pending'",Integer.class,body.agentId())>0)throw new IllegalArgumentException("该主机已有待完成取证");
             String capture="",path="",digest="";
+            Long findingRef = null;
             if(body.kind().equals("quarantine_sample")) {
                 if(body.findingId()==null)throw new IllegalArgumentException("请选择已隔离样本");
                 var found=jdbc.queryForList("SELECT * FROM t_virus_finding WHERE id=? AND agent_id=? AND status=1",body.findingId(),body.agentId());
@@ -99,15 +149,26 @@ public class EvidenceService {
                 var sample=found.getFirst();capture=Objects.toString(sample.get("quarantine_id"),"");path=Objects.toString(sample.get("path"),"");digest=Objects.toString(sample.get("sha256"),"");
                 if(!capture.matches("[0-9a-f]{32}") || !digest.matches("[0-9a-f]{64}") || path.isBlank() || path.length()>4096
                         || !(sample.get("size") instanceof Number size) || size.longValue()<0 || size.longValue()>MAX_BYTES)throw new IllegalArgumentException("样本缺少有效捕获身份或超过 1 MiB 上限");
+                findingRef = body.findingId();
+            } else if(body.kind().equals("process_sample")) {
+                if(body.alertId()==null)throw new IllegalArgumentException("请选择已捕获的进程样本告警");
+                var found=jdbc.queryForList("SELECT id, detail FROM t_alert WHERE id=? AND agent_id=? AND event_type='process'",body.alertId(),body.agentId());
+                if(found.size()!=1)throw new IllegalArgumentException("进程样本告警不存在或不属于该主机");
+                var parsed = parseProcessSample(found.getFirst().get("detail"));
+                if(parsed == null || parsed.sizeBytes() > MAX_BYTES)throw new IllegalArgumentException("进程样本缺少有效捕获身份或超过 1 MiB 集中取证上限");
+                capture = parsed.captureId();
+                path = parsed.exePath();
+                digest = parsed.sha256();
             }
             String key=UUID.randomUUID().toString();long deadline=now+Duration.ofMinutes(10).toMillis();
             jdbc.update("INSERT INTO t_evidence_request(id,agent_id,kind,finding_id,quarantine_id,original_path,expected_sha256,reason,actor,created_at,deadline,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                    key,body.agentId(),body.kind(),body.findingId(),capture,path,digest,body.reason().trim(),actor,now,deadline,now+Duration.ofDays(retentionDays()).toMillis());
+                    key,body.agentId(),body.kind(),findingRef,capture,path,digest,body.reason().trim(),actor,now,deadline,now+Duration.ofDays(retentionDays()).toMillis());
             String command=commands.dispatchAfterCommit(body.agentId(),Command.newBuilder().setEvidenceCollect(CmdEvidenceCollect.newBuilder()
                     .setRequestId(key).setExecutionContract(1).setKind(body.kind()).setQuarantineId(capture).setOriginalPath(path).setExpectedSha256(digest).setDeadline(deadline)),actor);
             jdbc.update("UPDATE t_evidence_request SET command_id=? WHERE id=?",command,key);
             auditInTx(actor, "POST", "/api/evidence", "evidence_create", key, command,
-                    "kind=" + body.kind() + ",agent=" + body.agentId());
+                    "kind=" + body.kind() + ",agent=" + body.agentId()
+                            + (body.alertId() != null ? ",alertId=" + body.alertId() : ""));
             return jdbc.queryForMap("SELECT "+COLUMNS+" FROM t_evidence_request WHERE id=?",key);
         });
     }
@@ -132,7 +193,7 @@ public class EvidenceService {
             }
             byte[] bytes=result.getContent().toByteArray();String hash=sha(bytes);
             if(!hash.equals(result.getSha256()))throw new IllegalArgumentException("取证内容摘要不匹配");
-            if(result.getKind().equals("quarantine_sample") && !hash.equals(row.get("expected_sha256")))throw new IllegalArgumentException("样本与请求时捕获身份不符");
+            if((result.getKind().equals("quarantine_sample") || result.getKind().equals("process_sample")) && !hash.equals(row.get("expected_sha256")))throw new IllegalArgumentException("样本与请求时捕获身份不符");
             if(result.getKind().equals("diagnostic"))diagnostic(bytes,result.getRequestId(),agent);
             long stored=jdbc.queryForObject("SELECT COALESCE(SUM(size_bytes),0) FROM t_evidence_request",Long.class);
             if(stored+bytes.length>maxStoredBytes()) {jdbc.update("UPDATE t_evidence_request SET state='failed',error_code='storage_quota_exceeded',received_at=? WHERE id=?",now,result.getRequestId());return;}
@@ -165,7 +226,12 @@ public class EvidenceService {
             jdbc.update("UPDATE t_evidence_request SET download_count=download_count+1,last_download_by=?,last_download_at=? WHERE id=?",actor,System.currentTimeMillis(),key);
             auditInTx(actor, "GET", "/api/evidence/" + key + "/download", "evidence_download", key, null,
                     "kind=" + row.get("kind"));
-            return new Download(bytes,hash,"alinksec-"+key+(row.get("kind").equals("diagnostic")?"-diagnostic.zip":"-quarantine.sample.bin"));
+            String suffix = switch (String.valueOf(row.get("kind"))) {
+                case "diagnostic" -> "-diagnostic.zip";
+                case "process_sample" -> "-process.sample.bin";
+                default -> "-quarantine.sample.bin";
+            };
+            return new Download(bytes,hash,"alinksec-"+key+suffix);
         });
     }
     public void delete(String key,Long actor) {
