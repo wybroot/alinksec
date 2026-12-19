@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory(prefix='alinksec-operations-ci-') as directory:
     def sql(statement):
         if mode == 'sqlite':
             return ops.run(deployment.compose + ['--profile', 'maintenance', 'run', '--rm', '-T', '--no-deps',
-                'sqlite-maintenance', '/data/alinksec.db', statement]).strip()
+                'sqlite-maintenance', '-cmd', '.timeout 10000', '/data/alinksec.db', statement]).strip()
         owner, database = deployment.pg_settings()
         return deployment.pg('psql', '-X', '-U', owner, '--dbname', database,
                              '-v', 'ON_ERROR_STOP=1', '-Atc', statement).strip()

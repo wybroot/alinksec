@@ -44,6 +44,32 @@
         <el-table-column prop="runbook" label="处置建议" min-width="260" show-overflow-tooltip />
       </el-table>
 
+      <div v-if="optionalEngines.length" class="dispatch-section" aria-label="可选引擎就绪矩阵">
+        <div class="dispatch-header">
+          <div>
+            <h4>可选引擎就绪矩阵（ClamAV / 原生 YARA / SCAP）</h4>
+            <p class="hint">可选引擎默认不随基础成品开箱启用；仅状态为“就绪/运行中”的主机具备对应能力，其余主机明确视为未覆盖。</p>
+          </div>
+        </div>
+        <el-table :data="optionalEngines" stripe size="small" empty-text="暂无可选引擎状态">
+          <el-table-column prop="title" label="可选引擎" min-width="150" />
+          <el-table-column prop="totalHosts" label="纳管主机" width="85" />
+          <el-table-column label="就绪 / 运行中" width="110">
+            <template #default="{ row }">
+              <el-tag size="small" :type="Number(row.ready || 0) + Number(row.running || 0) > 0 ? 'success' : 'info'">
+                {{ Number(row.ready || 0) + Number(row.running || 0) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="disabled" label="未启用" width="75" />
+          <el-table-column prop="unavailable" label="不可用" width="75" />
+          <el-table-column prop="stale" label="过期" width="70" />
+          <el-table-column prop="unsupported" label="未构建/不支持" width="115" />
+          <el-table-column prop="offline" label="离线" width="70" />
+          <el-table-column prop="deliveryBoundary" label="交付与覆盖边界" min-width="260" show-overflow-tooltip />
+        </el-table>
+      </div>
+
       <div class="dispatch-section" aria-label="指令分批调度与节流">
         <div class="dispatch-header">
           <div>
@@ -179,6 +205,7 @@ const rows = computed(() => {
     .map(key => checks[key])
     .filter(Boolean)
 })
+const optionalEngines = computed(() => Array.isArray(data.value?.optionalEngines) ? data.value.optionalEngines : [])
 
 const retentionDomains = computed(() => retentionData.value?.domains || [])
 const retentionRuns = computed(() => retentionData.value?.runs || [])

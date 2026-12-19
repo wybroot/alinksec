@@ -84,11 +84,28 @@ class BaselinePackageIntegrationTest {
             assertEquals(total, ((Map<?,?>) profile.get("counts")).get("pending"));
             assertEquals(0, ((Map<?,?>) profile.get("counts")).get("pass"));
             assertEquals(false, profile.get("complete"));
+            @SuppressWarnings("unchecked") var evSummary = (Map<String, Object>) profile.get("evidenceSummary");
+            assertNotNull(evSummary);
+            assertEquals(total, ((Number) evSummary.get("totalControls")).intValue());
+            assertTrue(((Number) evSummary.get("automaticControls")).intValue() > 0);
+            assertTrue(((Number) evSummary.get("manualOnlyControls")).intValue() > 0);
+            assertEquals(evSummary.get("automaticControls"), evSummary.get("automaticPassedControls"));
+            assertEquals(0, ((Number) evSummary.get("reviewedControls")).intValue());
+            assertEquals("automated_config_checks_do_not_replace_runtime_or_manual_evidence", evSummary.get("verificationBoundary"));
+            if (level == 2 && platform.equals("linux")) {
+                var matrix = query.osCoverageMatrix();
+                assertTrue(((Number) matrix.get("published_templates")).intValue() >= 1);
+                assertTrue(((Number) matrix.get("covered_hosts")).intValue() >= 1);
+                assertTrue(((Number) matrix.get("uncovered_hosts")).intValue() >= 1);
+                assertFalse(((List<?>) matrix.get("built_in_scope")).isEmpty());
+            }
             assertTrue(compliance.assessment(task, platform.equals("linux") ? "windows" : "ubuntu").isEmpty());
             String clause = (level == 2 ? "7" : "8") + ".1.4.1.a";
             var decision = new BaselineComplianceService.Decision(template(pkg), clause, 0, "pass", "已核验现场全部账户与有效口令策略", "case:MLPS/identity;sha256="+"a".repeat(64));
             var reviewed = compliance.review(task, agent, decision, 7L).get(0);
             assertEquals(1, ((Map<?,?>) reviewed.get("counts")).get("pass"));
+            @SuppressWarnings("unchecked") var reviewedEv = (Map<String, Object>) reviewed.get("evidenceSummary");
+            assertEquals(1, ((Number) reviewedEv.get("reviewedControls")).intValue());
             assertThrows(IllegalArgumentException.class, () -> compliance.review(task, agent, decision, 8L));
             compliance.review(task, agent, new BaselineComplianceService.Decision(template(pkg), clause, 1, "pending", "现场账户发生变更需要重新核验证据", ""), 8L);
             assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM t_baseline_compliance_review WHERE task_id=?", Integer.class, task));

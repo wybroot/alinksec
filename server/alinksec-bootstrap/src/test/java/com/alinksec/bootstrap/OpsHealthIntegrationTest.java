@@ -358,6 +358,9 @@ class OpsHealthIntegrationTest {
         assertTrue(prom.contains("# TYPE alinksec_platform_health_overall gauge"));
         assertTrue(prom.contains("alinksec_platform_health_check_status{check=\"database\"} 0"));
         assertTrue(prom.contains("alinksec_platform_audit_critical_write_failures_total 1"));
+        assertTrue(prom.contains("alinksec_platform_optional_engine_hosts{engine=\"clamav\",state=\"ready\"}"));
+        assertTrue(prom.contains("alinksec_platform_optional_engine_hosts{engine=\"yara\",state=\"ready\"}"));
+        assertTrue(prom.contains("alinksec_platform_optional_engine_hosts{engine=\"scap\",state=\"ready\"}"));
     }
 
     @Test
@@ -405,7 +408,15 @@ class OpsHealthIntegrationTest {
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.overall").value("ok"))
-                .andExpect(jsonPath("$.data.checks.backup.status").value("external"));
+                .andExpect(jsonPath("$.data.checks.backup.status").value("external"))
+                .andExpect(jsonPath("$.data.optionalEngines.length()").value(3))
+                .andExpect(jsonPath("$.data.optionalEngines[0].engine").value("clamav"))
+                .andExpect(jsonPath("$.data.optionalEngines[0].defaultEnabled").value(false))
+                .andExpect(jsonPath("$.data.optionalEngines[0].queryError").value(""))
+                .andExpect(jsonPath("$.data.optionalEngines[1].engine").value("yara"))
+                .andExpect(jsonPath("$.data.optionalEngines[1].queryError").value(""))
+                .andExpect(jsonPath("$.data.optionalEngines[2].engine").value("scap"))
+                .andExpect(jsonPath("$.data.optionalEngines[2].queryError").value(""));
 
         mvc.perform(post("/api/ops/health/check").header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())

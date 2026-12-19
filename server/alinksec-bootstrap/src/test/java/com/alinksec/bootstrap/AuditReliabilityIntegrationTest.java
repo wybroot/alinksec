@@ -97,6 +97,7 @@ class AuditReliabilityIntegrationTest {
             cfg.setUsername(System.getenv("ALINKSEC_INTEGRATION_PG_USER"));
             cfg.setPassword(System.getenv("ALINKSEC_INTEGRATION_PG_PASSWORD"));
         } else {
+            cfg.addDataSourceProperty("transaction_mode", "IMMEDIATE");
             cfg.addDataSourceProperty("foreign_keys", true);
             cfg.addDataSourceProperty("busy_timeout", 10000);
         }

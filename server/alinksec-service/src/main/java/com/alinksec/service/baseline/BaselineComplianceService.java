@@ -59,6 +59,7 @@ public class BaselineComplianceService {
             var catalog = BaselineComplianceCatalog.catalog(document.path("compliance").path("catalogId").asText());
             var histories = jdbc.queryForList("SELECT * FROM t_baseline_compliance_review WHERE task_id=? AND agent_id=? AND template_id=? ORDER BY revision DESC",
                     taskId, agentId, templateId);
+            int automaticControls = 0, manualOnlyControls = 0, automaticPassed = 0, automaticFailed = 0, automaticError = 0, automaticPending = 0, reviewedControls = 0;
             for (var control : catalog.path("controls")) {
                 String id = control.path("id").asText();
                 JsonNode codes = document.path("compliance").path("controlChecks").path(id);
@@ -76,12 +77,37 @@ public class BaselineComplianceService {
                 var history = histories.stream().filter(h -> id.equals(h.get("control_id"))).toList();
                 String state = automatic.equals("pass") ? history.isEmpty() ? "pending" : (String) history.get(0).get("decision") : automatic;
                 counts.put(state, counts.get(state)+1);
+                String autoStatus = codes.isEmpty() ? "manual" : automatic;
+                if (codes.isEmpty()) {
+                    manualOnlyControls++;
+                } else {
+                    automaticControls++;
+                    switch (autoStatus) {
+                        case "pass" -> automaticPassed++;
+                        case "fail" -> automaticFailed++;
+                        case "error" -> automaticError++;
+                        default -> automaticPending++;
+                    }
+                }
+                if (!history.isEmpty()) reviewedControls++;
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("id", id); row.put("name", control.path("name").asText()); row.put("evidence", control.path("evidence").asText());
-                row.put("checks", checks); row.put("automaticStatus", codes.isEmpty() ? "manual" : automatic);
+                row.put("checks", checks); row.put("automaticStatus", autoStatus);
                 row.put("status", state); row.put("revision", history.isEmpty() ? 0 : history.get(0).get("revision")); row.put("history", history);
                 controls.add(row);
             }
+            Map<String, Object> evidenceSummary = new LinkedHashMap<>();
+            evidenceSummary.put("totalControls", controls.size());
+            evidenceSummary.put("automaticControls", automaticControls);
+            evidenceSummary.put("manualOnlyControls", manualOnlyControls);
+            evidenceSummary.put("automaticPassedControls", automaticPassed);
+            evidenceSummary.put("automaticFailedControls", automaticFailed);
+            evidenceSummary.put("automaticErrorControls", automaticError);
+            evidenceSummary.put("automaticPendingControls", automaticPending);
+            evidenceSummary.put("reviewedControls", reviewedControls);
+            evidenceSummary.put("pendingReviewControls", Math.max(0, controls.size() - reviewedControls));
+            evidenceSummary.put("verificationBoundary", "automated_config_checks_do_not_replace_runtime_or_manual_evidence");
+            coverage.put("evidenceSummary", evidenceSummary);
             coverage.put("controls", controls); coverage.put("counts", counts); coverage.put("templateId", templateId);
             coverage.put("packageId", template.get("package_id")); coverage.put("version", template.get("version")); coverage.put("contentSha256", template.get("content_sha256"));
             coverage.put("complete", counts.get("pending") == 0 && counts.get("error") == 0);
