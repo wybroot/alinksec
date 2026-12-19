@@ -31,20 +31,20 @@ REV-024～027 的历史浏览器复现证据见 [操作与结果](evidence/2026-
 | BKL-020 | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）在主机列表/详情补齐逐主机 `virus_db_version` 与最近特征库更新命令状态/时间，双库测试通过，待审阅复核。 [功能验收](DESIGN-ACCEPTANCE.md#主机详情的版本与资源状态) |
 | BKL-021／022 | OPEN | 原生等保证据在两种 Linux 架构各有 23 项执行异常，Windows Server 2022／2025 各有 2 项。拟交付系统的实际配置与人工证据待验。 [功能验收](DESIGN-ACCEPTANCE.md#合规规则包与-scap-原生核查) |
 | BKL-023 | WAIT_VALIDATION | 三平台已核对受控 Profile 的 SCC 实际输出、回执和历史证据，拟交付 Profile 和探针适用性待验。 [功能验收](DESIGN-ACCEPTANCE.md#合规规则包与-scap-原生核查) |
-| [BKL-026](backlog/BKL-026.md) | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）补齐人工终止进程控制台入口与回执追踪、配置修复派发阶段/超时区分/迟到成功显示（人工封禁 IP 与真实集群交付待后续复核）。 [状态补证](backlog/BKL-026.md#2026-12-11-配置修复回滚超时与迟到结果) |
+| [BKL-026](backlog/BKL-026.md) | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）补齐人工终止进程控制台入口与回执追踪、配置修复派发阶段/超时区分/迟到成功显示，并随 PR #83（`79933d20`，`main` CI `50426203770` 27/27）补齐端到端手动 IP 封禁/解封（`BLOCK_IP`/`UNBLOCK_IP`，Agent Linux/Windows + Server + Console），真实集群/真机演练待复核。 [状态补证](backlog/BKL-026.md#2026-12-11-配置修复回滚超时与迟到结果) |
 | BKL-032 | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）补齐升级批次 `GET /api/upgrade/batches` 及逐主机结果分类（离线待派发/成功/已回退/需人工检查/超时待确认）与版本分布在线标记，真实候选与断电恢复待现场复核。 [功能验收](backlog/BKL-026.md#2026-12-11-升级批次的派发与逐主机结果) |
 | BKL-034 | WAIT_VALIDATION | 双库已核对预置原始日志批次在提交前后中断并重放去重。真实断线期间的源轮转、磁盘满和长时积压仍待按产生、接纳、丢弃、入库与检索数量对账。 [功能验收](DESIGN-ACCEPTANCE.md#来源治理与原始日志) |
 | BKL-039 | IN_PROGRESS | 双库双架构的冷恢复、新部署与中断续跑通过，已核对旧 Agent 身份和会话。跨主机异地实操及实际负载的 RPO／RTO 待验。 [功能验收](DESIGN-ACCEPTANCE.md#集中取证报表与恢复切换) |
 | BKL-040 | NEEDS_DECISION | 完整检查点恢复通过，检查点之间的事务缺少连续回放。需确认允许的数据丢失量和停机时间，以及是否要求 PostgreSQL 连续 WAL 恢复。 [功能验收](DESIGN-ACCEPTANCE.md#集中取证报表与恢复切换) |
 | BKL-041 | WAIT_VALIDATION | 同宿主双副本和依赖重启通过。跨宿主、依赖高可用接入、共享卷与入口切换待验。 [功能验收](DESIGN-ACCEPTANCE.md#集中取证报表与恢复切换) |
-| BKL-045 | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）在主机详情展示 Agent 资源自适应退避倍率、采样状态、内存与单核 CPU 反馈，现场长稳与真实规模待验。 [功能验收](DESIGN-ACCEPTANCE.md#主机详情的版本与资源状态) |
+| BKL-045 | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）与 PR #84（`f3f091bd`）在主机详情展示 Agent 资源自适应退避倍率、采样状态、内存与单核 CPU 反馈、人工暂停采集状态及配置防篡改副本恢复/受阻状态，现场长稳与真实规模待验。 [功能验收](DESIGN-ACCEPTANCE.md#主机详情的版本与资源状态) |
 | BKL-054 | WAIT_VALIDATION | 已核对 v0.0.4 历史发布元数据和精确 CI。后续候选的成品与交付验收单独记账。 [29 项验收总表](DESIGN-ACCEPTANCE.md#29-项验收总表) |
-| BKL-035 | IN_PROGRESS | 单主机处置的操作者与指令可追踪，规则变更审计缺少策略同步批次与命令关联。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |
-| BKL-037 | IN_PROGRESS | PR #73 已合入，SQLite 告警回执与重试集成测试通过。双库已复现测试发送的审计故障，PostgreSQL 的告警回执与重试专项及真实机器人收信待验。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |
+| BKL-035 | IN_PROGRESS | 已随 PR #83（`79933d20`，`main` CI `50426203770` 27/27）补齐规则变更审计与策略同步批次/单条 `policy_sync` 指令双向追溯（`GET /api/protect/policy-syncs` + 双库集成测试 + 审计页查看同步批次弹窗），待审阅复核。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |
+| BKL-037 | IN_PROGRESS | PR #73 与 PR #78（`REV-016`）已合入，`WebhookReceiptIntegrationTest` 已在 SQLite 与 PostgreSQL `schema` CI 中均通过（3/3）；真实机器人收信与现场通道演练待验。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |
 | BKL-027 | IN_PROGRESS | 已经 PR #74 合入 `main`（`5676566cc8349192b3292be4e87e06765905c910`，合并后 `main` CI `47823682587` 27/27 通过）；200/2000 台规模现场压测待续 |
 | BKL-047 | IN_PROGRESS | 已经 PR #75 合入 `main`（`e60505c0034ad60bbb4bac4055c1d5fa7413a968`，合并后 `main` CI `47835136285` 27/27 通过）；全平台八域保留、归档与引用保护等实现及证据见 [112 号](../112-全平台数据保留生命周期、容量监控与安全归档清理规范.md#4-合并与交接证据)，大规模长周期归档待现场验收 |
 | BKL-038 | IN_PROGRESS | 已经 PR #72 合入 `main`（`5d05d3379cc1358f01b355126af570a26b1ee577`，分支 CI `47714247784` 27/27 通过）；超大数据规模现场验收待续 |
 | BKL-055 | IN_PROGRESS | 已经 PR #71 合入 `main`（`ac141a98b6c969463be5636858ce2538ca6aed70`，CI `47676831518` 27/27 通过）；多发行版与现场效果验收待续 |
-| BKL-044～046 | WAIT_VALIDATION | Ubuntu 22.04 arm64 `TestNativeIsolationLifecycle` 在 PR #77 诊断生效后于 `50359173912`（产物 `17255845099`）与 `50359859595`（产物 `17255391745`）采集到真实失败现场（规则、租约与看护均在位而业务 TCP 探针仍连通），待基于产物定位根因；实际系统、规模稳定性和现场外部服务仍待验。 [PR #77](https://github.com/wybroot/alinksec/pull/77) · [系统验收记录](../76-系统适配与规模验收.md#原生稳定性回归) |
+| BKL-044～046 | WAIT_VALIDATION | `BKL-044` 隔离探针间歇连通根因已定位并随 PR #85（`78e4aa20`，`main` CI `50436335343` 首轮 27/27 通过）修复：PR #83 四元组诊断在 `50426203770`/`50432129982` 连续 3 次确证 GitHub Runner 偶发将 `api.github.com` 解析为回环 `127.0.0.2` 命中预期 `-o lo -j RETURN`，PR #85 强制筛选非回环外部 IPv4:443 探针后 6/6 原生隔离作业首轮全绿；实际系统、规模稳定性和现场外部服务仍待现场验收。 [PR #85](https://github.com/wybroot/alinksec/pull/85) · [系统验收记录](../76-系统适配与规模验收.md#原生稳定性回归) |
 
 其他能力与验收事项继续从 [85 号总台账](../85-设计目标覆盖与补齐总台账.md) 按需读取。
