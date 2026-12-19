@@ -94,6 +94,7 @@ public class HostQueryService {
         result.put("collections",jdbc.queryForList("SELECT category,sequence,status,error,collected_at,received_at,succeeded_sequence,succeeded_collected_at,succeeded_received_at FROM t_asset_collection_state WHERE agent_id=? ORDER BY category",agentId));
         result.put("latest_signature_update", latestSignatureUpdate(agentId));
         result.put("agent_resource", latestAgentResource(agentId));
+        result.put("config_integrity", latestConfigIntegrity(agentId));
         result.put("recent_protect_actions", recentProtectActions(agentId));
         return result;
     }
@@ -128,12 +129,23 @@ public class HostQueryService {
                 WHERE agent_id = ? AND event_type = 'self_defense' AND rule_id = 'agent-resources'
                 ORDER BY last_time DESC, id DESC LIMIT 1
                 """, agentId);
+        Boolean commandPaused = latestManualPauseCommand(agentId);
         if (rows.isEmpty()) {
+            if (Boolean.TRUE.equals(commandPaused)) {
+                Map<String, Object> fallback = new HashMap<>();
+                fallback.put("factor", 1);
+                fallback.put("reason", "normal");
+                fallback.put("sampling_ok", true);
+                fallback.put("manual_paused", true);
+                fallback.put("action_taken", "manual_pause_command");
+                return fallback;
+            }
             return null;
         }
         Map<String, Object> out = new HashMap<>();
         out.put("observed_at", rows.get(0).get("last_time"));
         out.put("action_taken", rows.get(0).get("action_taken"));
+        boolean hasExplicitPause = false;
         Object raw = rows.get(0).get("detail_json");
         if (raw != null) {
             try {
@@ -146,12 +158,87 @@ public class HostQueryService {
                     out.put("cpu_percent_single_core", node.has("cpu_percent_single_core") ? node.path("cpu_percent_single_core").asDouble() : null);
                     out.put("rss_bytes", node.has("rss_bytes") ? node.path("rss_bytes").asLong() : null);
                     out.put("scan_active", node.has("scan_active") ? node.path("scan_active").asBoolean(false) : false);
+                    if (node.has("manual_paused")) {
+                        out.put("manual_paused", node.path("manual_paused").asBoolean(false));
+                        hasExplicitPause = true;
+                    }
                     if (node.has("at") && !node.path("at").asText("").isBlank()) {
                         out.put("reported_at", node.path("at").asText());
                     }
                 }
             } catch (RuntimeException ignored) {
                 // Keep raw observed_at even if detail JSON is malformed.
+            }
+        }
+        if (!hasExplicitPause && commandPaused != null) {
+            out.put("manual_paused", commandPaused);
+        }
+        return out;
+    }
+
+    private Boolean latestManualPauseCommand(String agentId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT CAST(payload AS TEXT) AS payload_json
+                FROM t_command
+                WHERE agent_id = ? AND type = 'agent_control' AND status = 4
+                ORDER BY id DESC LIMIT 10
+                """, agentId);
+        for (Map<String, Object> row : rows) {
+            Object rawPayload = row.get("payload_json");
+            if (rawPayload == null) {
+                continue;
+            }
+            try {
+                var p = com.alinksec.common.util.JsonUtils.read(String.valueOf(rawPayload));
+                String encoded = p == null ? "" : p.path("command_b64").asText("");
+                if (!encoded.isBlank()) {
+                    var cmd = com.alinksec.proto.Command.parseFrom(java.util.Base64.getDecoder().decode(encoded));
+                    if (cmd.hasAgentControl()) {
+                        var act = cmd.getAgentControl().getAction();
+                        if (act == com.alinksec.proto.CmdAgentControl.Action.PAUSE_COLLECT) {
+                            return Boolean.TRUE;
+                        }
+                        if (act == com.alinksec.proto.CmdAgentControl.Action.RESUME_COLLECT) {
+                            return Boolean.FALSE;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // Ignore malformed historical payloads.
+            }
+        }
+        return null;
+    }
+
+    private Map<String, Object> latestConfigIntegrity(String agentId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT CAST(detail AS TEXT) AS detail_json, last_time, action_taken
+                FROM t_alert
+                WHERE agent_id = ? AND event_type = 'self_defense' AND rule_id = 'agent-config-integrity'
+                ORDER BY last_time DESC, id DESC LIMIT 1
+                """, agentId);
+        if (rows.isEmpty()) {
+            return null;
+        }
+        Map<String, Object> out = new HashMap<>();
+        out.put("observed_at", rows.get(0).get("last_time"));
+        out.put("action_taken", rows.get(0).get("action_taken"));
+        Object raw = rows.get(0).get("detail_json");
+        if (raw != null) {
+            try {
+                var node = com.alinksec.common.util.JsonUtils.read(String.valueOf(raw));
+                if (node != null && node.isObject()) {
+                    out.put("file", node.path("file").asText(""));
+                    out.put("path", node.path("path").asText(""));
+                    out.put("reason", node.path("reason").asText(""));
+                    out.put("action", node.path("action").asText(""));
+                    out.put("shadow", node.path("shadow").asText(""));
+                    if (node.has("time")) {
+                        out.put("event_time", node.path("time").asLong(0L));
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                // Keep observed_at even if detail JSON is malformed.
             }
         }
         return out;

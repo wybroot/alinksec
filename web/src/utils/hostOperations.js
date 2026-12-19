@@ -65,6 +65,7 @@ export function formatAgentResourceSummary(resource) {
   }
   const factor = Math.max(1, Number(resource.factor || 1))
   const samplingOk = resource.sampling_ok !== false
+  const manualPaused = Boolean(resource.manual_paused)
   const reason = String(resource.reason || 'normal')
   const scanActive = Boolean(resource.scan_active)
   const rssMb = Number.isFinite(Number(resource.rss_bytes)) && Number(resource.rss_bytes) > 0
@@ -76,7 +77,16 @@ export function formatAgentResourceSummary(resource) {
 
   let statusLabel = '正常'
   let tagType = 'success'
-  if (!samplingOk) {
+  if (manualPaused && !samplingOk) {
+    statusLabel = `人工暂停采集 · 采样失败（${factor}x 保守退避）`
+    tagType = 'danger'
+  } else if (manualPaused && factor > 1) {
+    statusLabel = `人工暂停采集 · 资源退避（${factor}x）`
+    tagType = 'warning'
+  } else if (manualPaused) {
+    statusLabel = '已人工暂停采集'
+    tagType = 'warning'
+  } else if (!samplingOk) {
     statusLabel = `采样失败（${factor}x 保守退避）`
     tagType = 'danger'
   } else if (factor > 1) {
@@ -90,9 +100,60 @@ export function formatAgentResourceSummary(resource) {
   return {
     statusLabel,
     tagType,
+    manualPaused,
     samplingLabel: samplingOk ? '采样正常' : '采样失败（保守退避）',
-    backoffLabel: factor > 1 ? `${factor}x 退避（${reason}）` : `1x 正常（${reason}）`,
-    detailText: `Agent 内存 ${rssMb} · Agent CPU ${cpuText}${scanActive ? ' · 扫描活跃' : ''}`,
+    backoffLabel: manualPaused
+      ? `人工暂停（本地防护与心跳保持运行 · ${factor}x）`
+      : (factor > 1 ? `${factor}x 退避（${reason}）` : `1x 正常（${reason}）`),
+    detailText: `Agent 内存 ${rssMb} · Agent CPU ${cpuText}${scanActive ? ' · 扫描活跃' : ''}${manualPaused ? ' · 已暂停周期采集' : ''}`,
+  }
+}
+
+export function formatConfigIntegritySummary(cfg) {
+  if (!cfg || typeof cfg !== 'object') {
+    return {
+      label: '正常（未发现配置篡改）',
+      tagType: 'success',
+      detailText: '受保护配置与可信基线一致',
+    }
+  }
+  const shadow = String(cfg.shadow || '')
+  const file = String(cfg.file || '配置副本')
+  const reason = String(cfg.reason || '')
+  const ts = cfg.observed_at ? ` · ${cfg.observed_at}` : ''
+  const target = cfg.path ? `${file}（${cfg.path}）` : file
+  if (shadow === 'restored') {
+    return {
+      label: '已自动恢复可信副本',
+      tagType: 'warning',
+      detailText: `${target} 发生 ${reason || '变更'}，已按可信快照恢复${ts}`,
+    }
+  }
+  if (shadow === 'blocked') {
+    return {
+      label: '副本恢复受阻（需人工介入）',
+      tagType: 'danger',
+      detailText: `${target} 发生 ${reason || '异常'}，无法回写磁盘副本，当前继续使用受保护快照${ts}`,
+    }
+  }
+  if (shadow === 'memory_snapshot_retained') {
+    return {
+      label: '受保护记录异常（仅内存快照生效）',
+      tagType: 'danger',
+      detailText: `${target} 发生 ${reason || '完整性异常'}，请按离线恢复流程核查并重建可信配置${ts}`,
+    }
+  }
+  if (shadow === 'unapproved_file_ignored') {
+    return {
+      label: '未授权副本已忽略',
+      tagType: 'warning',
+      detailText: `${target} 发生 ${reason || '未授权变更'}，Agent 已忽略未授权副本${ts}`,
+    }
+  }
+  return {
+    label: `已记录防篡改事件（${shadow || cfg.action || 'trusted_config_in_use'}）`,
+    tagType: 'warning',
+    detailText: `${target}${reason ? ` · ${reason}` : ''}${ts}`,
   }
 }
 

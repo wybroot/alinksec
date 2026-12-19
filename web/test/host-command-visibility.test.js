@@ -8,6 +8,7 @@ import {
   commandStatusMeta,
   processKillEligibility,
   formatAgentResourceSummary,
+  formatConfigIntegritySummary,
   formatSignatureUpdateStatus,
   formatProtectActionLabel,
   validateManualBlockIpInput,
@@ -141,4 +142,36 @@ test('BKL-026 manual IP block/unblock validation and BKL-035 policy sync audit t
   assert.equal(systemVue.includes('fetchPolicySyncTrace'), true)
   const loadAuditBlock = systemVue.slice(systemVue.indexOf('async function loadAudit()'), systemVue.indexOf('async function openPolicySyncTrace'))
   assert.equal(loadAuditBlock.includes('fetchPolicySyncTrace'), false)
+})
+
+test('BKL-045 manual pause and config integrity recovery states render distinctly in host detail', () => {
+  const pausedOnly = formatAgentResourceSummary({
+    factor: 1,
+    reason: 'normal',
+    sampling_ok: true,
+    manual_paused: true,
+  })
+  assert.equal(pausedOnly.tagType, 'warning')
+  assert.equal(pausedOnly.manualPaused, true)
+  assert.match(pausedOnly.statusLabel, /人工暂停采集/)
+
+  const pausedAndBackingOff = formatAgentResourceSummary({
+    factor: 4,
+    reason: 'cpu_high',
+    sampling_ok: true,
+    manual_paused: true,
+  })
+  assert.equal(pausedAndBackingOff.tagType, 'warning')
+  assert.match(pausedAndBackingOff.statusLabel, /人工暂停采集.*4x/)
+
+  assert.equal(formatConfigIntegritySummary(null).tagType, 'success')
+  assert.match(formatConfigIntegritySummary({ file: 'agent.yml', shadow: 'restored', reason: 'content_changed' }).label, /已自动恢复/)
+  assert.equal(formatConfigIntegritySummary({ file: 'agent.yml', shadow: 'blocked', reason: 'missing_or_unsafe_file' }).tagType, 'danger')
+  assert.match(formatConfigIntegritySummary({ file: 'agent.yml', shadow: 'blocked', reason: 'missing_or_unsafe_file' }).label, /恢复受阻/)
+  assert.equal(formatConfigIntegritySummary({ file: 'trusted_state', shadow: 'memory_snapshot_retained', reason: 'trusted_state_changed' }).tagType, 'danger')
+  assert.equal(formatConfigIntegritySummary({ file: 'policy.json', shadow: 'unapproved_file_ignored', reason: 'content_changed' }).tagType, 'warning')
+
+  const hostsVue = readFileSync(resolve(webRoot, 'src/views/Hosts.vue'), 'utf8')
+  assert.equal(hostsVue.includes('configIntegritySummary'), true)
+  assert.equal(hostsVue.includes('配置防篡改'), true)
 })
