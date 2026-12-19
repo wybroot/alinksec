@@ -277,6 +277,55 @@ class HostCommandVisibilityIntegrationTest {
         assertTrue(String.valueOf(match.get("target_version")).contains("0.0.5"));
     }
 
+    @Test void hostDetailDistinguishesManualPauseAndConfigIntegrityRecoveryStates() {
+        // 1. Legacy/command-only manual pause fallback when no agent-resources event exists yet.
+        String legacyPaused = seedAgent("pause-legacy", 1, "0.0.4", "v1", "sig-1", 1, 1);
+        var pauseCmd = com.alinksec.proto.Command.newBuilder()
+                .setCmdId(prefix + "-pause-legacy")
+                .setAgentControl(com.alinksec.proto.CmdAgentControl.newBuilder()
+                        .setAction(com.alinksec.proto.CmdAgentControl.Action.PAUSE_COLLECT))
+                .build();
+        String pausePayload = com.alinksec.common.util.JsonUtils.write(Map.of(
+                "command_b64", java.util.Base64.getEncoder().encodeToString(pauseCmd.toByteArray())));
+        commandRepository.insert(pauseCmd.getCmdId(), legacyPaused, "agent_control", pausePayload, uid);
+        commandRepository.markSent(pauseCmd.getCmdId());
+        commandRepository.onAck(legacyPaused, RptAck.newBuilder().setCmdId(pauseCmd.getCmdId()).setStage(RptAck.Stage.DONE).setMessage("collect paused").build());
+
+        @SuppressWarnings("unchecked")
+        var legacyRes = (Map<String, Object>) hostQueryService.detail(legacyPaused).get("agent_resource");
+        assertNotNull(legacyRes);
+        assertEquals(true, legacyRes.get("manual_paused"));
+
+        // 2. Explicit agent-resources event with manual_paused + config_integrity restored vs blocked.
+        String agent = seedAgent("cfg-vis", 1, "0.0.4", "v1", "sig-1", 1, 1);
+        jdbc.update("""
+                INSERT INTO t_alert (alert_no, agent_id, event_type, rule_id, severity, title, detail, action_taken, status, count)
+                VALUES (?, ?, 'self_defense', 'agent-resources', 1, 'Agent 资源自适应', ?, 'manual_pause_changed', 0, 1)
+                """, prefix + "-res-pause", agent,
+                JsonUtils.write(Map.of("factor", 2, "reason", "cpu_high", "sampling_ok", true, "manual_paused", true, "rss_bytes", 67108864L)));
+        jdbc.update("""
+                INSERT INTO t_alert (alert_no, agent_id, event_type, rule_id, severity, title, detail, action_taken, status, count)
+                VALUES (?, ?, 'self_defense', 'agent-config-integrity', 3, 'Agent 配置防篡改', ?, 'trusted_config_in_use', 0, 1)
+                """, prefix + "-cfg-blocked", agent,
+                JsonUtils.write(Map.of("file", "agent.yml", "path", "/etc/alinksec/agent.yml",
+                        "reason", "content_changed", "action", "trusted_config_in_use", "shadow", "blocked", "time", 1734500001000L)));
+
+        var detail = hostQueryService.detail(agent);
+        @SuppressWarnings("unchecked")
+        var res = (Map<String, Object>) detail.get("agent_resource");
+        assertNotNull(res);
+        assertEquals(true, res.get("manual_paused"));
+        assertEquals(2, ((Number) res.get("factor")).intValue());
+
+        @SuppressWarnings("unchecked")
+        var cfg = (Map<String, Object>) detail.get("config_integrity");
+        assertNotNull(cfg);
+        assertEquals("agent.yml", cfg.get("file"));
+        assertEquals("/etc/alinksec/agent.yml", cfg.get("path"));
+        assertEquals("content_changed", cfg.get("reason"));
+        assertEquals("blocked", cfg.get("shadow"));
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> findTask(String taskNo) {
         var list = (List<Map<String, Object>>) fixQueryService.tasks(1, 20, prefix).get("list");

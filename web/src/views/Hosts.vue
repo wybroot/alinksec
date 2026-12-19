@@ -85,6 +85,12 @@
           </div>
           <div v-if="agentResourceSummary.detailText" style="font-size:12px;color:#64748b;margin-top:4px">{{ agentResourceSummary.detailText }}</div>
         </el-descriptions-item>
+        <el-descriptions-item label="配置防篡改">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <el-tag size="small" :type="configIntegritySummary.tagType">{{ configIntegritySummary.label }}</el-tag>
+          </div>
+          <div v-if="configIntegritySummary.detailText" style="font-size:12px;color:#64748b;margin-top:4px">{{ configIntegritySummary.detailText }}</div>
+        </el-descriptions-item>
         <el-descriptions-item label="隔离保护">{{ curHost.isolationContract === 1 ? '管理通道失联 10 秒后自动解除' : '当前 Agent 不支持安全隔离，请升级并使用原生服务' }}</el-descriptions-item>
         <el-descriptions-item v-if="curHost.isolationError" label="隔离说明">{{ curHost.isolationError }}</el-descriptions-item>
         <el-descriptions-item label="状态">连接 {{ hostStatusLabel(curHost.connectionStatus) }} · 隔离 {{ hostStatusLabel(curHost.isolationStatus) }} · 心跳 {{ curHost.hb }}</el-descriptions-item>
@@ -294,7 +300,7 @@ import * as echarts from 'echarts'
 import AssetCollectionStatus from '../components/AssetCollectionStatus.vue'
 import { collectionEmptyLabel, formatAssetBytes } from '../utils/asset-collection'
 import { canRotateHostCert, formatCertExpiry } from '../utils/hostIdentity'
-import { commandStatusMeta, formatAgentResourceSummary, formatProtectActionLabel, formatSignatureUpdateStatus, processKillEligibility, validateManualBlockIpInput } from '../utils/hostOperations'
+import { commandStatusMeta, formatAgentResourceSummary, formatConfigIntegritySummary, formatProtectActionLabel, formatSignatureUpdateStatus, processKillEligibility, validateManualBlockIpInput } from '../utils/hostOperations'
 import { getUser, setHostMaintenance, fetchHosts, fetchHostState, fetchGroups, fetchHostDetail, fetchHostSoftware, fetchHostIdentity, rotateHostCert, revokeHostIdentity, createRecoveryEnrollToken, fetchHostMetrics, armUninstallToken, createEnrollToken, collectNow, isolateHost, createVirusTask, protectAction, fetchProtectActions } from '../api'
 async function maintenance(host){
  try{const {value}=await ElMessageBox.prompt('维护期间抑制离线告警，最长86400秒；输入0结束维护。','计划维护',{inputValue:'3600',inputPattern:/^\d{1,5}$/,inputErrorMessage:'请输入0到86400秒'});await setHostMaintenance(host.agentId,Number(value));ElMessage.success('维护窗口已更新')}catch(e){if(e?.message)ElMessage.error(e.message)}
@@ -365,6 +371,7 @@ const hostPolicyVersion = computed(() => softwareInventory.value?.policy_version
 const hostVirusDbVersion = computed(() => softwareInventory.value?.virus_db_version || curHost.virusDbVersion || '未上报')
 const signatureUpdateSummary = computed(() => formatSignatureUpdateStatus(softwareInventory.value?.latest_signature_update))
 const agentResourceSummary = computed(() => formatAgentResourceSummary(softwareInventory.value?.agent_resource))
+const configIntegritySummary = computed(() => formatConfigIntegritySummary(softwareInventory.value?.config_integrity))
 const killCheck = row => processKillEligibility(
   {
     ...curHost,

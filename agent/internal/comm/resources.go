@@ -11,6 +11,28 @@ import (
 	"github.com/alinksec/alinksec-agent/internal/virusscan"
 )
 
+type resourceEventPayload struct {
+	resources.State
+	ManualPaused bool `json:"manual_paused"`
+}
+
+func (c *Client) reportResourceState(state resources.State, actionTaken string) {
+	if state.At.IsZero() {
+		state.At = time.Now()
+	}
+	payload := resourceEventPayload{State: state, ManualPaused: c.collectPaused.Load()}
+	data, _ := json.Marshal(payload)
+	c.reportSecurityEvent(&pb.RptSecurityEvent{
+		Type:        "self_defense",
+		RuleId:      "agent-resources",
+		RuleName:    "Agent 资源自适应",
+		Severity:    pb.Severity_SEV_INFO,
+		Detail:      string(data),
+		ActionTaken: actionTaken,
+		EventTs:     state.At.UnixMilli(),
+	})
+}
+
 func (c *Client) resourceLoop(ctx context.Context) {
 	previous := debug.SetMemoryLimit(-1)
 	if limit := c.resources.SoftMemoryLimit(); limit < previous {
@@ -38,17 +60,30 @@ func (c *Client) monitorResources(ctx context.Context, interval time.Duration, r
 			trim()
 		}
 		if d.Changed {
-			data, _ := json.Marshal(d.State)
-			c.log.Info("Agent resource feedback", "factor", d.State.Factor, "reason", d.State.Reason, "rss", d.State.RSSBytes)
-			c.reportSecurityEvent(&pb.RptSecurityEvent{Type: "self_defense", RuleId: "agent-resources", RuleName: "Agent 资源自适应", Severity: pb.Severity_SEV_INFO, Detail: string(data), ActionTaken: "background_adjusted", EventTs: d.State.At.UnixMilli()})
+			c.log.Info("Agent resource feedback", "factor", d.State.Factor, "reason", d.State.Reason, "rss", d.State.RSSBytes, "manual_paused", c.collectPaused.Load())
+			c.reportResourceState(d.State, "background_adjusted")
 		}
-		c.pushMetrics(resourceMetrics(d.State))
+		c.pushMetrics(resourceMetricsWithPause(d.State, c.collectPaused.Load()))
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
 	}
+}
+
+func resourceMetricsWithPause(s resources.State, manualPaused bool) []*pb.MetricSample {
+	out := resourceMetrics(s)
+	v := 0.0
+	if manualPaused {
+		v = 1.0
+	}
+	ts := s.At.UnixMilli()
+	if s.At.IsZero() {
+		ts = time.Now().UnixMilli()
+	}
+	out = append(out, &pb.MetricSample{Name: "alinksec_agent_collect_paused", Value: v, Ts: ts})
+	return out
 }
 
 func resourceMetrics(s resources.State) []*pb.MetricSample {

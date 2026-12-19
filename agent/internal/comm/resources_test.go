@@ -2,6 +2,7 @@ package comm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -134,5 +135,56 @@ func TestReplayCachesPruneExpiredIdentities(t *testing.T) {
 	seen = map[string]string{"expired": "old"}
 	if err := c.sendIsolationResults(&upgradeStream{}, 0, seen); err != nil || len(seen) != 0 {
 		t.Fatalf("isolation identity retention: %v %v", seen, err)
+	}
+}
+
+func TestManualPauseAndResumePublishResourceStateAndMetric(t *testing.T) {
+	c := reportTestClient(t)
+	c.state = &State{AgentID: "pause-test"}
+	c.cfg = &config.Config{HeartbeatInterval: 10 * time.Millisecond, DrainRatePerSec: 1000}
+	c.resources = resources.New(resources.Config{})
+
+	pauseAcks := c.executeCommand(&pb.Command{
+		CmdId:   "cmd-pause",
+		Payload: &pb.Command_AgentControl{AgentControl: &pb.CmdAgentControl{Action: pb.CmdAgentControl_PAUSE_COLLECT}},
+	}, make(chan *pb.Report), context.Background())
+	if len(pauseAcks) != 2 || pauseAcks[1].GetStage() != pb.RptAck_DONE || !c.collectPaused.Load() {
+		t.Fatalf("pause command failed: %+v paused=%v", pauseAcks, c.collectPaused.Load())
+	}
+
+	resumeAcks := c.executeCommand(&pb.Command{
+		CmdId:   "cmd-resume",
+		Payload: &pb.Command_AgentControl{AgentControl: &pb.CmdAgentControl{Action: pb.CmdAgentControl_RESUME_COLLECT}},
+	}, make(chan *pb.Report), context.Background())
+	if len(resumeAcks) != 2 || resumeAcks[1].GetStage() != pb.RptAck_DONE || c.collectPaused.Load() {
+		t.Fatalf("resume command failed: %+v paused=%v", resumeAcks, c.collectPaused.Load())
+	}
+
+	reports, err := c.queue.PopAll()
+	if err != nil || len(reports) != 2 {
+		t.Fatalf("expected 2 durable resource events, got %d err=%v", len(reports), err)
+	}
+	var p1, p2 map[string]any
+	if err := json.Unmarshal([]byte(reports[0].GetSecurityEvent().GetDetail()), &p1); err != nil {
+		t.Fatalf("decode pause event: %v", err)
+	}
+	if err := json.Unmarshal([]byte(reports[1].GetSecurityEvent().GetDetail()), &p2); err != nil {
+		t.Fatalf("decode resume event: %v", err)
+	}
+	if reports[0].GetSecurityEvent().GetRuleId() != "agent-resources" || reports[0].GetSecurityEvent().GetActionTaken() != "manual_pause_changed" {
+		t.Fatalf("unexpected pause event metadata: %+v", reports[0].GetSecurityEvent())
+	}
+	if p1["manual_paused"] != true || p2["manual_paused"] != false {
+		t.Fatalf("expected manual_paused true -> false, got %v -> %v", p1["manual_paused"], p2["manual_paused"])
+	}
+
+	foundPaused := -1.0
+	for _, m := range resourceMetricsWithPause(resources.State{Factor: 1, SamplingOK: true}, true) {
+		if m.Name == "alinksec_agent_collect_paused" {
+			foundPaused = m.Value
+		}
+	}
+	if foundPaused != 1.0 {
+		t.Fatalf("expected alinksec_agent_collect_paused=1, got %v", foundPaused)
 	}
 }

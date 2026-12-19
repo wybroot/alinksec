@@ -1096,9 +1096,17 @@ func (c *Client) executeCommand(cmd *pb.Command, sendCh chan<- *pb.Report, sctx 
 			acks = append(acks, doneAck)
 		case pb.CmdAgentControl_PAUSE_COLLECT:
 			c.collectPaused.Store(true)
+			st := c.resources.State()
+			st.At = time.Now()
+			c.reportResourceState(st, "manual_pause_changed")
+			c.pushMetrics(resourceMetricsWithPause(st, true))
 			acks = append(acks, done("collect paused"))
 		case pb.CmdAgentControl_RESUME_COLLECT:
 			c.collectPaused.Store(false)
+			st := c.resources.State()
+			st.At = time.Now()
+			c.reportResourceState(st, "manual_pause_changed")
+			c.pushMetrics(resourceMetricsWithPause(st, false))
 			acks = append(acks, done("collect resumed"))
 		case pb.CmdAgentControl_ARM_UNINSTALL:
 			tok := p.AgentControl.GetUninstallToken()
