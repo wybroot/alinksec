@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -32,13 +33,35 @@ func TestNativeIsolationLifecycle(t *testing.T) {
 	if !filepath.IsAbs(source) {
 		t.Fatal("absolute validated Agent binary required")
 	}
-	dnsCtx, dnsCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	dnsCtx, dnsCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer dnsCancel()
-	addresses, err := net.DefaultResolver.LookupIP(dnsCtx, "ip4", "api.github.com")
-	if err != nil || len(addresses) == 0 {
-		t.Fatal("external TCP baseline endpoint unavailable", err)
+	probeIP, err := selectExternalIsolationProbe(
+		dnsCtx,
+		t.Logf,
+		func(ctx context.Context, host string) ([]net.IP, error) {
+			return net.DefaultResolver.LookupIP(ctx, "ip4", host)
+		},
+		func(addr string) (net.IP, net.IP, error) {
+			c, err := net.DialTimeout("tcp", addr, 1500*time.Millisecond)
+			if err != nil {
+				return nil, nil, err
+			}
+			defer c.Close()
+			var localIP, remoteIP net.IP
+			if ta, ok := c.LocalAddr().(*net.TCPAddr); ok {
+				localIP = ta.IP
+			}
+			if ta, ok := c.RemoteAddr().(*net.TCPAddr); ok {
+				remoteIP = ta.IP
+			}
+			return localIP, remoteIP, nil
+		},
+	)
+	if err != nil {
+		t.Fatal("external non-loopback TCP baseline endpoint unavailable:", err)
 	}
-	probe := net.JoinHostPort(addresses[0].String(), "443")
+	t.Logf("selected external isolation probe IPv4: %s:443", probeIP)
+	probe := net.JoinHostPort(probeIP, "443")
 	var lastLocalAddr, lastRemoteAddr string
 	connects := func() bool {
 		c, err := net.DialTimeout("tcp", probe, 1500*time.Millisecond)
@@ -100,7 +123,7 @@ func TestNativeIsolationLifecycle(t *testing.T) {
 	}
 	certHash := sha256.Sum256(certificate)
 	service := newUpgradeTestService(t, binary, work)
-	prepareIsolationNative(t, work, addresses[0].String())
+	prepareIsolationNative(t, work, probeIP)
 	service.start(t)
 	connection := fixture.nextConnection(t)
 	hb := fixture.awaitReport(t, connection.number, func(r *pb.Report) bool { return r.GetHeartbeat() != nil }).GetHeartbeat()
@@ -336,4 +359,134 @@ func nativeIsolationCommand(t *testing.T, exe string, args ...string) string {
 		t.Fatalf("native isolation fixture %s %v: %v\n%.4096s", exe, args, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func isUsableExternalIsolationIPv4(ip net.IP) bool {
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return false
+	}
+	return !ip4.IsLoopback() && !ip4.IsLinkLocalUnicast() && !ip4.IsLinkLocalMulticast() && !ip4.IsMulticast() && !ip4.IsUnspecified()
+}
+
+// selectExternalIsolationProbe resolves and verifies a real non-loopback IPv4 TCP:443 endpoint.
+// GitHub-hosted runners occasionally resolve api.github.com to 127.0.0.2 (loopback), which routes
+// over lo and intentionally matches isolation's `-o lo -j RETURN` rule (BKL-044).
+func selectExternalIsolationProbe(
+	ctx context.Context,
+	logf func(string, ...any),
+	lookup func(context.Context, string) ([]net.IP, error),
+	dial func(string) (localIP, remoteIP net.IP, err error),
+) (string, error) {
+	candidates := []string{"api.github.com", "github.com", "1.1.1.1", "8.8.8.8"}
+	seen := map[string]bool{}
+	var reasons []string
+	for _, host := range candidates {
+		var ips []net.IP
+		if parsed := net.ParseIP(host); parsed != nil {
+			ips = []net.IP{parsed}
+		} else {
+			resolved, err := lookup(ctx, host)
+			if err != nil {
+				reasons = append(reasons, fmt.Sprintf("%s lookup failed: %v", host, err))
+				continue
+			}
+			ips = resolved
+		}
+		for _, ip := range ips {
+			ip4 := ip.To4()
+			if ip4 == nil {
+				continue
+			}
+			s := ip4.String()
+			if seen[s] {
+				continue
+			}
+			seen[s] = true
+			if !isUsableExternalIsolationIPv4(ip4) {
+				if logf != nil {
+					logf("skipping non-external isolation probe candidate %s -> %s", host, s)
+				}
+				reasons = append(reasons, fmt.Sprintf("%s resolved to non-external %s", host, s))
+				continue
+			}
+			localIP, remoteIP, err := dial(net.JoinHostPort(s, "443"))
+			if err != nil {
+				reasons = append(reasons, fmt.Sprintf("%s (%s:443) dial failed: %v", host, s, err))
+				continue
+			}
+			if !isUsableExternalIsolationIPv4(localIP) || !isUsableExternalIsolationIPv4(remoteIP) {
+				if logf != nil {
+					logf("skipping loopback-routed isolation probe %s (%s->%s)", host, localIP, remoteIP)
+				}
+				reasons = append(reasons, fmt.Sprintf("%s routed via non-external tuple %v->%v", host, localIP, remoteIP))
+				continue
+			}
+			return s, nil
+		}
+	}
+	return "", fmt.Errorf("no reachable non-loopback IPv4:443 probe (%s)", strings.Join(reasons, "; "))
+}
+
+func TestSelectExternalIsolationProbeSkipsLoopbackAndNonExternal(t *testing.T) {
+	// Reproduces BKL-044: api.github.com resolves to 127.0.0.2 (loopback).
+	ip, err := selectExternalIsolationProbe(
+		context.Background(),
+		t.Logf,
+		func(_ context.Context, host string) ([]net.IP, error) {
+			switch host {
+			case "api.github.com":
+				return []net.IP{net.ParseIP("127.0.0.2"), net.ParseIP("169.254.169.254")}, nil
+			case "github.com":
+				return []net.IP{net.ParseIP("140.82.121.4")}, nil
+			default:
+				return nil, fmt.Errorf("unexpected host %s", host)
+			}
+		},
+		func(addr string) (net.IP, net.IP, error) {
+			if addr == "140.82.121.4:443" {
+				return net.ParseIP("10.1.0.4"), net.ParseIP("140.82.121.4"), nil
+			}
+			t.Fatalf("must not dial non-external candidate %s", addr)
+			return nil, nil, nil
+		},
+	)
+	if err != nil || ip != "140.82.121.4" {
+		t.Fatalf("expected 140.82.121.4, got ip=%q err=%v", ip, err)
+	}
+
+	// Rejects a candidate whose dial routes via loopback local IP and falls back to 1.1.1.1.
+	ip, err = selectExternalIsolationProbe(
+		context.Background(),
+		t.Logf,
+		func(_ context.Context, host string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("203.0.113.10")}, nil
+		},
+		func(addr string) (net.IP, net.IP, error) {
+			if addr == "203.0.113.10:443" {
+				return net.ParseIP("127.0.0.1"), net.ParseIP("203.0.113.10"), nil
+			}
+			if addr == "1.1.1.1:443" {
+				return net.ParseIP("10.1.0.4"), net.ParseIP("1.1.1.1"), nil
+			}
+			return nil, nil, fmt.Errorf("blocked")
+		},
+	)
+	if err != nil || ip != "1.1.1.1" {
+		t.Fatalf("expected fallback to 1.1.1.1, got ip=%q err=%v", ip, err)
+	}
+
+	// Fails closed when every candidate resolves to loopback or fails dial.
+	if got, err := selectExternalIsolationProbe(
+		context.Background(),
+		t.Logf,
+		func(_ context.Context, _ string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("127.0.0.2")}, nil
+		},
+		func(string) (net.IP, net.IP, error) {
+			return nil, nil, fmt.Errorf("unreachable")
+		},
+	); err == nil || got != "" {
+		t.Fatalf("expected failure when no external IPv4 probe is reachable, got ip=%q err=%v", got, err)
+	}
 }
