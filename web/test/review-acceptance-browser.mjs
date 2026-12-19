@@ -375,6 +375,258 @@ try {
       })
     }
 
+    // Baseline upstreams routes (REV-025)
+    if (method === 'GET' && path === '/api/baseline/upstreams') {
+      return ok([
+        {
+          id: 'upstream-sec',
+          name: '官方等保上游',
+          configured: true,
+          enabled: false,
+          sequence: 3,
+          last_outcome: 'index_new_sequence_required',
+          last_checked: Date.now() - 60_000,
+          url: 'https://updates.example.com/index.json',
+          keySha256: 'a'.repeat(64),
+          scopes: ['ALINKSEC-MLPS2-L2-LINUX'],
+        },
+      ])
+    }
+    if (method === 'GET' && path === '/api/baseline/upstreams/upstream-sec') {
+      return ok({
+        id: 'upstream-sec',
+        name: '官方等保上游',
+        configured: true,
+        enabled: false,
+        interval_ms: 3600000,
+        revision: 2,
+        config_hash: 'new-trust-config-sha256',
+        last_outcome: 'index_new_sequence_required',
+        receipt: { id: 'rcpt-3', sequence: 3, expires_at: Date.now() + 86_400_000, receipt_config: 'old-trust-config-sha256' },
+        releases: [
+          {
+            id: 'rel-1',
+            code: 'ALINKSEC-MLPS2-L2-LINUX',
+            version: '2.0',
+            kind: 'baseline',
+            os_type: 1,
+            remote_status: 'active',
+            state: 'imported',
+            receipt_config: 'old-trust-config-sha256',
+            expires_at: Date.now() + 86_400_000,
+            first_receipt: 'rcpt-3',
+            current_receipt: 'rcpt-3',
+            package_id: 'pkg-1',
+          },
+        ],
+        attempts: [],
+      })
+    }
+
+    // SCAP routes (REV-026)
+    if (method === 'GET' && path === '/api/baseline/scap/packages') {
+      return ok([
+        {
+          id: 'scap-pkg-1',
+          name: 'Ubuntu 24.04 CIS',
+          code: 'CIS-UBUNTU2404',
+          version: '1.0',
+          os_type: 1,
+          status: 'published',
+          os_version_pattern: '(?i)^ubuntu 24\\.04.*$',
+        },
+      ])
+    }
+    if (method === 'GET' && path === '/api/baseline/scap/targets') {
+      return ok([
+        { agent_id: 'agent-u24', hostname: 'scap-u24-ready', os_type: 1, os_version: 'Ubuntu 24.04.1 LTS', state: 'ready', coverage: { version: '5.9' } },
+        { agent_id: 'agent-el9', hostname: 'scap-rocky9-mismatch', os_type: 1, os_version: 'Rocky Linux 9.4', state: 'ready', coverage: { version: '5.9' } },
+      ])
+    }
+    if (method === 'GET' && path === '/api/baseline/scap/tasks') return ok({ items: [], total: 0 })
+
+    // Virus routes (BKL-015)
+    if (method === 'GET' && path === '/api/virus/stats') {
+      return ok({ findings30d: 0, quarantined: 0, todo: 0, realtime: { realtime_enabled: 1, realtime_action: 'quarantine' } })
+    }
+    if (method === 'GET' && path === '/api/virus/findings') return ok({ list: [], total: 0 })
+    if (method === 'GET' && path === '/api/virus/db') {
+      return ok([{ db_version: 'sig-20261219', imported_at: '2026-12-19T10:00:00Z', hash_count: 100, rule_count: 12 }])
+    }
+    if (method === 'GET' && ['/api/virus/clamav-status', '/api/virus/yara-status'].includes(path)) return ok({ items: [], total: 0 })
+    if (method === 'GET' && path === '/api/virus/tasks') {
+      return ok({
+        total: 1,
+        list: [
+          {
+            id: 88,
+            task_no: 'VS-20261219-88',
+            name: '全盘合规抽检',
+            mode: 2,
+            scan_engine: 'builtin',
+            progress: 100,
+            findings: 0,
+            status: 2,
+            total_hosts: 1,
+            complete_hosts: 1,
+            created_at: '2026-12-19T10:05:00Z',
+          },
+        ],
+      })
+    }
+    if (method === 'GET' && path === '/api/virus/tasks/88/evidence') {
+      return ok([
+        {
+          agent_id: 'agent-edge-1',
+          state: 'partial',
+          late: 0,
+          expected_engine_version: 'sig-20261219',
+          evidence_sha256: 'b'.repeat(64),
+          evidence: {
+            scan_engine: 'builtin',
+            db_version: 'sig-20261219',
+            files_scanned: 42,
+            files_skipped: 2,
+            files_failed: 0,
+            bytes_read: 4194304,
+            issues: [
+              { path: '/opt/large.bin', code: 'rule_prefix_truncated' },
+              { path: '/opt/release.tar.gz', code: 'archive_not_expanded' },
+            ],
+          },
+        },
+      ])
+    }
+
+    // Libraries / Vendor advisory routes (BKL-019)
+    if (method === 'GET' && path === '/api/libraries') {
+      return ok({
+        storage: 'local',
+        managedCveCount: 2,
+        matchableCveCount: 1,
+        unattributedCveCount: 0,
+        signature: { db_version: 'sig-20261219', hash_count: 100, rule_count: 12, size: 4096, imported_at: '2026-12-19T10:00:00Z' },
+        governanceSources: [],
+        sources: [
+          {
+            id: 'ubuntu-usn-main',
+            type: 'ubuntu-usn',
+            enabled: true,
+            status: 'success',
+            intervalMs: 3600000,
+            minIntervalMs: 1800000,
+            success_at: '2026-12-19T10:00:00Z',
+            nextCheckAt: '2026-12-19T11:00:00Z',
+            entry_count: 2,
+            nativeAdvisories: { archive_documents: 2, pending_count: 0 },
+          },
+        ],
+      })
+    }
+    if (method === 'GET' && path === '/api/libraries/sources/ubuntu-usn-main/advisories') {
+      return ok({
+        total: 2,
+        state: {
+          archive_documents: 2,
+          discovered_count: 2,
+          pending_count: 0,
+          total_cves: 2,
+          mapped_rules: 1,
+          metadata_only_documents: 1,
+          unmapped_document_ratio: 0.5,
+        },
+        items: [
+          { id: 'adv-1', document_id: 'USN-7001-1', publisher: 'Canonical', current_version: true, vendor_version: '1', cve_count: 1, rule_count: 1 },
+          { id: 'adv-2', document_id: 'USN-7002-1', publisher: 'Canonical', current_version: true, vendor_version: '1', cve_count: 1, rule_count: 0 },
+        ],
+      })
+    }
+
+    // Baseline compliance evidence boundary routes (BKL-021)
+    if (method === 'GET' && path === '/api/baseline/latest') {
+      return ok({
+        taskId: 77,
+        list: [
+          {
+            agent_id: 'agent-edge-1',
+            hostname: 'edge-ubuntu-01',
+            tpl: '等保 2.0 2级 · Linux',
+            score: 85,
+            error_count: 0,
+            legacy_count: 0,
+            c: 0,
+            h: 1,
+            m: 0,
+            l: 0,
+            checked_at: '2026-12-19T10:00:00Z',
+          },
+        ],
+      })
+    }
+    if (method === 'GET' && path === '/api/baseline/tasks/77/category-stats') {
+      return ok([{ category: '身份鉴别', total: 10, passed: 9 }])
+    }
+    if (method === 'GET' && path === '/api/baseline/tasks/77/agents/agent-edge-1/items') {
+      return ok([
+        {
+          item_id: 1,
+          code: 'MLPS-AUTH-01',
+          template_version: '1.0',
+          name: '口令复杂度策略',
+          category: '身份鉴别',
+          severity: 3,
+          passed: true,
+          execution_status: 'ok',
+          actual: 'minlen=12',
+          fixable: false,
+        },
+      ])
+    }
+    if (method === 'GET' && path === '/api/baseline/tasks/77/agents/agent-edge-1/compliance') {
+      return ok([
+        {
+          templateId: 10,
+          scope: '等保 2.0 第二级 Linux 主机',
+          version: '1.0',
+          scopeNote: '自动采集结果仅覆盖配置声明，现场与运行态需人工复核。',
+          total: 2,
+          contentSha256: 'c'.repeat(64),
+          counts: { pass: 1, fail: 0, error: 0, pending: 1, not_applicable: 0 },
+          evidenceSummary: {
+            totalControls: 2,
+            automaticControls: 1,
+            manualOnlyControls: 1,
+            reviewedControls: 1,
+            automaticPassedControls: 1,
+            automaticFailedControls: 0,
+            automaticErrorControls: 0,
+          },
+          controls: [
+            {
+              id: '8.1.4.1',
+              name: '身份鉴别',
+              evidence: '核查 PAM 配置与现场登录策略',
+              automaticStatus: 'pass',
+              status: 'pass',
+              revision: 1,
+              checks: [{ name: '口令复杂度', execution_status: 'pass', actual: 'minlen=12', message: '' }],
+              history: [],
+            },
+            {
+              id: '8.1.4.2',
+              name: '双因素鉴别现场核验',
+              evidence: '核验现场运维堡垒机与硬件令牌台账',
+              automaticStatus: 'manual',
+              status: 'pending',
+              revision: 1,
+              checks: [],
+              history: [],
+            },
+          ],
+        },
+      ])
+    }
+
     // Alerts route (BKL-004)
     if (method === 'GET' && path === '/api/alerts') {
       return ok({
@@ -578,6 +830,63 @@ try {
   await expect(page.getByText('Rocky Linux 9.4')).toBeVisible()
   await expect(page.getByText('无匹配模板（需导入适用候选包）')).toBeVisible()
   checks.push('bkl-022-baseline-os-distro-coverage-matrix')
+
+  // 7. REV-025: Baseline upstreams rotated trust config reports 信任配置已变更 instead of 有效
+  await page.goto(`${base}/baseline-upstreams`)
+  await expect(page.getByText(/来源信任配置（公钥、地址或包范围）已变更并暂停更新/)).toBeVisible()
+  const releaseTable = page.locator('.panel .el-table').first()
+  await expect(releaseTable).toContainText('信任配置已变更')
+  await expect(releaseTable.locator('.el-tag', { hasText: /^有效$/ })).toHaveCount(0)
+  await shot('baseline-upstreams-trust-rotated.png')
+  checks.push('rev-025-baseline-upstream-rotated-trust-config-status')
+
+  // 8. REV-026: SCAP formal task target picker disables OS-version-mismatched ready host
+  await page.goto(`${base}/scap`)
+  await page.getByRole('button', { name: '发起标准核查', exact: true }).click()
+  const scapDlg = page.getByRole('dialog', { name: '发起标准核查' })
+  await scapDlg.locator('.el-select').nth(0).click()
+  await page.getByRole('option', { name: /Ubuntu 24\.04 CIS/ }).click()
+  await expect(scapDlg).toContainText('可选适用主机 1 台')
+  await expect(scapDlg).toContainText('已禁选 版本不匹配 1 台')
+  await scapDlg.locator('.el-select').nth(1).click()
+  const matchedHostOpt = page.getByRole('option', { name: /scap-u24-ready/ })
+  const mismatchHostOpt = page.getByRole('option', { name: /scap-rocky9-mismatch/ })
+  await expect(matchedHostOpt).toBeVisible()
+  await expect(matchedHostOpt).not.toHaveAttribute('aria-disabled', 'true')
+  await expect(mismatchHostOpt).toHaveAttribute('aria-disabled', 'true')
+  await expect(mismatchHostOpt).toContainText('系统版本不匹配')
+  await page.keyboard.press('Escape')
+  await scapDlg.locator('.el-dialog__headerbtn').click()
+  checks.push('rev-026-scap-os-version-mismatch-host-disabled')
+
+  // 9. BKL-015: Virus scan evidence surfaces archive_not_expanded & rule_prefix_truncated issues
+  await page.goto(`${base}/virus`)
+  await page.getByRole('tab', { name: '扫描任务', exact: true }).click()
+  await page.getByRole('button', { name: '逐主机证据', exact: true }).first().click()
+  const evDlg = page.getByRole('dialog', { name: '逐主机扫描证据' })
+  await expect(evDlg).toContainText('仅检查文件前 2MiB（尾部未做内置规则匹配）')
+  await expect(evDlg).toContainText('压缩归档未展开内部文件（仅检查归档文件本身）')
+  await evDlg.locator('.el-dialog__headerbtn').click()
+  checks.push('bkl-015-virus-evidence-archive-and-prefix-truncation-labels')
+
+  // 10. BKL-019: Libraries vendor advisories dialog surfaces metadata-only unmapped ratio & badge
+  await page.goto(`${base}/libraries`)
+  await page.getByRole('button', { name: '厂商公告', exact: true }).first().click()
+  const advDlg = page.getByRole('dialog', { name: 'ubuntu-usn-main · 厂商公告原件' })
+  await expect(advDlg).toContainText('仅元数据未映射规则 1 份（50%）')
+  await expect(advDlg.locator('.el-tag', { hasText: '仅元数据' })).toBeVisible()
+  await advDlg.locator('.el-dialog__headerbtn').click()
+  checks.push('bkl-019-vendor-advisory-metadata-only-ratio-and-tag')
+
+  // 11. BKL-021: Baseline compliance dialog separates automated vs manual-only evidence boundary
+  await page.goto(`${base}/baseline`)
+  await page.getByRole('button', { name: '明细', exact: true }).first().click()
+  await page.getByRole('button', { name: '等保条款与证据', exact: true }).click()
+  const compDlg = page.getByRole('dialog', { name: '等保条款与证据' })
+  await expect(compDlg).toContainText('自动+人工复核 1 条（自动通过 1 · 自动未通过 0 · 执行报错 0）· 纯人工取证 1 条 · 已人工复核 1 / 2 条；配置声明检查不替代运行态与现场证据。')
+  await expect(compDlg).toContainText('人工取证')
+  await shot('baseline-compliance-evidence-boundary.png')
+  checks.push('bkl-021-baseline-compliance-evidence-boundary-summary')
 
   assert.deepEqual(errors, [])
   assert.deepEqual(unexpected, [])

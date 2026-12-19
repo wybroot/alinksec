@@ -703,7 +703,7 @@ jobs:
       - name: Check alert pagination, account management and password errors
         working-directory: web
         run: node test/review-defects-browser.mjs
-      - name: Check PR 78-86 review acceptance workflows in production browser
+      - name: Check PR 78-91 review acceptance workflows in production browser
         working-directory: web
         run: node test/review-acceptance-browser.mjs
       - name: Check retained port and process rows after enumeration failures with SQLite responses
