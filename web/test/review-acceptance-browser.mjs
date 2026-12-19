@@ -314,7 +314,7 @@ try {
         max_attempts: 1,
         updated_at: '2026-12-19 10:01:00',
       })
-      return ok({ ok: true, testId: 'TEST-E2E-001', deliveryStatus: 'delivered', message: 'ok' })
+      return ok({ accepted: true, httpStatus: 200, receiptCode: '0', testId: 'TEST-E2E-001', deliveryStatus: 'delivered' })
     }
     if (method === 'GET' && path === '/api/evidence') return ok([])
     if (method === 'GET' && path === '/api/evidence/targets') {
@@ -470,6 +470,7 @@ try {
   await page.getByRole('tab', { name: '告警通道', exact: true }).click()
   await expect(page.locator('.el-tabs__content')).toContainText('AL-20261219-01')
   await page.getByRole('button', { name: '测试发送', exact: true }).click()
+  await page.getByRole('button', { name: '确认发送', exact: true }).click()
   await expect(page.locator('.el-tabs__content')).toContainText('TEST-E2E-001')
   checks.push('rev-016-bkl-037-notify-test-send-and-delivery-receipt-table')
 
