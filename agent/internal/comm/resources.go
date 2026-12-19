@@ -13,7 +13,9 @@ import (
 
 type resourceEventPayload struct {
 	resources.State
-	ManualPaused bool `json:"manual_paused"`
+	ManualPaused bool          `json:"manual_paused"`
+	QueueStats   *QueueStats   `json:"queue_stats,omitempty"`
+	WorkdirUsage *WorkdirUsage `json:"workdir_usage,omitempty"`
 }
 
 func (c *Client) reportResourceState(state resources.State, actionTaken string) {
@@ -21,6 +23,14 @@ func (c *Client) reportResourceState(state resources.State, actionTaken string) 
 		state.At = time.Now()
 	}
 	payload := resourceEventPayload{State: state, ManualPaused: c.collectPaused.Load()}
+	if c.queue != nil {
+		qs := c.queue.Stats()
+		payload.QueueStats = &qs
+	}
+	if c.workdirBudget != nil {
+		wu := c.workdirBudget.Snapshot()
+		payload.WorkdirUsage = &wu
+	}
 	data, _ := json.Marshal(payload)
 	c.reportSecurityEvent(&pb.RptSecurityEvent{
 		Type:        "self_defense",
@@ -63,7 +73,17 @@ func (c *Client) monitorResources(ctx context.Context, interval time.Duration, r
 			c.log.Info("Agent resource feedback", "factor", d.State.Factor, "reason", d.State.Reason, "rss", d.State.RSSBytes, "manual_paused", c.collectPaused.Load())
 			c.reportResourceState(d.State, "background_adjusted")
 		}
-		c.pushMetrics(resourceMetricsWithPause(d.State, c.collectPaused.Load()))
+		var qs *QueueStats
+		if c.queue != nil {
+			v := c.queue.Stats()
+			qs = &v
+		}
+		var wu *WorkdirUsage
+		if c.workdirBudget != nil {
+			v := c.workdirBudget.Snapshot()
+			wu = &v
+		}
+		c.pushMetrics(resourceMetricsWithRuntime(d.State, c.collectPaused.Load(), qs, wu))
 		select {
 		case <-ctx.Done():
 			return
@@ -73,6 +93,10 @@ func (c *Client) monitorResources(ctx context.Context, interval time.Duration, r
 }
 
 func resourceMetricsWithPause(s resources.State, manualPaused bool) []*pb.MetricSample {
+	return resourceMetricsWithRuntime(s, manualPaused, nil, nil)
+}
+
+func resourceMetricsWithRuntime(s resources.State, manualPaused bool, qs *QueueStats, wu *WorkdirUsage) []*pb.MetricSample {
 	out := resourceMetrics(s)
 	v := 0.0
 	if manualPaused {
@@ -83,6 +107,19 @@ func resourceMetricsWithPause(s resources.State, manualPaused bool) []*pb.Metric
 		ts = time.Now().UnixMilli()
 	}
 	out = append(out, &pb.MetricSample{Name: "alinksec_agent_collect_paused", Value: v, Ts: ts})
+	if qs != nil {
+		out = append(out,
+			&pb.MetricSample{Name: "alinksec_agent_queue_bytes", Value: float64(qs.Bytes), Ts: ts},
+			&pb.MetricSample{Name: "alinksec_agent_queue_evicted_total", Value: float64(qs.BulkEvicted + qs.StandardEvicted + qs.CriticalEvicted), Ts: ts},
+			&pb.MetricSample{Name: "alinksec_agent_queue_rejected_total", Value: float64(qs.CapacityRejected), Ts: ts},
+		)
+	}
+	if wu != nil {
+		out = append(out,
+			&pb.MetricSample{Name: "alinksec_agent_workdir_bytes", Value: float64(wu.TotalBytes), Ts: ts},
+			&pb.MetricSample{Name: "alinksec_agent_workdir_budget_rejects_total", Value: float64(wu.BudgetRejects), Ts: ts},
+		)
+	}
 	return out
 }
 

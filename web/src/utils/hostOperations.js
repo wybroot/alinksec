@@ -97,6 +97,27 @@ export function formatAgentResourceSummary(resource) {
     tagType = 'primary'
   }
 
+  const queueStats = resource.queue_stats && typeof resource.queue_stats === 'object' ? resource.queue_stats : null
+  const workdirUsage = resource.workdir_usage && typeof resource.workdir_usage === 'object' ? resource.workdir_usage : null
+  const fmtMiB = n => (Number.isFinite(Number(n)) && Number(n) >= 0 ? `${(Number(n) / (1024 * 1024)).toFixed(1)} MiB` : '—')
+  const extraParts = []
+  let storagePressure = false
+  if (queueStats) {
+    const evicted = Number(queueStats.bulk_evicted || 0) + Number(queueStats.standard_evicted || 0) + Number(queueStats.critical_evicted || 0)
+    const rejected = Number(queueStats.capacity_rejected || 0)
+    if (rejected > 0 || Number(queueStats.critical_evicted || 0) > 0) storagePressure = true
+    extraParts.push(`离线队列 ${fmtMiB(queueStats.bytes)}${evicted > 0 || rejected > 0 ? `（淘汰 ${evicted} / 拒收 ${rejected}）` : ''}`)
+  }
+  if (workdirUsage) {
+    const rejects = Number(workdirUsage.budget_rejects || 0)
+    if (rejects > 0) storagePressure = true
+    const limitPart = Number(workdirUsage.hard_limit_bytes || 0) > 0 ? ` / ${fmtMiB(workdirUsage.hard_limit_bytes)}` : ''
+    extraParts.push(`工作目录 ${fmtMiB(workdirUsage.total_bytes)}${limitPart}${rejects > 0 ? `（超预算拒收 ${rejects}）` : ''}`)
+  }
+  if (storagePressure && tagType === 'success') {
+    tagType = 'warning'
+  }
+
   return {
     statusLabel,
     tagType,
@@ -105,7 +126,7 @@ export function formatAgentResourceSummary(resource) {
     backoffLabel: manualPaused
       ? `人工暂停（本地防护与心跳保持运行 · ${factor}x）`
       : (factor > 1 ? `${factor}x 退避（${reason}）` : `1x 正常（${reason}）`),
-    detailText: `Agent 内存 ${rssMb} · Agent CPU ${cpuText}${scanActive ? ' · 扫描活跃' : ''}${manualPaused ? ' · 已暂停周期采集' : ''}`,
+    detailText: `Agent 内存 ${rssMb} · Agent CPU ${cpuText}${scanActive ? ' · 扫描活跃' : ''}${manualPaused ? ' · 已暂停周期采集' : ''}${extraParts.length ? ` · ${extraParts.join(' · ')}` : ''}`,
   }
 }
 

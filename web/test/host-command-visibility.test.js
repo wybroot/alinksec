@@ -181,3 +181,17 @@ test('BKL-045 manual pause and config integrity recovery states render distinctl
   assert.equal(alertsVue.includes('查看样本捕获'), true)
   assert.equal(alertsVue.includes('样本捕获失败'), true)
 })
+
+test('BKL-028 / BKL-029 queue evictions and workdir budget telemetry surface in host resource summary', () => {
+  const withPressure = formatAgentResourceSummary({
+    factor: 1,
+    reason: 'normal',
+    sampling_ok: true,
+    rss_bytes: 64 * 1024 * 1024,
+    queue_stats: { bytes: 2 * 1024 * 1024, bulk_evicted: 3, standard_evicted: 1, critical_evicted: 0, capacity_rejected: 1 },
+    workdir_usage: { total_bytes: 48 * 1024 * 1024, hard_limit_bytes: 480 * 1024 * 1024, budget_rejects: 0 },
+  })
+  assert.equal(withPressure.tagType, 'warning')
+  assert.match(withPressure.detailText, /离线队列 2\.0 MiB（淘汰 4 \/ 拒收 1）/)
+  assert.match(withPressure.detailText, /工作目录 48\.0 MiB \/ 480\.0 MiB/)
+})

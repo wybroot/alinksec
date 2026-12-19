@@ -187,4 +187,19 @@ func TestManualPauseAndResumePublishResourceStateAndMetric(t *testing.T) {
 	if foundPaused != 1.0 {
 		t.Fatalf("expected alinksec_agent_collect_paused=1, got %v", foundPaused)
 	}
+
+	// BKL-028 / BKL-029: runtime resource metrics include offline queue and workdir budget counters.
+	qs := &QueueStats{Bytes: 2 << 20, BulkEvicted: 3, StandardEvicted: 1, CapacityRejected: 2}
+	wu := &WorkdirUsage{TotalBytes: 42 << 20, HardLimitBytes: 480 << 20, BudgetRejects: 1}
+	metrics := map[string]float64{}
+	for _, m := range resourceMetricsWithRuntime(resources.State{Factor: 1, SamplingOK: true}, false, qs, wu) {
+		metrics[m.Name] = m.Value
+	}
+	if metrics["alinksec_agent_queue_bytes"] != float64(2<<20) ||
+		metrics["alinksec_agent_queue_evicted_total"] != 4 ||
+		metrics["alinksec_agent_queue_rejected_total"] != 2 ||
+		metrics["alinksec_agent_workdir_bytes"] != float64(42<<20) ||
+		metrics["alinksec_agent_workdir_budget_rejects_total"] != 1 {
+		t.Fatalf("unexpected runtime queue/workdir metrics: %+v", metrics)
+	}
 }

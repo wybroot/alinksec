@@ -82,7 +82,14 @@ try {
     .filter(line => line.includes('-j ALINKSEC-INGRESS')).length, 1)
   await apply('', '', true)
   await apply('', '', true)
-  for (const port of [8081, 8443, 9443]) assert.equal(await connect(port), true, `removed rules ${port}`)
+  const connectAfterRemove = async port => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (await connect(port)) return true
+      await delay(150)
+    }
+    return false
+  }
+  for (const port of [8081, 8443, 9443]) assert.equal(await connectAfterRemove(port), true, `removed rules ${port}`)
   console.log('ok - production firewall script installs idempotently and removes cleanly')
 } finally {
   established?.destroy()

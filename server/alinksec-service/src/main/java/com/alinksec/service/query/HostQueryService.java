@@ -165,6 +165,26 @@ public class HostQueryService {
                     if (node.has("at") && !node.path("at").asText("").isBlank()) {
                         out.put("reported_at", node.path("at").asText());
                     }
+                    if (node.has("queue_stats") && node.get("queue_stats").isObject()) {
+                        var qs = node.get("queue_stats");
+                        Map<String, Object> qm = new HashMap<>();
+                        qm.put("bytes", qs.path("bytes").asLong(0L));
+                        qm.put("limit_bytes", qs.path("limitBytes").asLong(0L));
+                        qm.put("bulk_evicted", qs.path("bulkEvicted").asLong(0L));
+                        qm.put("standard_evicted", qs.path("standardEvicted").asLong(0L));
+                        qm.put("critical_evicted", qs.path("criticalEvicted").asLong(0L));
+                        qm.put("capacity_rejected", qs.path("capacityRejected").asLong(0L));
+                        out.put("queue_stats", qm);
+                    }
+                    if (node.has("workdir_usage") && node.get("workdir_usage").isObject()) {
+                        var wu = node.get("workdir_usage");
+                        Map<String, Object> wm = new HashMap<>();
+                        wm.put("total_bytes", wu.path("totalBytes").asLong(0L));
+                        wm.put("hard_limit_bytes", wu.path("hardLimitBytes").asLong(0L));
+                        wm.put("free_disk_bytes", wu.path("freeDiskBytes").asLong(0L));
+                        wm.put("budget_rejects", wu.path("budgetRejects").asLong(0L));
+                        out.put("workdir_usage", wm);
+                    }
                 }
             } catch (RuntimeException ignored) {
                 // Keep raw observed_at even if detail JSON is malformed.
