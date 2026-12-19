@@ -2,12 +2,16 @@ package comm
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/netip"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/alinksec/alinksec-agent/internal/config"
+	"github.com/alinksec/alinksec-agent/internal/guard"
 	pb "github.com/alinksec/alinksec-agent/internal/proto"
 )
 
@@ -249,5 +253,120 @@ func TestExecuteProtectActionKillInstanceAndDeadlineContract(t *testing.T) {
 	replayed := c2.handleCommand(valid, nil, context.Background())
 	if len(replayed) != 1 || replayed[0].Stage != pb.RptAck_DONE || len(instanceCalls) != 1 {
 		t.Fatalf("replayed valid kill did not return cached DONE: acks=%+v calls=%v", replayed, instanceCalls)
+	}
+}
+
+func TestExecuteProtectActionManualIPBlockAndUnblock(t *testing.T) {
+	oldNow := nowUnixMilli
+	t.Cleanup(func() { nowUnixMilli = oldNow })
+	fixedNow := int64(1_760_000_000_000)
+	nowUnixMilli = func() int64 { return fixedNow }
+
+	var applied []string
+	var failApply error
+	workDir := t.TempDir()
+	c := persistentTestClient(t, workDir)
+	c.cfg = &config.Config{ServerAddr: "198.51.100.10:9090"}
+	c.manualIPBlocker = guard.NewManualIPBlockerWithApply(func(ip netip.Addr, enabled bool) error {
+		if failApply != nil {
+			return failApply
+		}
+		if enabled {
+			applied = append(applied, "block:"+ip.String())
+		} else {
+			applied = append(applied, "unblock:"+ip.String())
+		}
+		return nil
+	}, nil)
+	t.Cleanup(func() { _ = c.manualIPBlocker.Close() })
+
+	// 1. Management server IP must be refused.
+	mgmtCmd := &pb.Command{
+		CmdId: "ip-block-mgmt",
+		Payload: &pb.Command_ProtectAction{
+			ProtectAction: &pb.CmdProtectAction{
+				Action:                 pb.CmdProtectAction_BLOCK_IP,
+				Target:                 "198.51.100.10",
+				DurationSec:            600,
+				DispatchDeadlineUnixMs: fixedNow + 60_000,
+			},
+		},
+	}
+	if acks := c.handleCommand(mgmtCmd, nil, context.Background()); len(acks) != 2 || acks[1].Stage != pb.RptAck_FAILED || !strings.Contains(acks[1].Message, "protected_management_ip_refused") {
+		t.Fatalf("expected management IP refusal, got %+v", acks)
+	}
+
+	// 2. Expired dispatch deadline must be refused.
+	expiredCmd := &pb.Command{
+		CmdId: "ip-block-expired",
+		Payload: &pb.Command_ProtectAction{
+			ProtectAction: &pb.CmdProtectAction{
+				Action:                 pb.CmdProtectAction_BLOCK_IP,
+				Target:                 "203.0.113.55",
+				DurationSec:            600,
+				DispatchDeadlineUnixMs: fixedNow,
+			},
+		},
+	}
+	if acks := c.handleCommand(expiredCmd, nil, context.Background()); len(acks) != 2 || acks[1].Stage != pb.RptAck_FAILED || !strings.Contains(acks[1].Message, "ip_block_command_expired") {
+		t.Fatalf("expected expired deadline refusal, got %+v", acks)
+	}
+
+	// 3. Valid block succeeds, replays DONE across restart without re-applying, then unblock succeeds.
+	blockCmd := &pb.Command{
+		CmdId: "ip-block-valid",
+		Payload: &pb.Command_ProtectAction{
+			ProtectAction: &pb.CmdProtectAction{
+				Action:                 pb.CmdProtectAction_BLOCK_IP,
+				Target:                 "203.0.113.55",
+				DurationSec:            600,
+				Reason:                 "manual triage",
+				DispatchDeadlineUnixMs: fixedNow + 60_000,
+			},
+		},
+	}
+	if acks := c.handleCommand(blockCmd, nil, context.Background()); len(acks) != 2 || acks[1].Stage != pb.RptAck_DONE {
+		t.Fatalf("expected block DONE, got %+v", acks)
+	}
+	if len(applied) != 1 || applied[0] != "block:203.0.113.55" {
+		t.Fatalf("unexpected firewall actions: %v", applied)
+	}
+	if replay := c.handleCommand(blockCmd, nil, context.Background()); len(replay) != 1 || replay[0].Stage != pb.RptAck_DONE || len(applied) != 1 {
+		t.Fatalf("expected deduplicated DONE replay, got acks=%+v applied=%v", replay, applied)
+	}
+
+	unblockCmd := &pb.Command{
+		CmdId: "ip-unblock-valid",
+		Payload: &pb.Command_ProtectAction{
+			ProtectAction: &pb.CmdProtectAction{
+				Action:                 pb.CmdProtectAction_UNBLOCK_IP,
+				Target:                 "203.0.113.55",
+				Reason:                 "resolved",
+				DispatchDeadlineUnixMs: fixedNow + 60_000,
+			},
+		},
+	}
+	if acks := c.handleCommand(unblockCmd, nil, context.Background()); len(acks) != 2 || acks[1].Stage != pb.RptAck_DONE {
+		t.Fatalf("expected unblock DONE, got %+v", acks)
+	}
+	if len(applied) != 2 || applied[1] != "unblock:203.0.113.55" {
+		t.Fatalf("unexpected firewall actions after unblock: %v", applied)
+	}
+
+	// 4. Firewall failure returns FAILED ACK.
+	failApply = errors.New("permission denied")
+	failCmd := &pb.Command{
+		CmdId: "ip-block-fail",
+		Payload: &pb.Command_ProtectAction{
+			ProtectAction: &pb.CmdProtectAction{
+				Action:                 pb.CmdProtectAction_BLOCK_IP,
+				Target:                 "203.0.113.56",
+				DurationSec:            600,
+				DispatchDeadlineUnixMs: fixedNow + 60_000,
+			},
+		},
+	}
+	if acks := c.handleCommand(failCmd, nil, context.Background()); len(acks) != 2 || acks[1].Stage != pb.RptAck_FAILED || !strings.Contains(acks[1].Message, "firewall_apply_failed") {
+		t.Fatalf("expected firewall failure ACK, got %+v", acks)
 	}
 }

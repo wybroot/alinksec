@@ -90,6 +90,8 @@ public class PolicyStoreService {
         return jdbc.queryForObject("SELECT CAST(content AS TEXT) FROM t_policy_state WHERE id = 1", String.class);
     }
 
+    public record RebuildResult(String policyVersion, String batchId, List<String> commandIds, int dispatchedCount) {}
+
     /**
      * 重建快照并递增版本，随后即时推送在线 Agent（离线 Agent 由心跳版本比对补同步）。
      *
@@ -101,18 +103,22 @@ public class PolicyStoreService {
 
     /** 重建快照并递增版本，绑定下发操作人 {@code issuedBy}。 */
     public synchronized String rebuild(Long issuedBy) {
+        return rebuildWithTrace(issuedBy).policyVersion();
+    }
+
+    /** 重建快照并递增版本，同时返回策略版本、同步批次编号与全部在线下发指令 ID（BKL-035）。 */
+    public synchronized RebuildResult rebuildWithTrace(Long issuedBy) {
         if(transactionManager==null)return rebuildLocked(issuedBy);
         return new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(status->rebuildLocked(issuedBy));
     }
-    private String rebuildLocked(Long issuedBy) {
+    private RebuildResult rebuildLocked(Long issuedBy) {
         jdbc.update("UPDATE t_policy_state SET version=version WHERE id=1");
         String content = buildFromRules();
         Long version = jdbc.queryForObject(
                 "UPDATE t_policy_state SET version = version + 1, content = ?, updated_at = CURRENT_TIMESTAMP " +
                         "WHERE id = 1 RETURNING version", Long.class, content);
         log.info("策略快照已重建: version={} content_bytes={}", version, content.length());
-        pushToOnlineAgents(issuedBy);
-        return "v" + version;
+        return pushToOnlineAgents(issuedBy, "v" + version, content);
     }
 
     /** 聚合 t_protect_rule → policy_json（诱饵配置 + EDR 进程规则）。 */
@@ -218,17 +224,25 @@ public class PolicyStoreService {
     }
 
     /** 即时推送在线 Agent（status=1 在线；PENDING 兜底：上线心跳版本落后自动触发） */
-    private void pushToOnlineAgents(Long issuedBy) {
-        var snapshot=jdbc.queryForMap("SELECT version,CAST(content AS TEXT) AS content FROM t_policy_state WHERE id=1");
-        String version="v"+snapshot.get("version");
-        String content=snapshot.get("content").toString();
+    private RebuildResult pushToOnlineAgents(Long issuedBy, String version, String content) {
         List<String> online = jdbc.queryForList(
-                "SELECT agent_id FROM t_agent WHERE status = 1", String.class);
-        try (var ignored = commandService.openBatch(online.size())) {
-            for (String agentId : online) {
-                commandService.dispatchPolicySync(agentId, version, content, issuedBy);
+                "SELECT agent_id FROM t_agent WHERE status = 1 ORDER BY agent_id", String.class);
+        List<String> commandIds = new java.util.ArrayList<>(online.size());
+        String batchId = null;
+        if (!online.isEmpty()) {
+            try (var batch = commandService.openBatch(online.size(), true)) {
+                if (batch != null) {
+                    batchId = batch.batchId();
+                }
+                for (String agentId : online) {
+                    String cmdId = commandService.dispatchPolicySync(agentId, version, content, issuedBy);
+                    if (cmdId != null && !cmdId.isBlank()) {
+                        commandIds.add(cmdId);
+                    }
+                }
             }
         }
-        log.info("策略热下发: version={} 在线推送 {} 台 issued_by={}", version, online.size(), issuedBy);
+        log.info("策略热下发: version={} batch_id={} 在线推送 {} 台 issued_by={}", version, batchId, online.size(), issuedBy);
+        return new RebuildResult(version, batchId, List.copyOf(commandIds), commandIds.size());
     }
 }

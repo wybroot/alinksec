@@ -175,6 +175,7 @@ public class HostQueryService {
                 String targetVal = "";
                 String reasonVal = "";
                 long ct = 0L;
+                long durationSec = 0L;
                 String encoded = p == null ? "" : p.path("command_b64").asText("");
                 if (!encoded.isBlank()) {
                     var cmd = com.alinksec.proto.Command.parseFrom(java.util.Base64.getDecoder().decode(encoded));
@@ -184,6 +185,7 @@ public class HostQueryService {
                         targetVal = pa.getTarget();
                         reasonVal = pa.getReason();
                         ct = pa.getProcessCreateTimeMs();
+                        durationSec = pa.getDurationSec();
                     }
                 }
                 if (actionName.isEmpty() && p != null) {
@@ -192,11 +194,13 @@ public class HostQueryService {
                     targetVal = pa.path("target").asText("");
                     reasonVal = pa.path("reason").asText("");
                     ct = pa.has("processCreateTimeMs") ? pa.path("processCreateTimeMs").asLong(0L) : pa.path("process_create_time_ms").asLong(0L);
+                    durationSec = pa.has("durationSec") ? pa.path("durationSec").asLong(0L) : pa.path("duration_sec").asLong(0L);
                 }
                 row.put("action", actionName);
                 row.put("target", targetVal);
                 row.put("reason", reasonVal);
                 row.put("process_create_time_ms", ct);
+                row.put("duration_sec", durationSec);
             } catch (Exception ignored) {
                 row.put("action", "");
                 row.put("target", "");

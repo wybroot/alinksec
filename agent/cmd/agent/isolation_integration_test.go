@@ -39,10 +39,17 @@ func TestNativeIsolationLifecycle(t *testing.T) {
 		t.Fatal("external TCP baseline endpoint unavailable", err)
 	}
 	probe := net.JoinHostPort(addresses[0].String(), "443")
+	var lastLocalAddr, lastRemoteAddr string
 	connects := func() bool {
 		c, err := net.DialTimeout("tcp", probe, 1500*time.Millisecond)
 		if err != nil {
 			return false
+		}
+		if c.LocalAddr() != nil {
+			lastLocalAddr = c.LocalAddr().String()
+		}
+		if c.RemoteAddr() != nil {
+			lastRemoteAddr = c.RemoteAddr().String()
 		}
 		c.Close()
 		return true
@@ -174,7 +181,7 @@ func TestNativeIsolationLifecycle(t *testing.T) {
 	}
 	if connects() {
 		if runtime.GOOS == "linux" {
-			logLinuxIsolationProbeFailure(t, lease)
+			logLinuxIsolationProbeFailure(t, lease, lastLocalAddr, lastRemoteAddr)
 		}
 		t.Fatal("business TCP bypassed isolation despite a pre-existing allow rule")
 	}
@@ -261,15 +268,18 @@ func TestNativeIsolationLifecycle(t *testing.T) {
 	}
 }
 
-func logLinuxIsolationProbeFailure(t *testing.T, lease *isolation.Lease) {
+func logLinuxIsolationProbeFailure(t *testing.T, lease *isolation.Lease, localAddr, remoteAddr string) {
 	t.Helper()
-	t.Logf("isolation probe connected: phase=%s revision=%d confirmed=%t remaining=%s",
-		lease.Phase, lease.Revision, !lease.Confirmed.IsZero(), time.Until(lease.Deadline).Round(time.Millisecond))
+	t.Logf("isolation probe connected: phase=%s revision=%d confirmed=%t remaining=%s tuple=%s->%s",
+		lease.Phase, lease.Revision, !lease.Confirmed.IsZero(), time.Until(lease.Deadline).Round(time.Millisecond), localAddr, remoteAddr)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	chain := "ALKISO_" + lease.ID[:16]
 	tag := "alinksec-isolation:" + lease.ID
+	if ver, err := exec.CommandContext(ctx, "iptables", "-V").Output(); err == nil {
+		t.Logf("isolation iptables version: %s", strings.TrimSpace(string(ver)))
+	}
 	// Report rule presence and position without logging unrelated rules.
 	output, err := exec.CommandContext(ctx, "iptables", "-w", "1", "-S", "OUTPUT").Output()
 	if err != nil {
@@ -287,6 +297,9 @@ func logLinuxIsolationProbeFailure(t *testing.T, lease *isolation.Lease) {
 			}
 		}
 		t.Logf("isolation OUTPUT rules=%d owned_jump_position=%d (0 means absent)", position, ownedJump)
+	}
+	if counters, err := exec.CommandContext(ctx, "iptables", "-w", "1", "-nvL", chain).Output(); err == nil {
+		t.Logf("isolation owned chain counters:\n%.2048s", string(counters))
 	}
 	deny := exec.CommandContext(ctx, "iptables", "-w", "1", "-C", chain, "-m", "comment", "--comment", tag, "-j", "DROP")
 	t.Logf("isolation owned deny check: %v (nil means present)", deny.Run())

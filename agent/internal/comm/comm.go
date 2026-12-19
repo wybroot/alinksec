@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -113,6 +114,8 @@ type Client struct {
 	// 勒索诱饵防护引擎（本地响应，事件经 reportSecurityEvent 上报）
 	grd                 *guard.Guard
 	windowsLogin        *windowslogin.Engine
+	manualIPMu          sync.Mutex
+	manualIPBlocker     *guard.ManualIPBlocker
 	quarantineReconcile virusscan.ReconcileReport
 
 	policyMu           sync.Mutex
@@ -1180,6 +1183,53 @@ func (c *Client) executeProtectAction(pa *pb.CmdProtectAction, received *pb.RptA
 			stage, code = pb.RptAck_FAILED, 1
 		}
 		return []*pb.RptAck{received, {CmdId: cmdID, Stage: stage, Code: code, Message: msg}}
+	case pb.CmdProtectAction_BLOCK_IP:
+		if pa.GetDispatchDeadlineUnixMs() > 0 && nowUnixMilli() >= pa.GetDispatchDeadlineUnixMs() {
+			return []*pb.RptAck{received, {CmdId: cmdID, Stage: pb.RptAck_FAILED, Code: 1,
+				Message: "ip_block_command_expired: dispatch deadline passed before execution"}}
+		}
+		durSec := pa.GetDurationSec()
+		if durSec == 0 {
+			durSec = int64(guard.DefaultManualBlockDuration.Seconds())
+		}
+		ip, expires, err := c.getManualIPBlocker().Block(pa.GetTarget(), time.Duration(durSec)*time.Second, c.protectedManagementIPs())
+		if err != nil {
+			return []*pb.RptAck{received, {CmdId: cmdID, Stage: pb.RptAck_FAILED, Code: 1, Message: err.Error()}}
+		}
+		c.reportSecurityEvent(&pb.RptSecurityEvent{
+			Type:        "manual_action",
+			RuleId:      "manual-ip-block",
+			RuleName:    "人工封禁 IP",
+			Severity:    pb.Severity_SEV_INFO,
+			ActionTaken: "blocked",
+			Detail:      fmt.Sprintf(`{"cmd_id":%q,"ip":%q,"duration_sec":%d,"expires_at":%q,"reason":%q}`, cmdID, ip.String(), durSec, expires.UTC().Format(time.RFC3339), pa.GetReason()),
+			EventTs:     nowUnixMilli(),
+		})
+		return []*pb.RptAck{received, {CmdId: cmdID, Stage: pb.RptAck_DONE,
+			Message: fmt.Sprintf("blocked ip %s for %ds (until %s)", ip.String(), durSec, expires.UTC().Format(time.RFC3339))}}
+	case pb.CmdProtectAction_UNBLOCK_IP:
+		if pa.GetDispatchDeadlineUnixMs() > 0 && nowUnixMilli() >= pa.GetDispatchDeadlineUnixMs() {
+			return []*pb.RptAck{received, {CmdId: cmdID, Stage: pb.RptAck_FAILED, Code: 1,
+				Message: "ip_block_command_expired: dispatch deadline passed before execution"}}
+		}
+		ip, existed, err := c.getManualIPBlocker().Unblock(pa.GetTarget(), c.protectedManagementIPs())
+		if err != nil {
+			return []*pb.RptAck{received, {CmdId: cmdID, Stage: pb.RptAck_FAILED, Code: 1, Message: err.Error()}}
+		}
+		c.reportSecurityEvent(&pb.RptSecurityEvent{
+			Type:        "manual_action",
+			RuleId:      "manual-ip-block",
+			RuleName:    "人工解封 IP",
+			Severity:    pb.Severity_SEV_INFO,
+			ActionTaken: "unblocked",
+			Detail:      fmt.Sprintf(`{"cmd_id":%q,"ip":%q,"was_active":%t,"reason":%q}`, cmdID, ip.String(), existed, pa.GetReason()),
+			EventTs:     nowUnixMilli(),
+		})
+		msg := fmt.Sprintf("unblocked ip %s", ip.String())
+		if !existed {
+			msg = fmt.Sprintf("ip %s was not actively blocked; cleanup verified", ip.String())
+		}
+		return []*pb.RptAck{received, {CmdId: cmdID, Stage: pb.RptAck_DONE, Message: msg}}
 	case pb.CmdProtectAction_ISOLATE_HOST:
 		if c.isolationContract != 1 || pa.GetIsolationContract() != 1 {
 			return []*pb.RptAck{received, {CmdId: cmdID, Stage: pb.RptAck_FAILED, Code: 1, Message: "native isolation lease contract 1 is required"}}
@@ -1205,6 +1255,30 @@ func (c *Client) executeProtectAction(pa *pb.CmdProtectAction, received *pb.RptA
 		return []*pb.RptAck{received, {CmdId: cmdID, Stage: pb.RptAck_FAILED, Code: 1,
 			Message: fmt.Sprintf("protect action %v not implemented", pa.GetAction())}}
 	}
+}
+
+func (c *Client) getManualIPBlocker() *guard.ManualIPBlocker {
+	c.manualIPMu.Lock()
+	defer c.manualIPMu.Unlock()
+	if c.manualIPBlocker == nil {
+		c.manualIPBlocker = guard.NewManualIPBlocker()
+	}
+	return c.manualIPBlocker
+}
+
+func (c *Client) protectedManagementIPs() []netip.Addr {
+	if c.cfg == nil || strings.TrimSpace(c.cfg.ServerAddr) == "" {
+		return nil
+	}
+	host := strings.TrimSpace(c.cfg.ServerAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{addr.Unmap()}
+	}
+	return nil
 }
 
 /* ==================== 基线核查 ==================== */

@@ -110,6 +110,8 @@
       <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:14px">
         <el-button size="small" :loading="busyAction === 'collect'" @click="doCollect">立即采集</el-button>
         <el-button size="small" :loading="busyAction === 'scan'" @click="doQuickScan">病毒快扫</el-button>
+        <el-button v-if="canManageProcess" size="small" type="warning" plain @click="openIpAction('block_ip')">封禁 IP</el-button>
+        <el-button v-if="canManageProcess" size="small" plain @click="openIpAction('unblock_ip')">解封 IP</el-button>
         <el-button v-if="getUser()?.role==='admin'" size="small" @click="maintenance(curHost)">计划维护</el-button>
         <el-button v-if="getUser()?.role==='admin' && canRotateHostCert(identityInfo)" size="small" type="primary" plain :loading="busyAction === 'rotate'" @click="doRotateCert(curHost)">轮换证书</el-button>
         <el-button v-if="getUser()?.role==='admin'" size="small" type="warning" plain :loading="busyAction === 'recovery'" @click="doRecoveryToken(curHost)">恢复注册码</el-button>
@@ -209,8 +211,8 @@
           </div>
           <el-table v-if="protectActions.length" :data="protectActions" size="small" max-height="180">
             <el-table-column prop="cmd_id" label="指令编号" width="115" show-overflow-tooltip />
-            <el-table-column label="动作 / 目标" min-width="120" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.action || '—' }} · {{ row.target || '—' }}</template>
+            <el-table-column label="动作 / 目标" min-width="140" show-overflow-tooltip>
+              <template #default="{ row }">{{ formatProtectActionLabel(row.action) }} · {{ row.target || '—' }}<span v-if="Number(row.duration_sec) > 0">（{{ row.duration_sec }}s）</span></template>
             </el-table-column>
             <el-table-column prop="operator" label="操作人" width="84" show-overflow-tooltip>
               <template #default="{ row }">{{ row.operator || '系统' }}</template>
@@ -264,6 +266,24 @@
       </section>
     </template>
   </el-drawer>
+
+  <el-dialog v-model="ipActionDlg.visible" :title="ipActionDlg.action === 'block_ip' ? '人工封禁来源 IP' : '人工解封来源 IP'" width="min(460px, calc(100vw - 24px))">
+    <el-form label-position="top">
+      <el-form-item label="目标 IP（单个 IPv4 或 IPv6，自动拦截回环/管理端 IP）" required>
+        <el-input v-model="ipActionDlg.target" placeholder="如：203.0.113.55" />
+      </el-form-item>
+      <el-form-item v-if="ipActionDlg.action === 'block_ip'" label="封禁时长（秒，60 至 86400，到期自动解除）">
+        <el-input-number v-model="ipActionDlg.durationSec" :min="60" :max="86400" :step="300" style="width:100%" />
+      </el-form-item>
+      <el-form-item label="处置原因" required>
+        <el-input v-model="ipActionDlg.reason" maxlength="256" placeholder="如：异常扫描源临时封禁，工单 SEC-204" />
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="ipActionDlg.visible = false">取消</el-button>
+      <el-button type="primary" :loading="ipActionDlg.busy" @click="submitIpAction">{{ ipActionDlg.action === 'block_ip' ? '下发封禁' : '下发解封' }}</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <script setup>
@@ -274,7 +294,7 @@ import * as echarts from 'echarts'
 import AssetCollectionStatus from '../components/AssetCollectionStatus.vue'
 import { collectionEmptyLabel, formatAssetBytes } from '../utils/asset-collection'
 import { canRotateHostCert, formatCertExpiry } from '../utils/hostIdentity'
-import { commandStatusMeta, formatAgentResourceSummary, formatSignatureUpdateStatus, processKillEligibility } from '../utils/hostOperations'
+import { commandStatusMeta, formatAgentResourceSummary, formatProtectActionLabel, formatSignatureUpdateStatus, processKillEligibility, validateManualBlockIpInput } from '../utils/hostOperations'
 import { getUser, setHostMaintenance, fetchHosts, fetchHostState, fetchGroups, fetchHostDetail, fetchHostSoftware, fetchHostIdentity, rotateHostCert, revokeHostIdentity, createRecoveryEnrollToken, fetchHostMetrics, armUninstallToken, createEnrollToken, collectNow, isolateHost, createVirusTask, protectAction, fetchProtectActions } from '../api'
 async function maintenance(host){
  try{const {value}=await ElMessageBox.prompt('维护期间抑制离线告警，最长86400秒；输入0结束维护。','计划维护',{inputValue:'3600',inputPattern:/^\d{1,5}$/,inputErrorMessage:'请输入0到86400秒'});await setHostMaintenance(host.agentId,Number(value));ElMessage.success('维护窗口已更新')}catch(e){if(e?.message)ElMessage.error(e.message)}
@@ -312,6 +332,34 @@ const softwareInventory = ref({})
 const protectActions = ref([])
 const protectActionsLoading = ref(false)
 const killingPid = ref(null)
+const ipActionDlg = reactive({ visible: false, action: 'block_ip', target: '', durationSec: 1800, reason: '', busy: false })
+const openIpAction = (action) => {
+  ipActionDlg.action = action
+  ipActionDlg.target = ''
+  ipActionDlg.durationSec = 1800
+  ipActionDlg.reason = ''
+  ipActionDlg.visible = true
+}
+const submitIpAction = async () => {
+  if (!curHost.agentId) return
+  const ipErr = validateManualBlockIpInput(ipActionDlg.target)
+  if (ipErr) return ElMessage({ message: ipErr, type: 'warning' })
+  if (!ipActionDlg.reason.trim()) return ElMessage({ message: '请填写处置原因', type: 'warning' })
+  ipActionDlg.busy = true
+  try {
+    const res = await protectAction(curHost.agentId, ipActionDlg.action, ipActionDlg.target.trim(), ipActionDlg.reason.trim(), {
+      durationSec: ipActionDlg.action === 'block_ip' ? Number(ipActionDlg.durationSec) : undefined,
+      deadlineSec: 300,
+    })
+    ipActionDlg.visible = false
+    ElMessage({ message: `${ipActionDlg.action === 'block_ip' ? '封禁' : '解封'}指令已创建（${res?.cmdId || '已入队'}），请在处置记录查看回执`, type: 'success', duration: 3000 })
+    await refreshProtectActions()
+  } catch (e) {
+    ElMessage({ message: e?.message || 'IP 处置指令下发失败', type: 'error' })
+  } finally {
+    ipActionDlg.busy = false
+  }
+}
 const canManageProcess = computed(() => ['admin', 'operator'].includes(getUser()?.role))
 const hostPolicyVersion = computed(() => softwareInventory.value?.policy_version || curHost.policyVersion || '未上报')
 const hostVirusDbVersion = computed(() => softwareInventory.value?.virus_db_version || curHost.virusDbVersion || '未上报')

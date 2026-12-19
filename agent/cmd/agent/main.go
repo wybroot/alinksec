@@ -287,6 +287,9 @@ func cmdUninstall(args []string) error {
 	if err := guard.ClearLoginFirewall(); err != nil {
 		return fmt.Errorf("清理登录来源封禁失败: %w", err)
 	}
+	if err := guard.ClearManualIPBlockFirewall(); err != nil {
+		return fmt.Errorf("清理人工 IP 封禁失败: %w", err)
+	}
 
 	if err := os.RemoveAll(*workDir); err != nil {
 		fmt.Fprintf(os.Stderr, "WARN: 工作目录清理不完整: %v\n", err)

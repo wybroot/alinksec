@@ -1081,7 +1081,7 @@ export function updateProtectRule(ruleId, body) {
   return put(`/api/protect/rules/${ruleId}`, body)
 }
 
-/** 安全处置下发：action = kill / isolate / restore */
+/** 安全处置下发：action = kill / isolate / restore / block_ip / unblock_ip */
 export function protectAction(agentId, action, target, reason, options = {}) {
   const body = { agentId, action, target, reason }
   if (options && options.processCreateTimeMs !== undefined && options.processCreateTimeMs !== null) {
@@ -1093,7 +1093,17 @@ export function protectAction(agentId, action, target, reason, options = {}) {
   if (options && options.deadlineSec !== undefined && options.deadlineSec !== null) {
     body.deadlineSec = options.deadlineSec
   }
+  if (options && options.durationSec !== undefined && options.durationSec !== null) {
+    body.durationSec = options.durationSec
+  }
   return post('/api/protect/actions', body)
+}
+
+export function fetchPolicySyncTrace({ batchId = '', cmdId = '' } = {}) {
+  const params = new URLSearchParams()
+  if (batchId) params.set('batchId', batchId)
+  if (cmdId) params.set('cmdId', cmdId)
+  return get(`/api/protect/policy-syncs?${params.toString()}`)
 }
 
 export function fetchProtectActions(agentId = '', limit = 20) {

@@ -29,6 +29,7 @@ import com.alinksec.service.notify.NotifyChannelService;
 import com.alinksec.service.protect.EngineStatusService;
 import com.alinksec.service.protect.FileWatchService;
 import com.alinksec.service.protect.PolicyStoreService;
+import com.alinksec.service.protect.ProcessActionCommandGuard;
 import com.alinksec.service.protect.ProtectRuleService;
 import com.alinksec.service.protect.ProtectionStatusService;
 import com.alinksec.service.protect.WindowsLoginService;
@@ -614,5 +615,187 @@ class AuditReliabilityIntegrationTest {
         assertEquals(0, jdbc.queryForObject(
                 "SELECT count(*) FROM t_audit_log WHERE detail_summary LIKE ? OR detail_summary LIKE ?",
                 Integer.class, "%" + oldPassword + "%", "%" + newPassword + "%"));
+    }
+
+    @Test
+    void policyRuleSyncBatchBidirectionalTraceAndManualIpBlockAuditAndGuard() throws Exception {
+        long uid = createAdminUser();
+        String agent1 = createOnlineAgent();
+        String agent2 = createOnlineAgent();
+
+        CommandSender sender = mock(CommandSender.class);
+        when(sender.send(anyString(), any())).thenReturn(true);
+        CommandService cmdService = newCommandService(sender);
+        PolicyStoreService policyStore = new PolicyStoreService(jdbc, cmdService);
+        policyStore.init();
+        ProtectRuleService ruleService = new ProtectRuleService(jdbc, cmdService, policyStore);
+        ProtectController protectController = new ProtectController(
+                jdbc, ruleService, mock(WindowsLoginService.class), mock(FileWatchService.class),
+                mock(EngineStatusService.class), mock(ProtectionStatusService.class));
+        protectController.setAuditService(auditService);
+
+        MockMvc mvc = MockMvcBuilders
+                .standaloneSetup(protectController)
+                .setControllerAdvice(new RestExceptionHandler(), new RestAuditResponseAdvice())
+                .addFilters(new AuditFilter(auditService))
+                .build();
+
+        // 1. Two consecutive rule updates produce distinct policy versions, distinct batch IDs,
+        //    and bidirectional audit <-> policy_sync batch/command links across both online hosts.
+        String upd1 = mvc.perform(put("/api/protect/rules/PR-0010")
+                        .requestAttr("uid", uid).requestAttr("username", "admin")
+                        .contentType("application/json")
+                        .content("{\"enabled\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.batchId").isNotEmpty())
+                .andExpect(jsonPath("$.data.policyVersion").isNotEmpty())
+                .andReturn().getResponse().getContentAsString();
+        var d1 = com.alinksec.common.util.JsonUtils.read(upd1).path("data");
+        String batch1 = d1.path("batchId").asText();
+        String version1 = d1.path("policyVersion").asText();
+        assertTrue(d1.path("dispatchedCount").asInt() >= 2);
+
+        String upd2 = mvc.perform(put("/api/protect/rules/PR-0010")
+                        .requestAttr("uid", uid).requestAttr("username", "admin")
+                        .contentType("application/json")
+                        .content("{\"enabled\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.batchId").isNotEmpty())
+                .andReturn().getResponse().getContentAsString();
+        var d2 = com.alinksec.common.util.JsonUtils.read(upd2).path("data");
+        String batch2 = d2.path("batchId").asText();
+        String version2 = d2.path("policyVersion").asText();
+        assertNotEquals(batch1, batch2);
+        assertNotEquals(version1, version2);
+
+        // Wait for async batch delivery worker to mark commands sent before querying.
+        verify(sender, timeout(5000).atLeast(4)).send(anyString(), any());
+
+        // Forward lookup by batchId returns audit record + commands for both agents in batch1 only.
+        String traceByBatch1 = mvc.perform(get("/api/protect/policy-syncs").param("batchId", batch1))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.batchId").value(batch1))
+                .andExpect(jsonPath("$.data.policyVersion").value(version1))
+                .andExpect(jsonPath("$.data.audit.action").value("protect_rule_update"))
+                .andExpect(jsonPath("$.data.audit.target_id").value("PR-0010"))
+                .andExpect(jsonPath("$.data.audit.command_id").value(batch1))
+                .andReturn().getResponse().getContentAsString();
+        var cmds1 = com.alinksec.common.util.JsonUtils.read(traceByBatch1).path("data").path("commands");
+        Set<String> batch1Agents = new HashSet<>();
+        for (var c : cmds1) {
+            assertEquals(batch1, c.path("batch_id").asText());
+            assertEquals(uid, c.path("issued_by").asLong());
+            batch1Agents.add(c.path("agent_id").asText());
+        }
+        assertTrue(batch1Agents.contains(agent1));
+        assertTrue(batch1Agents.contains(agent2));
+
+        // Reverse lookup by any single command ID in batch2 resolves batch2, its audit row, and sibling commands.
+        String singleCmdBatch2 = jdbc.queryForObject(
+                "SELECT cmd_id FROM t_command WHERE batch_id = ? AND agent_id = ? AND type = 'policy_sync'",
+                String.class, batch2, agent1);
+        assertNotNull(singleCmdBatch2);
+        String traceByCmd2 = mvc.perform(get("/api/protect/policy-syncs").param("cmdId", singleCmdBatch2))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.batchId").value(batch2))
+                .andExpect(jsonPath("$.data.policyVersion").value(version2))
+                .andExpect(jsonPath("$.data.audit.command_id").value(batch2))
+                .andReturn().getResponse().getContentAsString();
+        var cmds2 = com.alinksec.common.util.JsonUtils.read(traceByCmd2).path("data").path("commands");
+        Set<String> batch2Agents = new HashSet<>();
+        for (var c : cmds2) {
+            assertEquals(batch2, c.path("batch_id").asText());
+            batch2Agents.add(c.path("agent_id").asText());
+        }
+        assertTrue(batch2Agents.contains(agent1));
+        assertTrue(batch2Agents.contains(agent2));
+
+        // 2. Manual IP block and unblock audit binding, target/duration validation, and action listing.
+        String blockRes = mvc.perform(post("/api/protect/actions")
+                        .requestAttr("uid", uid).requestAttr("username", "admin")
+                        .contentType("application/json")
+                        .content("{\"agentId\":\"" + agent1 + "\",\"action\":\"block_ip\",\"target\":\"203.0.113.55\",\"durationSec\":600,\"reason\":\"BKL-026\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.cmdId").isNotEmpty())
+                .andReturn().getResponse().getContentAsString();
+        String blockCmdId = com.alinksec.common.util.JsonUtils.read(blockRes).path("data").path("cmdId").asText();
+        assertEquals(uid, jdbc.queryForObject("SELECT issued_by FROM t_command WHERE cmd_id = ?", Long.class, blockCmdId));
+        Map<String, Object> blockAudit = auditService.query(uid, null, "protect_action", true, true, blockCmdId, agent1, 1, 10);
+        assertEquals(1L, ((Number) blockAudit.get("total")).longValue());
+
+        String unblockRes = mvc.perform(post("/api/protect/actions")
+                        .requestAttr("uid", uid).requestAttr("username", "admin")
+                        .contentType("application/json")
+                        .content("{\"agentId\":\"" + agent1 + "\",\"action\":\"unblock_ip\",\"target\":\"203.0.113.55\",\"reason\":\"BKL-026-release\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.cmdId").isNotEmpty())
+                .andReturn().getResponse().getContentAsString();
+        String unblockCmdId = com.alinksec.common.util.JsonUtils.read(unblockRes).path("data").path("cmdId").asText();
+        assertEquals(uid, jdbc.queryForObject("SELECT issued_by FROM t_command WHERE cmd_id = ?", Long.class, unblockCmdId));
+
+        String actionsRes = mvc.perform(get("/api/protect/actions").param("agentId", agent1))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn().getResponse().getContentAsString();
+        var actionList = com.alinksec.common.util.JsonUtils.read(actionsRes).path("data");
+        boolean foundBlock = false;
+        boolean foundUnblock = false;
+        for (var row : actionList) {
+            if (blockCmdId.equals(row.path("cmd_id").asText())) {
+                assertEquals("BLOCK_IP", row.path("action").asText());
+                assertEquals("203.0.113.55", row.path("target").asText());
+                assertEquals(600, row.path("duration_sec").asInt());
+                foundBlock = true;
+            } else if (unblockCmdId.equals(row.path("cmd_id").asText())) {
+                assertEquals("UNBLOCK_IP", row.path("action").asText());
+                assertEquals("203.0.113.55", row.path("target").asText());
+                foundUnblock = true;
+            }
+        }
+        assertTrue(foundBlock && foundUnblock);
+
+        // Unsafe IPs and invalid durations are rejected without inserting t_command.
+        int beforeInvalid = countCommands(agent1);
+        for (String bad : List.of(
+                "{\"agentId\":\"" + agent1 + "\",\"action\":\"block_ip\",\"target\":\"127.0.0.1\",\"durationSec\":600}",
+                "{\"agentId\":\"" + agent1 + "\",\"action\":\"block_ip\",\"target\":\"203.0.113.0/24\",\"durationSec\":600}",
+                "{\"agentId\":\"" + agent1 + "\",\"action\":\"block_ip\",\"target\":\"example.com\",\"durationSec\":600}",
+                "{\"agentId\":\"" + agent1 + "\",\"action\":\"block_ip\",\"target\":\"203.0.113.55\",\"durationSec\":10}")) {
+            mvc.perform(post("/api/protect/actions")
+                            .requestAttr("uid", uid).requestAttr("username", "admin")
+                            .contentType("application/json")
+                            .content(bad))
+                    .andExpect(status().isBadRequest());
+        }
+        assertEquals(beforeInvalid, countCommands(agent1));
+
+        // 3. ProcessActionCommandGuard stops expired or disabled-host manual IP block commands.
+        ProcessActionCommandGuard guard = new ProcessActionCommandGuard(jdbc);
+        var expiredBlock = com.alinksec.proto.Command.newBuilder()
+                .setCmdId("cmd-expired-ip")
+                .setProtectAction(com.alinksec.proto.CmdProtectAction.newBuilder()
+                        .setAction(com.alinksec.proto.CmdProtectAction.Action.BLOCK_IP)
+                        .setTarget("203.0.113.55")
+                        .setDurationSec(600)
+                        .setDispatchDeadlineUnixMs(System.currentTimeMillis() - 1_000))
+                .build();
+        assertThrows(IllegalArgumentException.class, () -> guard.prepareDelivery(agent1, expiredBlock));
+
+        jdbc.update("UPDATE t_agent SET status = 4 WHERE agent_id = ?", agent2);
+        var activeBlock = com.alinksec.proto.Command.newBuilder()
+                .setCmdId("cmd-disabled-host-ip")
+                .setProtectAction(com.alinksec.proto.CmdProtectAction.newBuilder()
+                        .setAction(com.alinksec.proto.CmdProtectAction.Action.BLOCK_IP)
+                        .setTarget("203.0.113.55")
+                        .setDurationSec(600)
+                        .setDispatchDeadlineUnixMs(System.currentTimeMillis() + 60_000))
+                .build();
+        assertThrows(IllegalArgumentException.class, () -> guard.prepareDelivery(agent2, activeBlock));
     }
 }
