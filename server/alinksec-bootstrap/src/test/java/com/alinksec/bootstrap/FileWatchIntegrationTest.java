@@ -37,7 +37,9 @@ class FileWatchIntegrationTest {
     Map<String,Object> row(String id){return ((List<Map<String,Object>>)service.status(1,100).get("items")).stream().filter(x->id.equals(x.get("agent_id"))).findFirst().orElseThrow();}
     @Test void coverageSeparatesNativeRecoveryGapsAndOldOfflineAgents() {
         assertEquals("unsupported",row(a).get("state"));heartbeat(a,coverage("watching",""));assertEquals("watching",row(a).get("state"));
-        var windows=coverage("degraded","kernel_overflow_or_error");windows.put("backend","ReadDirectoryChangesW");windows.put("dropped",42);windows.put("gaps",3);heartbeat(b,windows);assertEquals("degraded",row(b).get("state"));capture("coverage");
+        var windows=coverage("degraded","kernel_overflow_or_error");windows.put("backend","ReadDirectoryChangesW");windows.put("dropped",42);windows.put("gaps",3);windows.put("uncovered_roots",2);windows.put("skipped_dirs",5);heartbeat(b,windows);assertEquals("degraded",row(b).get("state"));
+        @SuppressWarnings("unchecked") var bCov=(Map<String,Object>)row(b).get("coverage");assertEquals(2,((Number)bCov.get("uncovered_roots")).intValue());assertEquals(5,((Number)bCov.get("skipped_dirs")).intValue());
+        @SuppressWarnings("unchecked") var aCov=(Map<String,Object>)row(a).get("coverage");assertEquals(0,((Number)aCov.get("uncovered_roots")).intValue());assertEquals(0,((Number)aCov.get("skipped_dirs")).intValue());capture("coverage");
         var recovering=coverage("watching","");recovering.put("recovering",true);heartbeat(a,recovering);assertEquals("recovering",row(a).get("state"));capture("recovering");
         var incomplete=coverage("watching","");incomplete.put("recovery_issue","directory_unreadable");heartbeat(a,incomplete);assertEquals("degraded",row(a).get("state"));
         jdbc.update("UPDATE t_file_watch_status SET observed_at=1 WHERE agent_id=?",a);assertEquals("stale",row(a).get("state"));
@@ -48,7 +50,7 @@ class FileWatchIntegrationTest {
     }
     @Test void malformedOversizedAndUnknownContractsCannotForgeCoverage() {
         heartbeat(a,coverage("watching",""));var original=row(a).get("coverage");
-        for(var change:List.of(Map.of("state","all-clean"),Map.of("issue","arbitrary"),Map.of("watches",1025),Map.of("pending",2049),Map.of("gaps",-1),Map.of("last_sync_at","123"),Map.of("recovering","true"),Map.of("backend","fake"),Map.of("recovery_issue","unknown"))) {
+        for(var change:List.of(Map.of("state","all-clean"),Map.of("issue","arbitrary"),Map.of("watches",1025),Map.of("pending",2049),Map.of("gaps",-1),Map.of("uncovered_roots",-1),Map.of("skipped_dirs",1_000_001),Map.of("last_sync_at","123"),Map.of("recovering","true"),Map.of("backend","fake"),Map.of("recovery_issue","unknown"))) {
             var d=coverage("watching","");d.putAll(change);assertThrows(IllegalArgumentException.class,()->heartbeat(a,d));assertEquals(original,row(a).get("coverage"));
         }
         assertThrows(IllegalArgumentException.class,()->service.heartbeat(a,RptHeartbeat.newBuilder().setFileWatchContract(1).setFileWatchStatus("x".repeat(4097)).build()));

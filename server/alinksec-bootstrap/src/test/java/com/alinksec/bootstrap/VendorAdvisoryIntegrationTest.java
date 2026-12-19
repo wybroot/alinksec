@@ -109,6 +109,12 @@ class VendorAdvisoryIntegrationTest {
         assertEquals("native_vendor_advisory",provenance.path("ingestion").asText());assertFalse(provenance.path("signature_verified").asBoolean());
         assertEquals(archive.get("id"),provenance.path("raw_documents").get(0).path("id").asText());assertEquals("configured_mirror",archive.get("origin_kind"));
         assertTrue(declaration().path("affected").isEmpty());assertTrue(declaration().path("vendor_advisories").size()>0);
+        var state=service.state(id);
+        assertEquals(1,((Number)state.get("archive_documents")).intValue());
+        assertEquals(1,((Number)state.get("total_cves")).intValue());
+        assertEquals(0,((Number)state.get("mapped_rules")).intValue());
+        assertEquals(1,((Number)state.get("metadata_only_documents")).intValue());
+        assertEquals(1.0,((Number)state.get("unmapped_document_ratio")).doubleValue(),0.0001);
     }
     @Test void publisherDocumentsForOneCveAggregateAndOmissionDoesNotEraseOtherContributions() throws Exception {
         source.setUrl(base);limits.setDocumentsPerSync(1);

@@ -329,6 +329,17 @@ func (e *Engine) ScanCommand(ctx context.Context, cmd *pb.CmdVirusScan, workDir 
 				issue(r, "", "finding_limit")
 				return errScanBudget
 			}
+		} else {
+			if !useClamAV && isUnexpandedArchive(abs) {
+				issue(r, abs, "archive_not_expanded")
+			}
+			if !external && e.db != nil && len(e.db.rules) > 0 && snap.info != nil {
+				if snap.info.Size() > int64(ruleMaxSizeMB)<<20 {
+					issue(r, abs, "rule_size_limit")
+				} else if snap.info.Size() > ruleHeadBytes && ruleEligiblePath(e.db.rules, abs) {
+					issue(r, abs, "rule_prefix_truncated")
+				}
+			}
 		}
 		return nil
 	}
@@ -376,6 +387,44 @@ func issue(r *pb.RptVirusResult, path, code string) {
 		r.Issues = append(r.Issues, &pb.VirusScanIssue{Path: path, Code: code})
 	}
 }
+var unexpandedArchiveExts = map[string]bool{
+	".zip": true, ".tar": true, ".gz": true, ".tgz": true, ".bz2": true,
+	".xz": true, ".7z": true, ".rar": true, ".jar": true, ".war": true,
+	".ear": true, ".cab": true, ".iso": true,
+}
+
+func isUnexpandedArchive(path string) bool {
+	return unexpandedArchiveExts[strings.ToLower(filepath.Ext(path))]
+}
+
+func ruleEligiblePath(rules []*Rule, path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	noExt := ext == ""
+	linux := runtime.GOOS != "windows"
+	for _, r := range rules {
+		switch r.Platform {
+		case "linux":
+			if !linux {
+				continue
+			}
+		case "windows":
+			if linux {
+				continue
+			}
+		}
+		if len(r.Exts) > 0 {
+			for _, e := range r.Exts {
+				if ext == strings.ToLower(e) {
+					return true
+				}
+			}
+		} else if scanableExts[ext] || (noExt && linux) {
+			return true
+		}
+	}
+	return false
+}
+
 func scanFailure(r *pb.RptVirusResult, path, code string) { r.FilesFailed++; issue(r, path, code) }
 func pathKey(path string) string {
 	if runtime.GOOS == "windows" {

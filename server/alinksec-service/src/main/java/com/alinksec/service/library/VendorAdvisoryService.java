@@ -267,7 +267,23 @@ public final class VendorAdvisoryService {
     public Map<String,Object> state(String source) {
         var rows=jdbc.queryForList("SELECT discovered_count,pending_count,checked_count,updated_at FROM t_vendor_sync_state WHERE source_id=?",source);
         var result=new LinkedHashMap<String,Object>(rows.isEmpty()?Map.of():rows.get(0));
-        result.put("archive_documents",jdbc.queryForObject("SELECT count(*) FROM t_vendor_document WHERE source_id=? AND current_version=1",Integer.class,source));
+        var stats=jdbc.queryForMap("""
+                SELECT count(*) AS archive_documents,
+                       COALESCE(SUM(cve_count),0) AS total_cves,
+                       COALESCE(SUM(rule_count),0) AS mapped_rules,
+                       COALESCE(SUM(CASE WHEN cve_count>0 AND rule_count=0 THEN 1 ELSE 0 END),0) AS metadata_only_documents
+                FROM t_vendor_document WHERE source_id=? AND current_version=1
+                """,source);
+        int docs=((Number)stats.get("archive_documents")).intValue();
+        int totalCves=((Number)stats.get("total_cves")).intValue();
+        int mappedRules=((Number)stats.get("mapped_rules")).intValue();
+        int metadataOnly=((Number)stats.get("metadata_only_documents")).intValue();
+        double unmappedRatio=docs==0?0.0:Math.round((metadataOnly*10000.0)/docs)/10000.0;
+        result.put("archive_documents",docs);
+        result.put("total_cves",totalCves);
+        result.put("mapped_rules",mappedRules);
+        result.put("metadata_only_documents",metadataOnly);
+        result.put("unmapped_document_ratio",unmappedRatio);
         result.put("scope","bounded_recent_discovery_and_previously_imported_documents");
         return result;
     }

@@ -180,13 +180,13 @@
     <el-dialog v-model="advisories.visible" :title="`${advisories.id} · 厂商公告原件`" :width="compact ? 'calc(100% - 24px)' : '1000px'">
       <p class="hint">近期范围内发现公告，并复查已导入文档；首次发现数量受部署范围限制。每轮分批抓取，待检查文档会继续处理。公告中的修复包、源码包状态和 KB 信息按原文保留。</p>
       <el-button :loading="advisories.loading" @click="loadAdvisories">刷新公告</el-button>
-      <p>当前公告 {{ advisories.state.archive_documents || 0 }} · 本轮发现 {{ advisories.state.discovered_count || 0 }} · 待检查 {{ advisories.state.pending_count || 0 }}</p>
+      <p>当前公告 {{ advisories.state.archive_documents || 0 }} · 本轮发现 {{ advisories.state.discovered_count || 0 }} · 待检查 {{ advisories.state.pending_count || 0 }} · 仅元数据未映射规则 {{ advisories.state.metadata_only_documents || 0 }} 份（{{ Math.round((Number(advisories.state.unmapped_document_ratio) || 0) * 100) }}%）</p>
       <el-alert v-if="advisories.error" :title="advisories.error" type="error" :closable="false" />
       <el-table :data="advisories.rows" v-loading="advisories.loading" empty-text="尚无已归档公告">
         <el-table-column prop="document_id" label="公告" min-width="170" />
         <el-table-column prop="publisher" label="发布方" min-width="140" />
         <el-table-column label="版本" min-width="130"><template #default="{ row }">{{ row.current_version ? '当前文档' : '历史文档' }} · {{ row.vendor_version || '未提供版本号' }}</template></el-table-column>
-        <el-table-column label="声明" min-width="140"><template #default="{ row }">{{ row.cve_count }} CVE / {{ row.rule_count }} 条明确包状态</template></el-table-column>
+        <el-table-column label="声明" min-width="170"><template #default="{ row }">{{ row.cve_count }} CVE / {{ row.rule_count }} 条明确包状态<el-tag v-if="row.cve_count > 0 && !row.rule_count" size="small" type="warning" style="margin-left:6px">仅元数据</el-tag></template></el-table-column>
         <el-table-column label="操作" min-width="160"><template #default="{ row }"><el-button link @click="openAdvisory(row)">查看原件记录</el-button></template></el-table-column>
       </el-table>
       <el-pagination v-model:current-page="advisories.page" :total="advisories.total" :page-size="20" layout="prev, pager, next" @current-change="loadAdvisories" />

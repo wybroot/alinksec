@@ -32,6 +32,15 @@ public class FileWatchService {
                 if(key.equals("watches")&&v.asLong()>1024 || key.equals("pending")&&v.asLong()>2048)throw new IllegalArgumentException("invalid file watch bound");
                 output.put(key,v.asLong());
             }
+            for(String key:List.of("uncovered_roots","skipped_dirs")) {
+                if(input.has(key)) {
+                    var v=input.path(key);
+                    if(!v.isIntegralNumber() || !v.canConvertToLong() || v.asLong()<0 || v.asLong()>1_000_000)throw new IllegalArgumentException("invalid file watch counter");
+                    output.put(key,v.asLong());
+                } else {
+                    output.put(key,0);
+                }
+            }
             data=output.toString();
         }
         jdbc.update("""

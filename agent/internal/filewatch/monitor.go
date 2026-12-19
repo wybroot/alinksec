@@ -32,16 +32,18 @@ type Root struct {
 }
 
 type Status struct {
-	State     string `json:"state"`
-	Issue     string `json:"issue"`
-	Backend   string `json:"backend"`
-	Roots     int    `json:"roots"`
-	Watches   int    `json:"watches"`
-	Pending   int    `json:"pending"`
-	Dropped   uint64 `json:"dropped"`
-	Gaps      uint64 `json:"gaps"`
-	LastEvent int64  `json:"last_event_at"`
-	LastSync  int64  `json:"last_sync_at"`
+	State          string `json:"state"`
+	Issue          string `json:"issue"`
+	Backend        string `json:"backend"`
+	Roots          int    `json:"roots"`
+	Watches        int    `json:"watches"`
+	UncoveredRoots int    `json:"uncovered_roots"`
+	SkippedDirs    int    `json:"skipped_dirs"`
+	Pending        int    `json:"pending"`
+	Dropped        uint64 `json:"dropped"`
+	Gaps           uint64 `json:"gaps"`
+	LastEvent      int64  `json:"last_event_at"`
+	LastSync       int64  `json:"last_sync_at"`
 }
 
 type Batch struct {
@@ -345,9 +347,16 @@ func (m *Monitor) reconcile(ctx context.Context, w registrar, watched map[string
 	m.mu.Unlock()
 	wanted := map[string]os.FileInfo{}
 	issue := ""
+	uncoveredRoots := 0
+	skippedDirs := 0
 	if len(roots) > MaxRoots {
+		uncoveredRoots += len(roots) - MaxRoots
 		roots = roots[:MaxRoots]
 		issue = "root_limit"
+	}
+	rootSet := map[string]bool{}
+	for _, r := range roots {
+		rootSet[r.Path] = true
 	}
 	entries := 0
 	deadline := time.Now().Add(time.Second)
@@ -357,25 +366,55 @@ func (m *Monitor) reconcile(ctx context.Context, w registrar, watched map[string
 			return
 		}
 		if entries >= MaxEntries || len(wanted) >= MaxWatches || time.Now().After(deadline) {
+			if depth > 0 {
+				skippedDirs++
+			}
 			issue = "watch_budget"
 			return
 		}
 		entries++
 		if !SafePath(path) {
+			if depth > 0 {
+				skippedDirs++
+			}
 			issue = "unsafe_path"
 			return
 		}
 		s, err := os.Lstat(path)
 		if err != nil || !s.IsDir() {
+			if depth > 0 {
+				skippedDirs++
+			}
 			issue = "root_unavailable"
 			return
 		}
 		wanted[path] = s
-		if !recursive || depth >= MaxDepth {
+		if !recursive {
+			return
+		}
+		if depth >= MaxDepth {
+			if entries < MaxEntries && time.Now().Before(deadline) {
+				if d, err := os.Open(path); err == nil {
+					list, _ := d.ReadDir(64)
+					_ = d.Close()
+					for _, e := range list {
+						if entries >= MaxEntries {
+							break
+						}
+						entries++
+						if e.IsDir() {
+							skippedDirs++
+						}
+					}
+				}
+			}
 			return
 		}
 		d, err := os.Open(path)
 		if err != nil {
+			if depth > 0 {
+				skippedDirs++
+			}
 			issue = "directory_unreadable"
 			return
 		}
@@ -384,12 +423,19 @@ func (m *Monitor) reconcile(ctx context.Context, w registrar, watched map[string
 			list, err := d.ReadDir(64)
 			for _, e := range list {
 				if entries >= MaxEntries {
+					if e.IsDir() {
+						skippedDirs++
+					}
 					issue = "watch_budget"
 					break
 				}
 				entries++
-				if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
-					walk(filepath.Join(path, e.Name()), depth+1, true)
+				if e.IsDir() {
+					if strings.HasPrefix(e.Name(), ".") {
+						skippedDirs++
+					} else {
+						walk(filepath.Join(path, e.Name()), depth+1, true)
+					}
 				}
 			}
 			if err != nil {
@@ -438,21 +484,39 @@ func (m *Monitor) reconcile(ctx context.Context, w registrar, watched map[string
 			continue
 		}
 		if !SafePath(p) {
+			if !rootSet[p] {
+				skippedDirs++
+			}
 			issue = "unsafe_path"
 			continue
 		}
 		if err := w.Add(p); err != nil {
+			if !rootSet[p] {
+				skippedDirs++
+			}
 			issue = "watch_add_failed"
 			continue
 		}
 		after, err := os.Lstat(p)
 		if err != nil || !os.SameFile(info, after) || !SafePath(p) {
 			_ = w.Remove(p)
+			if !rootSet[p] {
+				skippedDirs++
+			}
 			issue = "path_changed"
 			continue
 		}
 		watched[p] = info
 		changed = true
+	}
+	for _, r := range roots {
+		if len(r.Path) > MaxPathBytes {
+			uncoveredRoots++
+			continue
+		}
+		if _, ok := watched[r.Path]; !ok {
+			uncoveredRoots++
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -461,6 +525,8 @@ func (m *Monitor) reconcile(ctx context.Context, w registrar, watched map[string
 	}
 	m.status.Roots = len(roots)
 	m.status.Watches = len(watched)
+	m.status.UncoveredRoots = uncoveredRoots
+	m.status.SkippedDirs = skippedDirs
 	m.active = map[string]bool{}
 	for p := range watched {
 		m.active[key(p)] = true
