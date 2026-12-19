@@ -612,6 +612,8 @@ jobs:
       - name: Check release versions and publication gate
         run: |
           node deploy/release/check-version.mjs
+          mkdir -p .tmp
+          node deploy/release/sbom-audit.mjs --check --out .tmp/sbom-inventory.json
           node --test --test-concurrency=1 deploy/tests/release-*.test.mjs deploy/tests/sbom-audit.test.mjs
       - name: Check SQLite maintenance failure handling
         run: bash deploy/tests/sqlite-maintenance.test.sh
