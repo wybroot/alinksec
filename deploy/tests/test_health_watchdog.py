@@ -55,6 +55,7 @@ class HealthWatchdogTests(unittest.TestCase):
             'ready_status': 200,
             'ready_flag': True,
             'ops_overall': 'ok',
+            'ops_checks': None,
         }
         self.webhook_events = []
         self.heartbeats = []
@@ -76,7 +77,10 @@ class HealthWatchdogTests(unittest.TestCase):
                 elif self.path == '/api/ops/health':
                     self.send_response(200)
                     self.end_headers()
-                    body = json.dumps({'code': 0, 'data': {'overall': state['ops_overall']}}).encode()
+                    payload = {'overall': state['ops_overall']}
+                    if state.get('ops_checks') is not None:
+                        payload['checks'] = state['ops_checks']
+                    body = json.dumps({'code': 0, 'data': payload}).encode()
                     self.wfile.write(body)
                 else:
                     self.send_response(404)
@@ -265,6 +269,22 @@ class HealthWatchdogTests(unittest.TestCase):
             res = WD.check_disks([str(self.tmp)], 85, 95, 512, 128)
             self.assertEqual(res['status'], 'critical')
             self.assertEqual(res['reason'], 'disk_space_critical')
+
+    def test_ops_health_root_cause_domains_forwarded_to_webhook(self):
+        now = dt.datetime(2026, 12, 6, 12, 0, tzinfo=dt.timezone.utc)
+        self.platform_state['ops_overall'] = 'critical'
+        self.platform_state['ops_checks'] = {
+            'database': {'status': 'ok', 'reason': 'database_healthy'},
+            'certificates': {'status': 'critical', 'reason': 'agent_cert_expiring_7d'},
+            'disk': {'status': 'degraded', 'reason': 'disk_high'},
+        }
+        code, res = WD.run_check(self._args(), now=now)
+        self.assertEqual(code, 2)
+        ops = res['checks']['platform_ops']
+        self.assertIn('certificates(agent_cert_expiring_7d)', ops['reason'])
+        self.assertIn('disk(disk_high)', ops['failingDomains'])
+        self.assertEqual(len(self.webhook_events), 1)
+        self.assertIn('certificates(agent_cert_expiring_7d)', self.webhook_events[0]['text']['content'])
 
 
 if __name__ == '__main__':
