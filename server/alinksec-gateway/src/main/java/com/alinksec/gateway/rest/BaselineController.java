@@ -87,6 +87,11 @@ public class BaselineController {
         return ApiResult.ok(query.templates());
     }
 
+    @GetMapping("/os-matrix")
+    public ApiResult<Map<String, Object>> osMatrix() {
+        return ApiResult.ok(query.osCoverageMatrix());
+    }
+
     @GetMapping("/templates/{id}/items")
     public ApiResult<Map<String, Object>> templateItems(@PathVariable long id,
                                                         @RequestParam(required = false) String category,

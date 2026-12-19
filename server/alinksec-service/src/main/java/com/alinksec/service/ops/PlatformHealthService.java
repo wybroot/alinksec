@@ -13,8 +13,11 @@ import com.alinksec.service.command.CommandService;
 import com.alinksec.service.config.AlinkSecProperties;
 import com.alinksec.service.config.DatabaseDialect;
 import com.alinksec.service.library.LibraryProperties;
+import com.alinksec.service.baseline.ScapReadiness;
 import com.alinksec.service.metrics.MetricsForwarder;
 import com.alinksec.service.protect.EngineStatusService;
+import com.alinksec.service.virus.ClamavService;
+import com.alinksec.service.virus.YaraService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.HikariPoolMXBean;
@@ -199,6 +202,7 @@ public class PlatformHealthService {
         result.put("overall", overall);
         result.put("externalWatchdogRequired", true);
         result.put("checks", checks);
+        result.put("optionalEngines", evaluateOptionalEngines());
         result.put("thresholds", thresholds);
         return result;
     }
@@ -328,6 +332,21 @@ public class PlatformHealthService {
         sb.append("# HELP alinksec_platform_retention_storage_bytes Total archived retention storage in bytes\n");
         sb.append("# TYPE alinksec_platform_retention_storage_bytes gauge\n");
         sb.append("alinksec_platform_retention_storage_bytes ").append(asLong(retention.get("archiveStorageBytes"))).append('\n');
+
+        Object optionalRaw = snap.get("optionalEngines");
+        if (optionalRaw instanceof List<?> optionalList) {
+            sb.append("# HELP alinksec_platform_optional_engine_hosts Optional engine readiness host counts by engine and state\n");
+            sb.append("# TYPE alinksec_platform_optional_engine_hosts gauge\n");
+            for (Object item : optionalList) {
+                if (!(item instanceof Map<?, ?> row)) continue;
+                String eng = String.valueOf(row.get("engine"));
+                for (String st : List.of("ready", "running", "disabled", "unavailable", "stale", "unsupported", "offline")) {
+                    sb.append("alinksec_platform_optional_engine_hosts{engine=\"").append(eng)
+                            .append("\",state=\"").append(st).append("\"} ")
+                            .append(asLong(row.get(st))).append('\n');
+                }
+            }
+        }
 
         return sb.toString();
     }
@@ -938,6 +957,81 @@ public class PlatformHealthService {
             }
         }
         return usages;
+    }
+
+    private List<Map<String, Object>> evaluateOptionalEngines() {
+        long nowMs = clock.millis();
+        List<Map<String, Object>> result = new ArrayList<>();
+        result.add(summarizeOptionalEngine(
+                "clamav",
+                "ClamAV 病毒引擎",
+                "t_clamav_status",
+                "需独立部署并启用 clamd 守护进程与受控特征库；未就绪主机不提供 ClamAV 检出覆盖。",
+                row -> ClamavService.state(row, nowMs)
+        ));
+        result.add(summarizeOptionalEngine(
+                "yara",
+                "原生 YARA 规则引擎",
+                "t_yara_status",
+                "需启用原生 libyara 构建与受审核规则集；未构建或未配置规则主机不宣称 YARA 覆盖。",
+                row -> YaraService.state(row, nowMs)
+        ));
+        result.add(summarizeOptionalEngine(
+                "scap",
+                "SCAP 原生合规解释器",
+                "t_scap_status",
+                "需安装经哈希固定的批准 SCAP 运行时与适用内容包；未就绪主机不能参与 SCAP 核查。",
+                row -> ScapReadiness.state(row, nowMs)
+        ));
+        return result;
+    }
+
+    private Map<String, Object> summarizeOptionalEngine(
+            String engine,
+            String title,
+            String table,
+            String deliveryBoundary,
+            java.util.function.Function<Map<String, Object>, String> classifier) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("engine", engine);
+        out.put("title", title);
+        out.put("defaultEnabled", false);
+        out.put("deliveryBoundary", deliveryBoundary);
+        long total = 0L, ready = 0L, running = 0L, disabled = 0L, unavailable = 0L, stale = 0L, unsupported = 0L, offline = 0L;
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList("""
+                    SELECT a.agent_id, a.status, COALESCE(s.contract, 0) AS contract, s.coverage, s.observed_at
+                    FROM t_agent a
+                    LEFT JOIN """ + table + """
+                     s ON s.agent_id = a.agent_id
+                    WHERE a.deleted = FALSE AND a.status <> 4
+                    """);
+            total = rows.size();
+            for (Map<String, Object> row : rows) {
+                String st = classifier.apply(row);
+                switch (st) {
+                    case "ready" -> ready++;
+                    case "running" -> running++;
+                    case "disabled" -> disabled++;
+                    case "stale" -> stale++;
+                    case "unsupported" -> unsupported++;
+                    case "offline" -> offline++;
+                    default -> unavailable++;
+                }
+            }
+            out.put("queryError", "");
+        } catch (RuntimeException ex) {
+            out.put("queryError", "readiness_query_failed");
+        }
+        out.put("totalHosts", total);
+        out.put("ready", ready);
+        out.put("running", running);
+        out.put("disabled", disabled);
+        out.put("unavailable", unavailable);
+        out.put("stale", stale);
+        out.put("unsupported", unsupported);
+        out.put("offline", offline);
+        return out;
     }
 
     private static int statusCode(String status) {

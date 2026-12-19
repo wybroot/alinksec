@@ -17,6 +17,24 @@
         <el-table-column prop="item_count" label="检查项" width="90" />
       </el-table>
     </div>
+    <div class="panel">
+      <div class="matrix-header">
+        <h3>系统与基线标准覆盖矩阵</h3>
+        <el-button size="small" :loading="matrixLoading" @click="loadOsMatrix">核查纳管主机系统覆盖</el-button>
+      </div>
+      <p class="matrix-hint">内置完整 Linux 合规包主要面向 Ubuntu 24.04 LTS，Windows 面向 10/11 与 Server 2019/2022/2025；其他发行版（Debian/RHEL/Rocky/CentOS/UOS/麒麟等）及 CIS 需单独导入候选包并经审核测试，未覆盖系统不计入合规结论。</p>
+      <el-alert v-if="matrixError" :title="matrixError" type="error" :closable="false" style="margin-bottom:8px" />
+      <template v-if="osMatrix">
+        <p class="matrix-hint">已发布模板 {{ osMatrix.published_templates ?? 0 }} · 纳管主机 {{ osMatrix.total_hosts ?? 0 }} · 已覆盖 {{ osMatrix.covered_hosts ?? 0 }} · 未覆盖 {{ osMatrix.uncovered_hosts ?? 0 }}</p>
+        <el-table :data="osMatrix.distro_matrix || []" stripe size="small" empty-text="当前暂无纳管主机">
+          <el-table-column label="系统" width="100"><template #default="{ row }">{{ os(row.os_type) }}</template></el-table-column>
+          <el-table-column prop="os_version" label="主机上报版本" min-width="200" />
+          <el-table-column prop="host_count" label="主机数" width="80" />
+          <el-table-column label="覆盖状态" width="100"><template #default="{ row }"><el-tag size="small" :type="row.coverage_status === 'covered' ? 'success' : 'warning'">{{ row.coverage_status === 'covered' ? '已覆盖' : '未覆盖' }}</el-tag></template></el-table-column>
+          <el-table-column label="匹配已发布模板" min-width="220"><template #default="{ row }">{{ (row.matched_templates || []).join('、') || '无匹配模板（需导入适用候选包）' }}</template></el-table-column>
+        </el-table>
+      </template>
+    </div>
     <div class="panel"><h3>候选与历史版本</h3>
       <el-table :data="packages" stripe>
         <el-table-column prop="name" label="模板" min-width="220" />
@@ -88,9 +106,10 @@ import { useRoute } from 'vue-router'
 import BaselineUpstreamProvenance from '../components/BaselineUpstreamProvenance.vue'
 const route = useRoute()
 import { ElMessage } from 'element-plus'
-import { getUser, fetchBaselineTemplates, fetchBaselinePackages, fetchBaselinePackage, importBaselinePackage, reviewBaselinePackage, testBaselinePackage, publishBaselinePackage, withdrawBaselinePackage } from '../api'
+import { getUser, fetchBaselineTemplates, fetchBaselineOsMatrix, fetchBaselinePackages, fetchBaselinePackage, importBaselinePackage, reviewBaselinePackage, testBaselinePackage, publishBaselinePackage, withdrawBaselinePackage } from '../api'
 const admin = computed(() => getUser()?.role === 'admin')
 const packages = ref([]), templates = ref([]), loading = ref(false), loadError = ref(''), file = ref(null), busy = ref(false)
+const osMatrix = ref(null), matrixLoading = ref(false), matrixError = ref('')
 const legacyRetired = ref(false)
 const visible = ref(false), detail = ref(null), detailLoading = ref(false), detailError = ref(''), note = ref(''), testAgents = ref([])
 const os = (type) => ({ 1: 'Linux', 2: 'Windows' }[Number(type)] || '未知系统')
@@ -103,6 +122,12 @@ async function load() {
   try { const [list, published] = await Promise.all([fetchBaselinePackages(), fetchBaselineTemplates()]); packages.value = list; templates.value = published.filter((t) => t.enabled === true || t.enabled === 1); legacyRetired.value = published.some((t) => t.code === 'DJBH2.0-LINUX' && !(t.enabled === true || t.enabled === 1)) }
   catch (e) { loadError.value = e.message }
   finally { loading.value = false }
+}
+async function loadOsMatrix() {
+  matrixLoading.value = true; matrixError.value = ''
+  try { osMatrix.value = await fetchBaselineOsMatrix() }
+  catch (e) { matrixError.value = e.message || '系统覆盖矩阵加载失败' }
+  finally { matrixLoading.value = false }
 }
 async function open(id) {
   visible.value = true; detailLoading.value = true; detailError.value = ''; detail.value = null; note.value = ''; testAgents.value = []
@@ -133,5 +158,5 @@ watch(() => route.query.package, value => { if (typeof value === 'string') open(
 </script>
 
 <style scoped>
-.page-header{display:flex;justify-content:space-between;align-items:center;gap:16px}.page-header h2{margin:0}.page-header p,.import-panel p{color:#64748b;font-size:13px}.panel{margin-top:16px}.import-panel{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.import-panel p{width:100%;margin:0}.digest,pre{font-family:monospace;font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap}pre{margin:8px 0;max-height:240px;overflow:auto}.actions{display:grid;gap:12px;margin-top:18px}.button-row{display:flex;gap:8px;flex-wrap:wrap}.button-row .el-button{margin:0}.package-dialog h4{margin:18px 0 8px}a{color:#2563eb}.template-page{min-width:0}.package-dialog p{overflow-wrap:anywhere}@media(max-width:600px){.page-header{align-items:flex-start}.package-dialog{--el-dialog-margin-top:3vh}.import-panel input{max-width:100%}}
+.page-header,.matrix-header{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}.page-header h2,.matrix-header h3{margin:0}.page-header p,.import-panel p,.matrix-hint{color:#64748b;font-size:13px}.panel{margin-top:16px}.import-panel{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.import-panel p{width:100%;margin:0}.digest,pre{font-family:monospace;font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap}pre{margin:8px 0;max-height:240px;overflow:auto}.actions{display:grid;gap:12px;margin-top:18px}.button-row{display:flex;gap:8px;flex-wrap:wrap}.button-row .el-button{margin:0}.package-dialog h4{margin:18px 0 8px}a{color:#2563eb}.template-page{min-width:0}.package-dialog p{overflow-wrap:anywhere}@media(max-width:600px){.page-header{align-items:flex-start}.package-dialog{--el-dialog-margin-top:3vh}.import-panel input{max-width:100%}}
 </style>

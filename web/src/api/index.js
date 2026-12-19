@@ -621,6 +621,8 @@ export async function fetchBaselineTemplates() {
   return get('/api/baseline/templates')
 }
 
+export const fetchBaselineOsMatrix = () => get('/api/baseline/os-matrix')
+
 /** 核查明细：passed 传 false 只拉失败项（一键修复入口） */
 export async function fetchBaselineTaskDetail(taskId, agentId, passed) {
   const qs = passed === undefined || passed === null ? '' : `?passed=${passed}`
