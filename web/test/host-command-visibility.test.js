@@ -174,4 +174,9 @@ test('BKL-045 manual pause and config integrity recovery states render distinctl
   const hostsVue = readFileSync(resolve(webRoot, 'src/views/Hosts.vue'), 'utf8')
   assert.equal(hostsVue.includes('configIntegritySummary'), true)
   assert.equal(hostsVue.includes('配置防篡改'), true)
+
+  const alertsVue = readFileSync(resolve(webRoot, 'src/views/Alerts.vue'), 'utf8')
+  assert.equal(alertsVue.includes('binary_capture'), true)
+  assert.equal(alertsVue.includes('查看样本捕获'), true)
+  assert.equal(alertsVue.includes('样本捕获失败'), true)
 })

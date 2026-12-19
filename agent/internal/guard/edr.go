@@ -28,6 +28,8 @@ type ProcessMonitorStats struct {
 	PollCatches         uint64 `json:"poll_catches"`
 	EventCatches        uint64 `json:"event_catches"`
 	ExitedBeforeInspect uint64 `json:"exited_before_inspect"`
+	CapturesSucceeded   uint64 `json:"captures_succeeded"`
+	CapturesFailed      uint64 `json:"captures_failed"`
 	LastLatencyMs       int64  `json:"last_latency_ms"`
 	MaxLatencyMs        int64  `json:"max_latency_ms"`
 }
@@ -213,8 +215,9 @@ func (g *Guard) evaluateProcessWithSource(proc *process.Process, created int64, 
 			continue
 		}
 		rule := cr.rule
+		forensics := takeForensics(proc)
 		detail := map[string]any{
-			"process":     takeForensics(proc),
+			"process":     forensics,
 			"process_key": fmt.Sprintf("%d:%d", obs.pid, obs.created),
 			"match":       map[string]any{"exe": obs.exe, "cmdline": redactCommandLine(strings.Fields(obs.cmdline))},
 			"detection": map[string]any{
@@ -225,20 +228,48 @@ func (g *Guard) evaluateProcessWithSource(proc *process.Process, created int64, 
 				"monitor_reason":  monStatus.Reason,
 			},
 		}
+		var evidenceKeys []string
+		captured := false
+		if hasAction(rule.Actions, "quarantine") {
+			expectedSHA := ""
+			if forensics != nil {
+				expectedSHA = forensics.ExeSHA
+			}
+			capRes := g.captureProcessBinary(obs, expectedSHA)
+			detail["binary_capture"] = capRes
+			g.procMu.Lock()
+			if capRes.Status == "captured" {
+				g.procStats.CapturesSucceeded++
+				captured = true
+				if capRes.EvidenceKey != "" {
+					evidenceKeys = append(evidenceKeys, capRes.EvidenceKey)
+				}
+			} else {
+				g.procStats.CapturesFailed++
+			}
+			g.procMu.Unlock()
+		}
+		killed := hasAction(rule.Actions, "kill") && KillProcess(proc.Pid)
 		action := "alert_only"
-		if hasAction(rule.Actions, "kill") && KillProcess(proc.Pid) {
+		switch {
+		case killed && captured:
+			action = "killed_and_captured"
+		case killed:
 			action = "killed"
+		case captured:
+			action = "captured"
 		}
 		g.recordCatch(source)
 		payload, _ := json.Marshal(detail)
 		event := &pb.RptSecurityEvent{
-			RuleId:      rule.ID,
-			RuleName:    rule.Name,
-			Type:        "process",
-			Severity:    processSeverity(rule.Severity),
-			Detail:      string(payload),
-			ActionTaken: action,
-			EventTs:     time.Now().UnixMilli(),
+			RuleId:       rule.ID,
+			RuleName:     rule.Name,
+			Type:         "process",
+			Severity:     processSeverity(rule.Severity),
+			Detail:       string(payload),
+			ActionTaken:  action,
+			EventTs:      time.Now().UnixMilli(),
+			EvidenceKeys: evidenceKeys,
 		}
 		g.log.Warn("EDR 进程规则命中", "rule", rule.ID, "pid", proc.Pid, "exe", obs.exe, "source", source, "latency_ms", latencyMs, "action", action)
 		if g.report != nil {
@@ -273,6 +304,19 @@ func (g *Guard) evaluateExitedObservation(obs processObservation, source string,
 				"monitor_state":   monStatus.State,
 				"monitor_reason":  monStatus.Reason,
 			},
+		}
+		if hasAction(rule.Actions, "quarantine") {
+			detail["binary_capture"] = ProcessSampleCapture{
+				Status:         "failed",
+				Mode:           "non_destructive_copy",
+				ProcessKey:     fmt.Sprintf("%d:exited", obs.pid),
+				ExePath:        obs.exe,
+				Reason:         "process_exited",
+				CapturedAtUnix: time.Now().UnixMilli(),
+			}
+			g.procMu.Lock()
+			g.procStats.CapturesFailed++
+			g.procMu.Unlock()
 		}
 		g.recordCatch(source)
 		payload, _ := json.Marshal(detail)

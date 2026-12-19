@@ -16,6 +16,7 @@
         {{ row.text }}
         <el-tag v-if="row.legacySeverity" size="small" type="info">历史等级，沿用旧含义</el-tag>
         <el-button v-if="['windows_kernel_file_etw', 'linux_writer_evidence'].includes(row.detail?.attribution?.source)" link type="primary" size="small" @click="evidence = row">查看归因证据</el-button>
+        <el-button v-if="row.detail?.binary_capture" link :type="row.detail.binary_capture.status === 'captured' ? 'warning' : 'danger'" size="small" @click="captureDlg = row">{{ row.detail.binary_capture.status === 'captured' ? '查看样本捕获' : '样本捕获失败' }}</el-button>
       </template></el-table-column>
       <el-table-column prop="host" label="主机" width="130" />
       <el-table-column prop="time" label="时间" width="150" />
@@ -34,6 +35,23 @@
     <el-dialog :model-value="!!evidence" title="勒索进程归因证据" width="min(680px, 94vw)" top="5vh" style="max-height:90vh;overflow-y:auto" @close="evidence = null">
       <RansomAttribution v-if="evidence" :detail="evidence.detail" :action="evidence.action" />
     </el-dialog>
+    <el-dialog :model-value="!!captureDlg" title="进程二进制样本捕获证据" width="min(600px, 94vw)" @close="captureDlg = null">
+      <el-descriptions v-if="captureDlg?.detail?.binary_capture" :column="1" border size="small">
+        <el-descriptions-item label="捕获结果">
+          <el-tag size="small" :type="captureDlg.detail.binary_capture.status === 'captured' ? 'success' : 'danger'">
+            {{ captureDlg.detail.binary_capture.status === 'captured' ? '已捕获（非破坏性副本）' : '捕获失败（未宣称成功）' }}
+          </el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="处置动作">{{ captureDlg.action || '—' }}</el-descriptions-item>
+        <el-descriptions-item label="进程实例"><span class="mono">{{ captureDlg.detail.binary_capture.process_key || '—' }}</span></el-descriptions-item>
+        <el-descriptions-item label="可执行路径"><span class="mono">{{ captureDlg.detail.binary_capture.exe_path || '—' }}</span></el-descriptions-item>
+        <el-descriptions-item v-if="captureDlg.detail.binary_capture.capture_id" label="样本标识"><span class="mono">{{ captureDlg.detail.binary_capture.capture_id }}</span></el-descriptions-item>
+        <el-descriptions-item v-if="captureDlg.detail.binary_capture.sha256" label="SHA-256"><span class="mono">{{ captureDlg.detail.binary_capture.sha256 }}</span></el-descriptions-item>
+        <el-descriptions-item v-if="captureDlg.detail.binary_capture.size_bytes" label="样本大小">{{ captureDlg.detail.binary_capture.size_bytes }} 字节</el-descriptions-item>
+        <el-descriptions-item v-if="captureDlg.detail.binary_capture.evidence_key" label="证据索引"><span class="mono">{{ captureDlg.detail.binary_capture.evidence_key }}</span></el-descriptions-item>
+        <el-descriptions-item v-if="captureDlg.detail.binary_capture.reason" label="失败原因">{{ captureDlg.detail.binary_capture.reason }}</el-descriptions-item>
+      </el-descriptions>
+    </el-dialog>
   </div>
 </template>
 
@@ -48,6 +66,7 @@ import RansomAttribution from '../components/RansomAttribution.vue'
 const alerts = ref([])
 const tab = ref('all')
 const evidence = ref(null)
+const captureDlg = ref(null)
 const readOnly = getUser()?.role === 'viewer'
 const loadError = ref('')
 const page=ref(1), total=ref(0)

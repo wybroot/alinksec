@@ -180,4 +180,47 @@ class ProtectControllerTest {
         assertEquals(com.alinksec.proto.CmdProtectAction.Action.UNBLOCK_IP, unblockCmd.getProtectAction().getAction());
         assertEquals("2001:db8:0:0:0:0:0:9", unblockCmd.getProtectAction().getTarget());
     }
+
+    @Test
+    void processRuleValidationAcceptsQuarantineCaptureActionAndRejectsInvalidActionsOrRegex() throws Exception {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        when(jdbc.queryForList(contains("FROM t_protect_rule"), eq("PR-0001")))
+                .thenReturn(List.of(java.util.Map.of(
+                        "type", "process",
+                        "match", "{\"exe_regex\":\"(?i)xmrig\"}",
+                        "actions", "[\"alert\",\"kill\"]")));
+        when(jdbc.update(contains("UPDATE t_protect_rule"), any(Object[].class))).thenReturn(1);
+        PolicyStoreService policyStore = mock(PolicyStoreService.class);
+        when(policyStore.rebuildWithTrace(eq(7L)))
+                .thenReturn(new PolicyStoreService.RebuildResult("v9", "batch-9", List.of("cmd-9"), 1));
+
+        ProtectRuleService ruleService = new ProtectRuleService(jdbc, mock(CommandService.class), policyStore);
+        ProtectController controller = new ProtectController(
+                mock(JdbcTemplate.class), ruleService, mock(WindowsLoginService.class),
+                mock(FileWatchService.class), mock(EngineStatusService.class), mock(ProtectionStatusService.class));
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new RestExceptionHandler())
+                .build();
+
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/protect/rules/PR-0001")
+                        .requestAttr("uid", 7L).requestAttr("username", "admin")
+                        .contentType("application/json")
+                        .content("{\"actions\":[\"alert\",\"kill\",\"quarantine\"],\"match\":{\"exe_regex\":\"(?i)xmrig\"}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.batchId").value("batch-9"));
+
+        for (String bad : List.of(
+                "{\"actions\":[\"alert\",\"delete_file\"]}",
+                "{\"actions\":[]}",
+                "{\"match\":{\"exe_regex\":\"[unclosed\"}}",
+                "{\"match\":{}}")) {
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/protect/rules/PR-0001")
+                            .requestAttr("uid", 7L).requestAttr("username", "admin")
+                            .contentType("application/json")
+                            .content(bad))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(org.hamcrest.Matchers.not(0)));
+        }
+    }
 }

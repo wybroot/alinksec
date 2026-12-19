@@ -80,8 +80,10 @@ type Guard struct {
 	rateHistory []rateWindowSlot        // 慢速跨窗历史
 	rateStats   RansomBehaviorStats     // 纯数值诊断统计
 
-	isolateFn func(reason string) error
-	attribFn  func(ruleID string, files []string, since time.Time, detail map[string]any) (*suspectProc, func() error)
+	isolateFn           func(reason string) error
+	attribFn            func(ruleID string, files []string, since time.Time, detail map[string]any) (*suspectProc, func() error)
+	procIdentityCheck   processIdentityCheckFn
+	procCaptureMaxBytes int64
 }
 
 // New 构建引擎并完成初始投放
