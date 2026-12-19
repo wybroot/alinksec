@@ -242,6 +242,32 @@ class DocumentedDefaultsTest(unittest.TestCase):
         hours = int(defaults["ALINKSEC_RETENTION_POLL_MS"]) / 3_600_000
         self.assert_documented(RETENTION, f"首次等待 {initial_seconds} 秒，默认在上一轮完成后等待 {hours:g} 小时")
 
+    def test_ci_release_gate_and_fast_ci_contracts(self):
+        ci_fast = (ROOT / ".github/workflows/ci-fast.yml").read_text(encoding="utf-8")
+        self.assertIn("deploy/release/sbom-audit.mjs", ci_fast)
+        self.assertIn("go vet ./...", ci_fast)
+        ci_full = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        ci_gate = (ROOT / "deploy/release/ci-gate.mjs").read_text(encoding="utf-8")
+        self.assertIn("deploy/release/sbom-audit.mjs", ci_full)
+        self.assertIn("review-acceptance-browser.mjs", ci_full)
+        for job in ("schema", "reporting", "source-trust", "vendor-advisories", "opencti-native", "scap-resolver", "baseline-upstream"):
+            self.assertIn(f"'{job}'", ci_gate)
+            self.assertIn(f"  {job}:", ci_full)
+
+    def test_ops_health_domains_and_latency_telemetry_defaults(self):
+        health_src = (ROOT / SERVICE / "ops/PlatformHealthService.java").read_text(encoding="utf-8")
+        smoke_src = (ROOT / "deploy/tests/health-watchdog-smoke.py").read_text(encoding="utf-8")
+        expected_domains = ("database", "disk", "queue", "audit", "engines", "certificates", "backup", "retention")
+        for domain in expected_domains:
+            self.assertIn(f'checks.put("{domain}"', health_src)
+            self.assertIn(f"'{domain}'", smoke_src)
+        latency_src = (ROOT / SERVICE / "ops/LatencyTelemetryService.java").read_text(encoding="utf-8")
+        window = self.source_number(f"{SERVICE}/ops/LatencyTelemetryService.java", r"\bWINDOW_CAPACITY\s*=\s*(\d+)\s*;")
+        self.assertEqual(256, window)
+        self.assertIn("command_dispatch_to_ack", latency_src)
+        self.assertIn("alert_event_to_ingest", latency_src)
+        self.assertIn("decoy_local_response", latency_src)
+
 
 if __name__ == "__main__":
     unittest.main()

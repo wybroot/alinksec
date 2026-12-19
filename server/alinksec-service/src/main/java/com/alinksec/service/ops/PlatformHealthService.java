@@ -1120,31 +1120,51 @@ public class PlatformHealthService {
         long warn7dMs = nowMs + Duration.ofDays(7).toMillis();
         long warn30dMs = nowMs + Duration.ofDays(30).toMillis();
         long total = 0L, tracked = 0L, expired = 0L, expiring7d = 0L, expiring30d = 0L, pendingRotation = 0L, unknownExpiry = 0L;
+        List<Map<String, Object>> affectedAgents = new ArrayList<>();
         String queryError = "";
         try {
             List<Map<String, Object>> rows = jdbc.queryForList("""
-                    SELECT cert_expires_at, pending_cert_serial
+                    SELECT agent_id, hostname, ip, cert_expires_at, pending_cert_serial
                     FROM t_agent
                     WHERE deleted = FALSE AND status <> 4
+                    ORDER BY CASE WHEN cert_expires_at IS NULL OR cert_expires_at <= 0 THEN 1 ELSE 0 END, cert_expires_at ASC, agent_id ASC
                     """);
             total = rows.size();
             for (Map<String, Object> row : rows) {
                 long expiresAt = asLong(row.get("cert_expires_at"), 0L);
                 String pending = row.get("pending_cert_serial") == null ? "" : String.valueOf(row.get("pending_cert_serial")).trim();
-                if (!pending.isEmpty()) {
+                boolean hasPending = !pending.isEmpty();
+                if (hasPending) {
                     pendingRotation++;
                 }
+                String certState = "";
                 if (expiresAt <= 0L) {
                     unknownExpiry++;
                 } else {
                     tracked++;
                     if (expiresAt <= nowMs) {
                         expired++;
+                        certState = "expired";
                     } else if (expiresAt <= warn7dMs) {
                         expiring7d++;
+                        certState = "expiring_7d";
                     } else if (expiresAt <= warn30dMs) {
                         expiring30d++;
+                        certState = "expiring_30d";
                     }
+                }
+                if (certState.isEmpty() && hasPending) {
+                    certState = "pending_rotation";
+                }
+                if (!certState.isEmpty() && affectedAgents.size() < 10) {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("agentId", String.valueOf(row.get("agent_id")));
+                    item.put("hostname", row.get("hostname") == null ? "" : String.valueOf(row.get("hostname")));
+                    item.put("ip", row.get("ip") == null ? "" : String.valueOf(row.get("ip")));
+                    item.put("state", certState);
+                    item.put("expiresAt", expiresAt > 0L ? Instant.ofEpochMilli(expiresAt).toString() : "");
+                    item.put("pendingRotation", hasPending);
+                    affectedAgents.add(item);
                 }
             }
         } catch (RuntimeException ex) {
@@ -1174,6 +1194,7 @@ public class PlatformHealthService {
         out.put("expiring30d", expiring30d);
         out.put("pendingRotation", pendingRotation);
         out.put("unknownExpiry", unknownExpiry);
+        out.put("affectedAgents", affectedAgents);
         out.put("summary", "已到期 " + expired + " 台 · 7日内到期 " + expiring7d + " 台 · 30日内到期 " + expiring30d
                 + " 台 · 轮换待激活 " + pendingRotation + " 台（已追踪 " + tracked + "/" + total + " 台）");
         out.put("runbook", "对即将到期或已过期 Agent 在主机详情触发在线换证（ROTATE_CERT）或颁发恢复注册码重新接入。");
@@ -1257,10 +1278,12 @@ public class PlatformHealthService {
         long workdirPressureHosts = 0L;
         long quarantineReviewHosts = 0L;
         long quarantineCorruptHosts = 0L;
+        List<Map<String, Object>> criticalAffected = new ArrayList<>();
+        List<Map<String, Object>> degradedAffected = new ArrayList<>();
         String queryError = "";
         try {
             List<Map<String, Object>> rows = jdbc.queryForList("""
-                    SELECT a.agent_id, CAST(al.detail AS TEXT) AS detail_json
+                    SELECT a.agent_id, a.hostname, a.ip, CAST(al.detail AS TEXT) AS detail_json
                     FROM t_agent a
                     LEFT JOIN (
                         SELECT agent_id, MAX(id) AS max_id
@@ -1270,6 +1293,7 @@ public class PlatformHealthService {
                     ) latest ON latest.agent_id = a.agent_id
                     LEFT JOIN t_alert al ON al.id = latest.max_id
                     WHERE a.deleted = FALSE AND a.status = 1
+                    ORDER BY a.agent_id ASC
                     """);
             onlineHosts = rows.size();
             for (Map<String, Object> row : rows) {
@@ -1283,11 +1307,15 @@ public class PlatformHealthService {
                     if (node == null || !node.isObject()) {
                         continue;
                     }
+                    List<String> issues = new ArrayList<>();
+                    boolean isCritical = false;
                     if (node.path("factor").asInt(1) > 1) {
                         backoffHosts++;
+                        issues.add("backoff");
                     }
                     if (node.path("manual_paused").asBoolean(false)) {
                         manualPausedHosts++;
+                        issues.add("manual_paused");
                     }
                     JsonNode qs = node.get("queue_stats");
                     if (qs != null && qs.isObject()) {
@@ -1296,6 +1324,8 @@ public class PlatformHealthService {
                         long stdEv = qs.path("standardEvicted").asLong(qs.path("standard_evicted").asLong(0L));
                         if (capRej > 0L || critEv > 0L || stdEv > 0L) {
                             queuePressureHosts++;
+                            issues.add("queue_pressure");
+                            isCritical = true;
                         }
                     }
                     JsonNode wu = node.get("workdir_usage");
@@ -1304,15 +1334,33 @@ public class PlatformHealthService {
                         long freeBytes = wu.path("freeDiskBytes").asLong(wu.path("free_disk_bytes").asLong(0L));
                         if (budRej > 0L || (freeBytes > 0L && freeBytes < 134_217_728L)) {
                             workdirPressureHosts++;
+                            issues.add("workdir_pressure");
+                            isCritical = true;
                         }
                     }
                     JsonNode qr = node.get("quarantine_reconcile");
                     if (qr != null && qr.isObject()) {
                         if (qr.path("review_required").asInt(0) > 0) {
                             quarantineReviewHosts++;
+                            issues.add("quarantine_review");
                         }
                         if (qr.path("corrupt_meta").asInt(0) > 0) {
                             quarantineCorruptHosts++;
+                            issues.add("quarantine_corrupt");
+                            isCritical = true;
+                        }
+                    }
+                    if (!issues.isEmpty()) {
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        item.put("agentId", String.valueOf(row.get("agent_id")));
+                        item.put("hostname", row.get("hostname") == null ? "" : String.valueOf(row.get("hostname")));
+                        item.put("ip", row.get("ip") == null ? "" : String.valueOf(row.get("ip")));
+                        item.put("severity", isCritical ? "critical" : "degraded");
+                        item.put("issues", issues);
+                        if (isCritical && criticalAffected.size() < 10) {
+                            criticalAffected.add(item);
+                        } else if (!isCritical && degradedAffected.size() < 10) {
+                            degradedAffected.add(item);
                         }
                     }
                 } catch (RuntimeException ignored) {
@@ -1321,6 +1369,15 @@ public class PlatformHealthService {
             }
         } catch (RuntimeException ex) {
             queryError = "agent_runtime_health_query_failed";
+        }
+        List<Map<String, Object>> affectedHosts = new ArrayList<>(10);
+        for (Map<String, Object> item : criticalAffected) {
+            if (affectedHosts.size() >= 10) break;
+            affectedHosts.add(item);
+        }
+        for (Map<String, Object> item : degradedAffected) {
+            if (affectedHosts.size() >= 10) break;
+            affectedHosts.add(item);
         }
         String status = "ok";
         if (!queryError.isEmpty()) {
@@ -1340,6 +1397,7 @@ public class PlatformHealthService {
         out.put("workdirPressureHosts", workdirPressureHosts);
         out.put("quarantineReviewHosts", quarantineReviewHosts);
         out.put("quarantineCorruptHosts", quarantineCorruptHosts);
+        out.put("affectedHosts", affectedHosts);
         out.put("queryError", queryError);
         out.put("summary", "在线 " + onlineHosts + " 台（已上报运行态 " + observedHosts + " 台）· 队列压力 " + queuePressureHosts
                 + " · 目录超限 " + workdirPressureHosts + " · 隔离待复核 " + quarantineReviewHosts

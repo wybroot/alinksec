@@ -44,6 +44,30 @@
         <el-table-column prop="runbook" label="处置建议" min-width="260" show-overflow-tooltip />
       </el-table>
 
+      <div v-if="certAffectedAgents.length" class="dispatch-section" aria-label="证书到期与轮换异常主机">
+        <div class="dispatch-header">
+          <div>
+            <h4>证书到期 / 轮换待激活主机明细（最多展示前 10 台）</h4>
+            <p class="hint">按到期时间升序排列，便于直接定位需在主机详情执行在线换证（ROTATE_CERT）或重注册的目标。</p>
+          </div>
+        </div>
+        <el-table :data="certAffectedAgents" stripe size="small">
+          <el-table-column prop="hostname" label="主机名" min-width="150" />
+          <el-table-column prop="ip" label="IP" width="130" />
+          <el-table-column label="证书状态" width="125">
+            <template #default="{ row }">
+              <el-tag size="small" :type="certStateTag(row.state)">{{ certStateLabel(row.state) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="到期时间" width="170">
+            <template #default="{ row }">{{ fmtTime(row.expiresAt) }}</template>
+          </el-table-column>
+          <el-table-column label="轮换待激活" width="100">
+            <template #default="{ row }">{{ row.pendingRotation ? '是' : '否' }}</template>
+          </el-table-column>
+        </el-table>
+      </div>
+
       <div v-if="optionalEngines.length" class="dispatch-section" aria-label="可选引擎就绪矩阵">
         <div class="dispatch-header">
           <div>
@@ -140,6 +164,22 @@
             <el-tag size="small" :type="(agentRuntimeHealth.manualPausedHosts || 0) > 0 ? 'warning' : 'info'">人工暂停 {{ agentRuntimeHealth.manualPausedHosts ?? 0 }}</el-tag>
           </div>
         </div>
+        <el-table v-if="runtimeAffectedHosts.length" :data="runtimeAffectedHosts" stripe size="small" style="margin-top:8px">
+          <el-table-column prop="hostname" label="异常主机" min-width="150" />
+          <el-table-column prop="ip" label="IP" width="130" />
+          <el-table-column label="级别" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="tagType(row.severity)">{{ statusLabel(row.severity) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="运行态异常项" min-width="260">
+            <template #default="{ row }">
+              <el-tag v-for="code in row.issues || []" :key="code" size="small" :type="runtimeIssueTag(code)" style="margin-right:6px">
+                {{ runtimeIssueLabel(code) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+        </el-table>
       </div>
 
       <div class="dispatch-section" aria-label="指令分批调度与节流">
@@ -281,6 +321,12 @@ const optionalEngines = computed(() => Array.isArray(data.value?.optionalEngines
 const latencyTelemetry = computed(() => Array.isArray(data.value?.latencyTelemetry) ? data.value.latencyTelemetry : [])
 const assetFreshness = computed(() => Array.isArray(data.value?.assetFreshness) ? data.value.assetFreshness : [])
 const agentRuntimeHealth = computed(() => data.value?.agentRuntimeHealth && typeof data.value.agentRuntimeHealth === 'object' ? data.value.agentRuntimeHealth : null)
+const certAffectedAgents = computed(() => Array.isArray(data.value?.checks?.certificates?.affectedAgents) ? data.value.checks.certificates.affectedAgents : [])
+const runtimeAffectedHosts = computed(() => Array.isArray(agentRuntimeHealth.value?.affectedHosts) ? agentRuntimeHealth.value.affectedHosts : [])
+const certStateTag = state => ({ expired: 'danger', expiring_7d: 'danger', expiring_30d: 'warning', pending_rotation: 'info' }[state] || 'info')
+const certStateLabel = state => ({ expired: '已到期', expiring_7d: '7日内到期', expiring_30d: '30日内到期', pending_rotation: '轮换待激活' }[state] || state || '未知')
+const runtimeIssueTag = code => ({ quarantine_corrupt: 'danger', workdir_pressure: 'danger', queue_pressure: 'danger', quarantine_review: 'warning', backoff: 'warning', manual_paused: 'info' }[code] || 'info')
+const runtimeIssueLabel = code => ({ quarantine_corrupt: '隔离元数据损坏', workdir_pressure: '工作目录超限', queue_pressure: '离线队列受压', quarantine_review: '隔离待人工复核', backoff: '资源自适应退避', manual_paused: '人工暂停采集' }[code] || code)
 const latencyStatusTag = status => ({ within_target: 'success', above_target: 'warning', insufficient_samples: 'info' }[status] || 'info')
 const latencyStatusLabel = status => ({ within_target: '参考内', above_target: '超出参考', insufficient_samples: '样本不足' }[status] || status || '未知')
 

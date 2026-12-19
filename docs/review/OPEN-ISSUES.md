@@ -18,13 +18,13 @@
 
 REV-024～027 的历史浏览器复现证据见 [操作与结果](evidence/2026-12-10-page-scenarios.md)。
 
-共 11 项未关闭，**11 项全部为 `VERIFY`（0 项 `OPEN`）**。REV-015～027 的修复已全部合入 `main`（PR #78～#82，精确 `main` CI 均 27/27 通过），并已随 PR #87/#90/#91 补齐覆盖全部 11/11 缺陷与 PR #82～#89 前端能力的双架构生产 Chromium E2E 实测（最新精确 `main` CI `50518641772` 首轮 27/27 通过）；其中 REV-019 和 REV-021 已按原条件关闭，累计关闭 16 项。 [REV-019 关闭证据](issues/REV-019.md#2026-12-10-关闭复核) · [REV-021 关闭证据](issues/REV-021.md#2026-12-10-关闭复核) · [缺陷总索引](../83-项目复查待修复缺陷.md)
+共 11 项未关闭，**11 项全部为 `VERIFY`（0 项 `OPEN`）**。REV-015～027 的修复已全部合入 `main`（PR #78～#82，精确 `main` CI 均 27/27 通过），并已随 PR #87/#90/#91～#96 持续扩展覆盖全部 11/11 缺陷与新增平台/主机能力的双架构生产 Chromium E2E 实测（PR #91～#95 合并后 `main` CI 连续首轮 27/27 通过，最新完成 `main` CI 为 `50538964664`）；其中 REV-019 和 REV-021 已按原条件关闭，累计关闭 16 项。 [REV-019 关闭证据](issues/REV-019.md#2026-12-10-关闭复核) · [REV-021 关闭证据](issues/REV-021.md#2026-12-10-关闭复核) · [缺陷总索引](../83-项目复查待修复缺陷.md)
 
 ## 既有待办，不重复编号
 
 | ID | 原状态 | 后续关注 |
 | --- | --- | --- |
-| BKL-004 | IN_PROGRESS | 已随 PR #86（`686d63cd`，`main` CI `50477159872` 首轮 27/27）补齐进程规则 `quarantine` 非破坏性身份与摘要绑定二进制捕获（`process_capture.go` 防进程退出/替换/超限，不删除原文件）及 `Alerts.vue` 样本捕获证据弹窗，并随 PR #87（`3e73a31e`）纳入生产 Chromium E2E 验收；实机取证与中心上传扩展待复核。 |
+| BKL-004 | IN_PROGRESS | 已随 PR #86（`686d63cd`，`main` CI `50477159872` 首轮 27/27）与 PR #92（`31a32095`，`main` CI `50526965089` 首轮 27/27）补齐进程规则 `quarantine` 非破坏性身份与摘要绑定二进制捕获、`Alerts.vue` 证据弹窗一键拉取及集中取证库 `process_sample` 端到端拉取与完整校验下载（并纳入双架构生产 Chromium E2E）；实机大样本取证边界待复核。 |
 | BKL-008 | IN_PROGRESS | 已随 PR #88（`cd459f8a`，`main` CI `50494992994` 27/27）在 Agent `filewatch.Status`、服务端 `FileWatchService` 与 `FileWatchStatus.vue` 补齐 `uncovered_roots`（未覆盖根目录）与 `skipped_dirs`（隐藏/超深/预算跳过子目录）端到端审计展示；现场目录范围与队列溢出后实际恢复覆盖仍待补证。 [功能验收](DESIGN-ACCEPTANCE.md#文件事件可选引擎与特征库增量) |
 | BKL-011 | NEEDS_DECISION | Windows Server 2022／2025 的原生处置与恢复通过。现场 RDP／SMB、外部身份源及其他登录类型按启用范围验收。 [功能验收](DESIGN-ACCEPTANCE.md#本地口令检测与-windows-登录防护) |
 | BKL-012 | NEEDS_DECISION | Linux 双架构有限字典和双库结果契约通过。候选及算法更新策略、目标身份源仍待确认。 [功能验收](DESIGN-ACCEPTANCE.md#本地口令检测与-windows-登录防护) |
@@ -40,7 +40,7 @@ REV-024～027 的历史浏览器复现证据见 [操作与结果](evidence/2026-
 | BKL-039 | IN_PROGRESS | 双库双架构的冷恢复、新部署与中断续跑通过，已核对旧 Agent 身份和会话。跨主机异地实操及实际负载的 RPO／RTO 待验。 [功能验收](DESIGN-ACCEPTANCE.md#集中取证报表与恢复切换) |
 | BKL-040 | NEEDS_DECISION | 完整检查点恢复通过，检查点之间的事务缺少连续回放。需确认允许的数据丢失量和停机时间，以及是否要求 PostgreSQL 连续 WAL 恢复。 [功能验收](DESIGN-ACCEPTANCE.md#集中取证报表与恢复切换) |
 | BKL-041 | WAIT_VALIDATION | 同宿主双副本和依赖重启通过。跨宿主、依赖高可用接入、共享卷与入口切换待验。 [功能验收](DESIGN-ACCEPTANCE.md#集中取证报表与恢复切换) |
-| BKL-045 | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）与 PR #84（`f3f091bd`）在主机详情展示 Agent 资源自适应退避倍率、采样状态、内存与单核 CPU 反馈、人工暂停采集状态及配置防篡改副本恢复/受阻状态，现场长稳与真实规模待验。 [功能验收](DESIGN-ACCEPTANCE.md#主机详情的版本与资源状态) |
+| BKL-045 | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）、PR #84（`f3f091bd`）、PR #93（`2e9b0662`，`main` CI `50530053487` 首轮 27/27）、PR #95（`f92ec20b`，`main` CI `50538964664` 首轮 27/27）及 PR #96（`f760f54d`）补齐单机与全网在线 Agent 资源退避、离线队列淘汰/拒收、工作目录预算、隔离灾后对账状态及配置防篡改恢复可见性，现场长稳与真实规模待验。 [功能验收](DESIGN-ACCEPTANCE.md#主机详情的版本与资源状态) |
 | BKL-049／050 | WAIT_VALIDATION | 已随 PR #90（`78499b18`，`main` CI `50510971219` 首轮 27/27）补齐离线全栈依赖与镜像 SBOM 审计工具（`deploy/release/sbom-audit.mjs` 覆盖 Go/Maven/npm/Dockerfile 并纳入双层 CI），以及 `BKL-003`/`009`/`014`/`050` 进程/跨平台文件防篡改/内置病毒检出效果与零误报基准测试；真实威胁样本库、实时 CVE 可利用性评估与现场效果验收待续。 |
 | BKL-054 | WAIT_VALIDATION | 已核对 v0.0.4 历史发布元数据和精确 CI。后续候选的成品与交付验收单独记账。 [29 项验收总表](DESIGN-ACCEPTANCE.md#29-项验收总表) |
 | BKL-035 | IN_PROGRESS | 已随 PR #83（`79933d20`，`main` CI `50426203770` 27/27）与 PR #87（`3e73a31e`，`main` CI `50486359571` 首轮 27/27）补齐规则变更审计与策略同步批次/单条 `policy_sync` 指令双向追溯（`GET /api/protect/policy-syncs` + 双库集成测试 + 修复 `System.vue` 审计行 `action` 映射并通过双架构生产 Chromium E2E 实测），待审阅复核。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |
