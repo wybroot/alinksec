@@ -142,14 +142,29 @@ def stop_java(process, abrupt=False):
         process.kill()
         process.wait(timeout=5)
 
+def docker_registry_retry(arguments, timeout=180):
+    last_error = None
+    for attempt in range(4):
+        try:
+            return command(arguments, timeout=timeout)
+        except RuntimeError as error:
+            last_error = error
+            text = str(error).lower()
+            transient = any(token in text for token in ('502 bad gateway', '503 service unavailable', '504 gateway timeout', 'tls handshake timeout', 'connection reset', 'eof', 'i/o timeout'))
+            if attempt == 3 or not transient:
+                raise
+            time.sleep(3 * (attempt + 1))
+    raise last_error
+
+
 try:
     images = {}
     for image in ['postgres:17', 'redis:7.4.11-alpine', 'rabbitmq:4.3.7-alpine', 'haproxy:3.4.7-alpine']:
-        manifest = json.loads(command(['docker', 'manifest', 'inspect', image]))
+        manifest = json.loads(docker_registry_retry(['docker', 'manifest', 'inspect', image]))
         platforms = [{key: entry['platform'].get(key) for key in ['os', 'architecture', 'variant']} | {'digest': entry['digest']}
                      for entry in manifest['manifests'] if entry.get('platform', {}).get('os') == 'linux']
         assert {'amd64', 'arm64'} <= {entry['architecture'] for entry in platforms}, image
-        command(['docker', 'pull', image], timeout=240)
+        docker_registry_retry(['docker', 'pull', image], timeout=240)
         images[image] = {'platforms': platforms, 'pulledId': command(['docker', 'image', 'inspect', '--format', '{{.Id}}', image])}
     (OUTPUT / 'images.json').write_text(json.dumps(images, indent=2) + '\n')
     pg = container('pg', 'postgres:17', environment={'POSTGRES_USER': 'alinksec', 'POSTGRES_PASSWORD': owner_password, 'POSTGRES_DB': 'alinksec'},
@@ -425,6 +440,8 @@ finally:
     subprocess.run(['docker', 'run', '--rm', '--network=none', '--memory=64m', '--cpus=1',
                     '--mount', f'type=bind,src={PRIVATE},dst=/cleanup', '--entrypoint', '/bin/sh', 'redis:7.4.11-alpine',
                     '-c', 'find /cleanup -depth -mindepth 1 -delete'], capture_output=True, timeout=30)
-    PRIVATE.rmdir()
+    shutil.rmtree(PRIVATE, ignore_errors=True)
+    if PRIVATE.exists():
+        PRIVATE.rmdir()
 assert passed and result['remainingOwnedContainers'] == 0 and result['remainingJavaProcesses'] == 0
 print(json.dumps({'passed': True, 'checks': len(checks), 'junitTests': 15, 'cleanup': True}))

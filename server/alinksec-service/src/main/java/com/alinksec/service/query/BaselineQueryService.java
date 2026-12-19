@@ -100,19 +100,23 @@ public class BaselineQueryService {
     }
 
     public Map<String, Object> templateItems(long templateId, String category, Integer severity) {
-        StringBuilder where = new StringBuilder(" WHERE template_id = ").append(templateId);
+        StringBuilder where = new StringBuilder(" WHERE template_id = ?");
+        List<Object> args = new java.util.ArrayList<>();
+        args.add(templateId);
         if (category != null && !category.isBlank()) {
-            where.append(" AND category = '").append(category.replace("'", "''")).append("'");
+            where.append(" AND category = ?");
+            args.add(category.trim());
         }
         if (severity != null) {
-            where.append(" AND severity >= ").append(severity);
+            where.append(" AND severity >= ?");
+            args.add(severity);
         }
         Long total = jdbc.queryForObject(
-                "SELECT count(*) FROM t_baseline_item" + where, Long.class);
+                "SELECT count(*) FROM t_baseline_item" + where, Long.class, args.toArray());
         List<Map<String, Object>> items = jdbc.queryForList("""
                 SELECT id, code, name, category, severity, CAST("check" AS TEXT) AS "check",
                        remediation, CAST(fix_spec AS TEXT) AS fix_spec, enabled
-                FROM t_baseline_item""" + where + " ORDER BY code");
+                FROM t_baseline_item""" + where + " ORDER BY code", args.toArray());
         Map<String, Object> result = new HashMap<>();
         result.put("list", items);
         result.put("total", total == null ? 0 : total);
@@ -172,10 +176,13 @@ public class BaselineQueryService {
 
     /** 单机核查明细（含模板项信息；fixable = fix_spec 非空且 risk=auto，一键修复入口用） */
     public List<Map<String, Object>> taskAgentItems(long taskId, String agentId, Boolean passed) {
-        StringBuilder where = new StringBuilder(
-                " WHERE r.task_id = " + taskId + " AND r.agent_id = '" + agentId.replace("'", "''") + "'");
+        StringBuilder where = new StringBuilder(" WHERE r.task_id = ? AND r.agent_id = ?");
+        List<Object> args = new java.util.ArrayList<>();
+        args.add(taskId);
+        args.add(agentId == null ? "" : agentId);
         if (passed != null) {
-            where.append(" AND r.passed = ").append(passed);
+            where.append(" AND r.passed = ?");
+            args.add(passed);
         }
         String sql = ("""
                 SELECT i.id AS item_id, i.code, i.name, i.category, i.severity, r.passed, r.actual, r.message,r.execution_status,r.duration_ms,
@@ -187,7 +194,7 @@ public class BaselineQueryService {
                 JOIN v_baseline_result_definition i ON i.result_id = r.id""" + where
                 + " ORDER BY i.severity DESC, i.code")
                 .formatted(database.isSqlite() ? "json_extract(i.fix_spec, '$.risk')" : "CAST(i.fix_spec AS JSONB)->>'risk'");
-        return jdbc.queryForList(sql);
+        return jdbc.queryForList(sql, args.toArray());
     }
 
     /** 类别维度失败统计（雷达图/柱状图） */

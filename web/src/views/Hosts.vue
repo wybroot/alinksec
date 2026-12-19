@@ -115,7 +115,9 @@
         <h4>近 1h CPU / 内存</h4><div ref="miniEl" style="height:180px"></div>
       </div>
       <div class="panel" style="margin-top:14px;box-shadow:none;border:1px solid #eef2f7">
-        <h4>本机待处置</h4>
+        <h4>本机待处置
+          <el-button v-if="curHost.agentId" link type="primary" size="small" style="float:right" @click="router.push({ path: '/alerts', query: { agentId: curHost.agentId } })">查看主机告警</el-button>
+        </h4>
         <p style="font-size:12px;line-height:2">
           待处置安全告警 {{ curHost.alertCount || 0 }} 条<br />
           最近事件：{{ curHost.lastEvt || '无' }}</p>

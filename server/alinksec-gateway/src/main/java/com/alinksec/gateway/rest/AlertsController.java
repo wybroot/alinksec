@@ -32,9 +32,10 @@ public class AlertsController {
                                                @RequestParam(required = false) String agentId,
                                                @RequestParam(required = false) String eventType,
                                                @RequestParam(required = false) Integer maxSeverity,
+                                               @RequestParam(required = false) String keyword,
                                                @RequestParam(defaultValue = "1") int page,
                                                @RequestParam(defaultValue = "20") int size) {
-        return ApiResult.ok(query.list(status, severity, agentId, eventType, page, Math.min(size, 100), maxSeverity));
+        return ApiResult.ok(query.list(status, severity, agentId, eventType, page, Math.min(size, 100), maxSeverity, keyword));
     }
 
     @GetMapping("/severity-distribution")

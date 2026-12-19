@@ -11,6 +11,8 @@ import com.alinksec.service.config.DatabaseDialect;
 import com.alinksec.service.download.AgentDownloadTokenService;
 import com.alinksec.service.protect.PolicyStoreService;
 import com.alinksec.service.protect.ProtectRuleService;
+import com.alinksec.service.query.AlertQueryService;
+import com.alinksec.service.query.BaselineQueryService;
 import com.alinksec.service.query.FixQueryService;
 import com.alinksec.service.query.HostQueryService;
 import com.alinksec.service.upgrade.UpgradeService;
@@ -388,6 +390,38 @@ class HostCommandVisibilityIntegrationTest {
         assertEquals(true, deleted.get("deleted"));
         assertEquals(1, ((Number) deleted.get("unassigned_hosts")).intValue());
         assertNull(hostQueryService.detail(agent).get("group_id"));
+    }
+
+    @Test void alertAndBaselineQueriesParameterizeInputsAndFilterAlerts() {
+        String agent = seedAgent("sqli-host", 1, "0.0.4", "v1", "sig-1", 1, 1);
+        jdbc.update("""
+                INSERT INTO t_alert (alert_no, agent_id, rule_id, event_type, severity, title, detail, action_taken, status, count)
+                VALUES (?, ?, 'PR-0001', 'process', 4, 'EDR 挖矿进程 xmrig 命中', '{}', 'kill', 0, 1)
+                """, prefix + "-AL-1", agent);
+        jdbc.update("""
+                INSERT INTO t_alert (alert_no, agent_id, rule_id, event_type, severity, title, detail, action_taken, status, count)
+                VALUES (?, ?, 'LG-0001', 'login', 2, 'SSH 登录爆破告警', '{}', 'alert_only', 0, 1)
+                """, prefix + "-AL-2", agent);
+
+        var alertQuery = new AlertQueryService(jdbc);
+        @SuppressWarnings("unchecked")
+        var byKw = (List<Map<String, Object>>) alertQuery.list(null, null, agent, "process", 1, 20, null, "xmrig").get("list");
+        assertEquals(1, byKw.size());
+        assertEquals(prefix + "-AL-1", byKw.get(0).get("alert_no"));
+
+        // SQL injection attempts must be bound as literal values and return 0 rows.
+        @SuppressWarnings("unchecked")
+        var sqliAgent = (List<Map<String, Object>>) alertQuery.list(null, null, "' OR '1'='1", null, 1, 20, null, null).get("list");
+        assertEquals(0, sqliAgent.size());
+        @SuppressWarnings("unchecked")
+        var sqliType = (List<Map<String, Object>>) alertQuery.list(null, null, agent, "' OR '1'='1", 1, 20, null, null).get("list");
+        assertEquals(0, sqliType.size());
+
+        var baselineQuery = new BaselineQueryService(jdbc, dialect);
+        @SuppressWarnings("unchecked")
+        var sqliCat = (List<Map<String, Object>>) baselineQuery.templateItems(999999L, "' OR '1'='1", 1).get("list");
+        assertEquals(0, sqliCat.size());
+        assertEquals(0, baselineQuery.taskAgentItems(999999L, "' OR '1'='1", Boolean.FALSE).size());
     }
 
     @SuppressWarnings("unchecked")
