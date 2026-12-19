@@ -311,7 +311,7 @@ const taskStatusLabel = (s) => ({ 1: '执行中', 2: '限定范围完成', 3: '�
 const evidenceLabel = s => ({ pending: '待回报', complete: '限定范围完成', partial: '部分覆盖', failed: '失败', timeout: '超时' }[s] || '覆盖未知')
 const actionLabel = s => ({ quarantine: '隔离', quarantined: '自动隔离', alert_only: '检出告警', delete: '删除', restore: '恢复', whitelist: '加白' }[s] || s)
 const actionStateLabel = s => ({ observed: '首次检出证据', pending: '待确认', succeeded: '已确认成功', failed: '失败', timeout: '超时，结果未确认', committed: '策略已保存' }[s] || s)
-const issueLabel = s => ({ unreadable: '无法读取', root_unavailable: '扫描路径不可用', read_failed_or_changed: '读取失败或文件发生变化', budget_exhausted: '达到扫描预算', no_signatures: '没有有效特征', signature_version_changed: '特征库版本已变化', depth_limit: '目录深度超过上限', oversize: '文件超过大小上限', report_path_limit: '路径超过报告长度上限' }[s] || (s.startsWith('yara_') ? yaraIssueLabel(s) : clamavIssueLabel(s)))
+const issueLabel = s => ({ unreadable: '无法读取', root_unavailable: '扫描路径不可用', read_failed_or_changed: '读取失败或文件发生变化', budget_exhausted: '达到扫描预算', no_signatures: '没有有效特征', signature_version_changed: '特征库版本已变化', depth_limit: '目录深度超过上限', oversize: '文件超过大小上限', report_path_limit: '路径超过报告长度上限', rule_prefix_truncated: '仅检查文件前 2MiB（尾部未做内置规则匹配）', rule_size_limit: '超过内置规则 50MiB 上限（仅完成 SHA-256 校验）', archive_not_expanded: '压缩归档未展开内部文件（仅检查归档文件本身）' }[s] || (s.startsWith('yara_') ? yaraIssueLabel(s) : clamavIssueLabel(s)))
 
 const fmt = (iso) => iso ? String(iso).replace('T', ' ').slice(0, 16) : '—'
 

@@ -6,6 +6,8 @@ on:
     paths-ignore:
       - '**/*.md'
   pull_request:
+    paths-ignore:
+      - '**/*.md'
   workflow_dispatch:
     inputs:
       windows_only:
@@ -36,6 +38,10 @@ on:
         description: Run only native SCAP interpreter validation
         type: boolean
         default: false
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   cluster:
@@ -103,6 +109,12 @@ jobs:
         if: matrix.arch == 'amd64'
         working-directory: web
         run: npm ci && npm test && npm run build
+      - name: Cache Playwright Chromium browser
+        if: matrix.arch == 'amd64'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package-lock.json') }}
       - name: Install isolated console browser
         if: matrix.arch == 'amd64'
         working-directory: web
@@ -627,6 +639,11 @@ jobs:
           name: web-dist-${{ matrix.arch }}
           path: web/dist/
           retention-days: 7
+      - name: Cache Playwright Chromium browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package-lock.json') }}
       - name: Install serial browser validation runtime
         working-directory: web
         run: npx playwright install --with-deps --only-shell chromium
@@ -684,7 +701,7 @@ jobs:
       - name: Check alert pagination, account management and password errors
         working-directory: web
         run: node test/review-defects-browser.mjs
-      - name: Check PR #78-#86 review acceptance workflows in production browser
+      - name: Check PR 78-86 review acceptance workflows in production browser
         working-directory: web
         run: node test/review-acceptance-browser.mjs
       - name: Check retained port and process rows after enumeration failures with SQLite responses
@@ -1324,6 +1341,11 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Install native resolver required by deployment maintenance API checks
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends openscap-scanner
+      - name: Cache Playwright Chromium browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package-lock.json') }}
       - name: Build same-commit Java fixture and install production browser dependencies
         run: |
           mvn -B -ntp -T1 -f server/pom.xml -DskipTests package
@@ -1670,6 +1692,11 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Cache Playwright Chromium browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package-lock.json') }}
       - name: Build production pages and check PostgreSQL asset failure responses
         working-directory: web
         env:
@@ -1797,6 +1824,11 @@ jobs:
           ALINKSEC_BASELINE_UPSTREAM_FIXTURES: ${{ github.workspace }}/.tmp/baseline-upstream-fixtures
       - run: npm ci && npm test && npm run build
         working-directory: web
+      - name: Cache Playwright Chromium browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package-lock.json') }}
       - run: npx playwright install --with-deps --only-shell chromium
         working-directory: web
       - name: Check production upstream pages with database lifecycle responses
@@ -1849,6 +1881,11 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci && npm test && npm run build
         working-directory: web
+      - name: Cache Playwright Chromium browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package-lock.json') }}
       - run: npx playwright install --with-deps --only-shell chromium
         working-directory: web
       - name: Check native archive console against captured REST responses
@@ -1919,6 +1956,11 @@ jobs:
           node deploy/tests/opencti-contract/check.mjs
       - run: npm ci && npm test && npm run build
         working-directory: web
+      - name: Cache Playwright Chromium browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package-lock.json') }}
       - run: npx playwright install --with-deps --only-shell chromium
         working-directory: web
       - name: Check production indicator pages against database REST responses
@@ -1962,6 +2004,11 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci && npm test && npm run build
         working-directory: web
+      - name: Cache Playwright Chromium browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package-lock.json') }}
       - run: npx playwright install --with-deps --only-shell chromium
         working-directory: web
       - name: Check production console with captured policy and conflict transactions
@@ -2070,6 +2117,11 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci && npm test && npm run build
         working-directory: web
+      - name: Cache Playwright Chromium browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package-lock.json') }}
       - run: npx playwright install --with-deps --only-shell chromium
         working-directory: web
       - name: Independently read actual Excel, CSV, HTML and JSON documents

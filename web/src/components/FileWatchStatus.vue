@@ -10,14 +10,14 @@
           <div class="card-heading"><b>{{ row.hostname }}</b><el-tag :type="stateType(row.state)">{{ stateLabel(row.state) }}</el-tag></div>
           <div class="help">{{ row.ip }}</div>
           <p>{{ issueLabel(row.coverage?.issue || row.coverage?.recovery_issue) }}</p>
-          <div class="help">监听目录 {{ row.coverage?.watches ?? '—' }} · 待处理 {{ row.coverage?.pending ?? '—' }}<br />本次运行丢弃 {{ row.coverage?.dropped ?? '—' }} · 覆盖中断 {{ row.coverage?.gaps ?? '—' }}</div>
+          <div class="help">监听目录 {{ row.coverage?.watches ?? '—' }} · 未覆盖根目录 {{ row.coverage?.uncovered_roots ?? 0 }} · 跳过子目录 {{ row.coverage?.skipped_dirs ?? 0 }}<br />待处理 {{ row.coverage?.pending ?? '—' }} · 本次运行丢弃 {{ row.coverage?.dropped ?? '—' }} · 覆盖中断 {{ row.coverage?.gaps ?? '—' }}</div>
           <div class="help">最近补查结束：{{ sweepTime(row) }}</div>
         </article>
       </div>
       <el-table v-else :data="items" empty-text="暂无主机" size="small">
         <el-table-column label="主机" min-width="155"><template #default="{ row }">{{ row.hostname }}<div class="help">{{ row.ip }}</div></template></el-table-column>
         <el-table-column label="监控状态" min-width="145"><template #default="{ row }"><el-tag :type="stateType(row.state)">{{ stateLabel(row.state) }}</el-tag></template></el-table-column>
-        <el-table-column label="覆盖与问题" min-width="285"><template #default="{ row }"><div>{{ issueLabel(row.coverage?.issue || row.coverage?.recovery_issue) }}</div><span class="help">监听目录 {{ row.coverage?.watches ?? '—' }} · 待处理 {{ row.coverage?.pending ?? '—' }} · 本次运行丢弃 {{ row.coverage?.dropped ?? '—' }} · 覆盖中断 {{ row.coverage?.gaps ?? '—' }}</span></template></el-table-column>
+        <el-table-column label="覆盖与问题" min-width="310"><template #default="{ row }"><div>{{ issueLabel(row.coverage?.issue || row.coverage?.recovery_issue) }}</div><span class="help">监听目录 {{ row.coverage?.watches ?? '—' }} · 未覆盖根目录 {{ row.coverage?.uncovered_roots ?? 0 }} · 跳过子目录 {{ row.coverage?.skipped_dirs ?? 0 }} · 待处理 {{ row.coverage?.pending ?? '—' }} · 本次运行丢弃 {{ row.coverage?.dropped ?? '—' }} · 覆盖中断 {{ row.coverage?.gaps ?? '—' }}</span></template></el-table-column>
         <el-table-column label="最近补查结束" min-width="170"><template #default="{ row }">{{ sweepTime(row) }}</template></el-table-column>
       </el-table>
     </div>

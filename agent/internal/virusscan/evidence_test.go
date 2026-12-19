@@ -176,3 +176,47 @@ func TestProtectedWorkDirectoryCannotBeScannedOrMutated(t *testing.T) {
 		t.Fatal("Agent state could be quarantined")
 	}
 }
+
+func TestBuiltinUncoveredArchiveAndRulePrefixIssuesRecorded(t *testing.T) {
+	work := t.TempDir()
+	testDB(t, work, "bkl015", strings.Repeat("0", 64))
+	if err := os.WriteFile(filepath.Join(DBDir(work), "manifest.json"), []byte(`{"db_version":"bkl015","hash_count":1,"rule_count":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rulesJSON := `{"rules":[{"name":"Test.Tail.Marker","severity":4,"platform":"all","exts":[".sh"],"max_mb":50,"condition":"all","strings":[{"type":"text","value":"TAIL_ONLY_MARKER"}]}]}`
+	if err := os.WriteFile(filepath.Join(DBDir(work), "rules.json"), []byte(rulesJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ReloadDB(work)
+
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "bundle.zip")
+	if err := os.WriteFile(archive, []byte("PK\x03\x04harmless-zip-bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	largeScript := filepath.Join(dir, "tail-marker.sh")
+	payload := make([]byte, ruleHeadBytes+64)
+	for i := range payload {
+		payload[i] = 'a'
+	}
+	copy(payload[ruleHeadBytes+8:], []byte("TAIL_ONLY_MARKER"))
+	if err := os.WriteFile(largeScript, payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	engine := NewEngine(work, quietLogger())
+	r := engine.Scan("bkl015-check", pb.CmdVirusScan_CUSTOM, []string{dir}, work)
+	if r.Status != pb.RptVirusResult_COMPLETE || r.FilesScanned != 2 || len(r.Findings) != 0 {
+		t.Fatalf("unexpected scan result: %+v", r)
+	}
+	codes := map[string]string{}
+	for _, iss := range r.GetIssues() {
+		codes[iss.GetCode()] = iss.GetPath()
+	}
+	if codes["archive_not_expanded"] != archive {
+		t.Fatalf("expected archive_not_expanded issue for %s, got %+v", archive, r.GetIssues())
+	}
+	if codes["rule_prefix_truncated"] != largeScript {
+		t.Fatalf("expected rule_prefix_truncated issue for %s, got %+v", largeScript, r.GetIssues())
+	}
+}

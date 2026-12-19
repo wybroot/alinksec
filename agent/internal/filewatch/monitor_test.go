@@ -205,3 +205,33 @@ func TestCancellationClosesNativeWatcher(t *testing.T) {
 		t.Fatal("native watcher did not stop")
 	}
 }
+
+func TestAuditableUncoveredRootsAndSkippedDirs(t *testing.T) {
+	root := t.TempDir()
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	if err := os.Mkdir(filepath.Join(root, ".hidden"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	deep := root
+	for i := 1; i <= MaxDepth+1; i++ {
+		deep = filepath.Join(deep, fmt.Sprintf("d%d", i))
+		if err := os.Mkdir(deep, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := New()
+	m.Update([]Root{{root, true}, {missing, true}})
+	w := &failingRegistrar{}
+	watched := map[string]os.FileInfo{}
+	m.reconcile(context.Background(), w, watched)
+	s := m.Status()
+	if s.UncoveredRoots != 1 {
+		t.Fatalf("expected 1 uncovered root for missing path, got %+v", s)
+	}
+	if s.SkippedDirs < 2 {
+		t.Fatalf("expected >=2 skipped dirs (.hidden + depth > MaxDepth), got %+v", s)
+	}
+	if s.State != "degraded" || s.Issue != "root_unavailable" {
+		t.Fatalf("unexpected state/issue for missing root: %+v", s)
+	}
+}
