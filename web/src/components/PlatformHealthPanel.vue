@@ -70,6 +70,36 @@
         </el-table>
       </div>
 
+      <div v-if="latencyTelemetry.length" class="dispatch-section" aria-label="端到端时延观测">
+        <div class="dispatch-header">
+          <div>
+            <h4>端到端时延观测（实测分位 · 排除离线补传与时钟偏移）</h4>
+            <p class="hint">按每条链路的实际起止时间戳独立统计最近 256 条在线样本；无样本时显式标记“样本不足”，不以探针耗时冒充端到端达标。</p>
+          </div>
+        </div>
+        <el-table :data="latencyTelemetry" stripe size="small" empty-text="暂无时延观测链路">
+          <el-table-column prop="title" label="观测链路" min-width="165" />
+          <el-table-column label="参考目标" width="95">
+            <template #default="{ row }">&lt; {{ row.targetReferenceMs }} ms</template>
+          </el-table-column>
+          <el-table-column label="状态" width="105">
+            <template #default="{ row }">
+              <el-tag size="small" :type="latencyStatusTag(row.status)">{{ latencyStatusLabel(row.status) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="样本 / 排除" width="110">
+            <template #default="{ row }">{{ row.sampleCount ?? 0 }} / {{ row.excludedSamples ?? 0 }}</template>
+          </el-table-column>
+          <el-table-column label="P50 / P95 / P99 (ms)" width="175">
+            <template #default="{ row }">
+              <span v-if="row.p95Ms != null">{{ row.p50Ms }} / {{ row.p95Ms }} / {{ row.p99Ms }}</span>
+              <span v-else>—</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="boundary" label="起止点与排除边界" min-width="260" show-overflow-tooltip />
+        </el-table>
+      </div>
+
       <div class="dispatch-section" aria-label="指令分批调度与节流">
         <div class="dispatch-header">
           <div>
@@ -206,6 +236,9 @@ const rows = computed(() => {
     .filter(Boolean)
 })
 const optionalEngines = computed(() => Array.isArray(data.value?.optionalEngines) ? data.value.optionalEngines : [])
+const latencyTelemetry = computed(() => Array.isArray(data.value?.latencyTelemetry) ? data.value.latencyTelemetry : [])
+const latencyStatusTag = status => ({ within_target: 'success', above_target: 'warning', insufficient_samples: 'info' }[status] || 'info')
+const latencyStatusLabel = status => ({ within_target: '参考内', above_target: '超出参考', insufficient_samples: '样本不足' }[status] || status || '未知')
 
 const retentionDomains = computed(() => retentionData.value?.domains || [])
 const retentionRuns = computed(() => retentionData.value?.runs || [])

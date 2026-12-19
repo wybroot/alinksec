@@ -42,7 +42,7 @@ class EvidenceIntegrationTest {
     @AfterEach void close() {
         if(commands!=null)commands.close();
         if(f!=null && f.jdbc!=null) {
-            for(String id:f.agents){f.jdbc.update("DELETE FROM t_evidence_request WHERE agent_id=?",id);f.jdbc.update("DELETE FROM t_command WHERE agent_id=?",id);f.jdbc.update("DELETE FROM t_virus_finding WHERE agent_id=?",id);}
+            for(String id:f.agents){f.jdbc.update("DELETE FROM t_evidence_request WHERE agent_id=?",id);f.jdbc.update("DELETE FROM t_command WHERE agent_id=?",id);f.jdbc.update("DELETE FROM t_virus_finding WHERE agent_id=?",id);f.jdbc.update("DELETE FROM t_alert WHERE agent_id=?",id);}
             f.close();
         }
     }
@@ -97,6 +97,61 @@ class EvidenceIntegrationTest {
         assertArrayEquals(content,file.bytes());assertTrue(file.filename().endsWith(".sample.bin"));
         assertEquals(1,f.jdbc.queryForObject("SELECT status FROM t_virus_finding WHERE id=?",Integer.class,finding));
         evidence.delete((String)request.get("id"),f.actor);assertEquals(1,f.jdbc.queryForObject("SELECT COUNT(*) FROM t_virus_finding WHERE id=?",Integer.class,finding));
+    }
+    @Test void processSampleVaultCollectsVerifiesDigestAndRejectsTamperedOrOversizedCaptures() throws Exception {
+        byte[] content = "ELF-harmless-captured-process-binary".getBytes(StandardCharsets.UTF_8);
+        String captureId = "b".repeat(32);
+        String digest = EvidenceService.sha(content);
+        String detail = JsonUtils.write(Map.of("binary_capture", Map.of(
+                "status", "captured",
+                "mode", "non_destructive_copy",
+                "capture_id", captureId,
+                "exe_path", "/tmp/xmrig-fixture",
+                "sha256", digest,
+                "size_bytes", content.length,
+                "evidence_key", "evidence/process-samples/" + captureId + ".bin"
+        )));
+        Long alertId = f.jdbc.queryForObject(
+                "INSERT INTO t_alert(alert_no,agent_id,rule_id,event_type,severity,severity_source,title,detail,action_taken) VALUES(?,?,?,'process',4,'agent_proto_v1','EDR miner',?,'killed_and_captured') RETURNING id",
+                Long.class, "ALT-PROC-" + UUID.randomUUID(), agent, "PR-0001", detail);
+        assertNotNull(alertId);
+
+        var listed = evidence.processSamples(agent, f.actor);
+        assertEquals(1, listed.size());
+        assertEquals(captureId, listed.getFirst().get("capture_id"));
+        assertEquals(digest, listed.getFirst().get("sha256"));
+
+        var req = evidence.create(new EvidenceService.Request(agent, "process_sample", null, alertId, "核查可疑进程样本 SEC-999"), f.actor);
+        var cmd = command(req).getEvidenceCollect();
+        assertEquals("process_sample", cmd.getKind());
+        assertEquals(captureId, cmd.getQuarantineId());
+        assertEquals("/tmp/xmrig-fixture", cmd.getOriginalPath());
+        assertEquals(digest, cmd.getExpectedSha256());
+
+        // Tampered bytes must be rejected before ready state.
+        assertThrows(IllegalArgumentException.class, () -> evidence.accept(agent, result(req, "wrong-bytes".getBytes(StandardCharsets.UTF_8))));
+        assertEquals("pending", row(req).get("state"));
+
+        // Exact captured bytes succeed and download with -process.sample.bin suffix.
+        evidence.accept(agent, result(req, content));
+        var file = evidence.download((String) req.get("id"), f.actor);
+        assertArrayEquals(content, file.bytes());
+        assertEquals(digest, file.sha256());
+        assertTrue(file.filename().endsWith("-process.sample.bin"));
+
+        // Oversized process capture (>1 MiB) must be refused at request time.
+        String bigDetail = JsonUtils.write(Map.of("binary_capture", Map.of(
+                "status", "captured",
+                "capture_id", "c".repeat(32),
+                "exe_path", "/tmp/huge-binary",
+                "sha256", "d".repeat(64),
+                "size_bytes", EvidenceService.MAX_BYTES + 1
+        )));
+        Long bigAlertId = f.jdbc.queryForObject(
+                "INSERT INTO t_alert(alert_no,agent_id,rule_id,event_type,severity,severity_source,title,detail,action_taken) VALUES(?,?,?,'process',4,'agent_proto_v1','Huge binary',?,'killed_and_captured') RETURNING id",
+                Long.class, "ALT-PROC-BIG-" + UUID.randomUUID(), agent, "PR-0001", bigDetail);
+        assertThrows(IllegalArgumentException.class, () -> evidence.create(
+                new EvidenceService.Request(agent, "process_sample", null, bigAlertId, "超限样本"), f.actor));
     }
     @Test void unknownWrongAgentWrongCommandDigestAndPayloadIdentityAreRejectedAtomically()throws Exception {
         var request=request("diagnostic",null);command(request);var valid=result(request,zip((String)request.get("id"),agent));

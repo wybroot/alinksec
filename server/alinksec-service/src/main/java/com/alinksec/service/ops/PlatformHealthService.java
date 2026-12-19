@@ -91,6 +91,7 @@ public class PlatformHealthService {
     private final Clock clock;
     private volatile CommandService commandService;
     private volatile DataRetentionService retentionService;
+    private volatile LatencyTelemetryService latencyTelemetry;
 
     @Autowired
     public PlatformHealthService(
@@ -155,6 +156,11 @@ public class PlatformHealthService {
         this.retentionService = retentionService;
     }
 
+    @Autowired(required = false)
+    public void setLatencyTelemetry(LatencyTelemetryService latencyTelemetry) {
+        this.latencyTelemetry = latencyTelemetry;
+    }
+
     public Map<String, Object> snapshot() {
         Map<String, Map<String, Object>> checks = new LinkedHashMap<>();
         checks.put("database", checkDatabase());
@@ -203,6 +209,7 @@ public class PlatformHealthService {
         result.put("externalWatchdogRequired", true);
         result.put("checks", checks);
         result.put("optionalEngines", evaluateOptionalEngines());
+        result.put("latencyTelemetry", latencyTelemetry != null ? latencyTelemetry.snapshot() : new LatencyTelemetryService(clock).snapshot());
         result.put("thresholds", thresholds);
         return result;
     }
@@ -345,6 +352,34 @@ public class PlatformHealthService {
                             .append("\",state=\"").append(st).append("\"} ")
                             .append(asLong(row.get(st))).append('\n');
                 }
+            }
+        }
+
+        Object latencyRaw = snap.get("latencyTelemetry");
+        if (latencyRaw instanceof List<?> latencyList) {
+            sb.append("# HELP alinksec_platform_latency_p50_ms Observed p50 end-to-end latency in milliseconds (-1 when insufficient samples)\n");
+            sb.append("# TYPE alinksec_platform_latency_p50_ms gauge\n");
+            sb.append("# HELP alinksec_platform_latency_p95_ms Observed p95 end-to-end latency in milliseconds (-1 when insufficient samples)\n");
+            sb.append("# TYPE alinksec_platform_latency_p95_ms gauge\n");
+            sb.append("# HELP alinksec_platform_latency_p99_ms Observed p99 end-to-end latency in milliseconds (-1 when insufficient samples)\n");
+            sb.append("# TYPE alinksec_platform_latency_p99_ms gauge\n");
+            sb.append("# HELP alinksec_platform_latency_samples Total accepted live latency samples\n");
+            sb.append("# TYPE alinksec_platform_latency_samples counter\n");
+            sb.append("# HELP alinksec_platform_latency_excluded_samples Total offline or clock-skewed samples excluded from live latency\n");
+            sb.append("# TYPE alinksec_platform_latency_excluded_samples counter\n");
+            for (Object item : latencyList) {
+                if (!(item instanceof Map<?, ?> row)) continue;
+                String key = String.valueOf(row.get("key"));
+                sb.append("alinksec_platform_latency_p50_ms{metric=\"").append(key).append("\"} ")
+                        .append(asLong(row.get("p50Ms"), -1L)).append('\n');
+                sb.append("alinksec_platform_latency_p95_ms{metric=\"").append(key).append("\"} ")
+                        .append(asLong(row.get("p95Ms"), -1L)).append('\n');
+                sb.append("alinksec_platform_latency_p99_ms{metric=\"").append(key).append("\"} ")
+                        .append(asLong(row.get("p99Ms"), -1L)).append('\n');
+                sb.append("alinksec_platform_latency_samples{metric=\"").append(key).append("\"} ")
+                        .append(asLong(row.get("sampleCount"))).append('\n');
+                sb.append("alinksec_platform_latency_excluded_samples{metric=\"").append(key).append("\"} ")
+                        .append(asLong(row.get("excludedSamples"))).append('\n');
             }
         }
 

@@ -3,9 +3,12 @@ package comm
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -234,5 +237,88 @@ func TestEvidenceRejectsExpiredArbitraryAndConcurrentCollection(t *testing.T) {
 	acks := c.executeEvidence(valid, ack)
 	if acks[len(acks)-1].Stage != pb.RptAck_FAILED {
 		t.Fatal("overlapping bulk work accepted")
+	}
+}
+
+func TestEvidenceProcessSampleExportsBoundCopyAndRejectsTamperedDigest(t *testing.T) {
+	c := evidenceClient(t)
+	captureID := strings.Repeat("c", 32)
+	payload := []byte("harmless-captured-process-binary-bytes")
+	sum := sha256.Sum256(payload)
+	digest := hex.EncodeToString(sum[:])
+	exePath := filepath.Join(t.TempDir(), "xmrig-fixture")
+
+	dir := filepath.Join(c.workDir, "evidence", "process-samples")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, captureID+".bin"), payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := json.Marshal(map[string]any{
+		"capture_id": captureID,
+		"exe_path":   exePath,
+		"sha256":     digest,
+		"size_bytes": len(payload),
+	})
+	if err := os.WriteFile(filepath.Join(dir, captureID+".json"), meta, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	req := &pb.CmdEvidenceCollect{
+		RequestId:         "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		ExecutionContract: 1,
+		Kind:              "process_sample",
+		QuarantineId:      captureID,
+		OriginalPath:      exePath,
+		ExpectedSha256:    digest,
+		Deadline:          time.Now().Add(time.Minute).UnixMilli(),
+	}
+	ack := &pb.RptAck{CmdId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", Stage: pb.RptAck_RECEIVED}
+	acks := c.executeEvidence(req, ack)
+	if len(acks) != 2 || acks[1].Stage != pb.RptAck_RUNNING {
+		t.Fatalf("unexpected initial acks: %+v", acks)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for c.bulkBusy.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if c.bulkBusy.Load() {
+		t.Fatal("process sample evidence worker did not finish")
+	}
+
+	q := &OfflineQueue{path: c.queue.path}
+	reports, err := q.PopAll()
+	if err != nil || len(reports) != 2 {
+		t.Fatalf("reports=%d err=%v", len(reports), err)
+	}
+	ev := reports[0].GetEvidence()
+	if ev == nil || ev.Kind != "process_sample" || ev.ErrorCode != "" || !bytes.Equal(ev.Content, payload) || ev.Sha256 != digest {
+		t.Fatalf("unexpected process_sample evidence report: %+v", ev)
+	}
+	if reports[1].GetAck().GetStage() != pb.RptAck_DONE {
+		t.Fatalf("expected DONE ack after queued evidence, got %+v", reports[1].GetAck())
+	}
+
+	// Tampering with expected SHA-256 must produce explicit error_code and empty content.
+	badReq := proto.Clone(req).(*pb.CmdEvidenceCollect)
+	badReq.RequestId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+	badReq.ExpectedSha256 = strings.Repeat("0", 64)
+	badAck := &pb.RptAck{CmdId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", Stage: pb.RptAck_RECEIVED}
+	_ = c.executeEvidence(badReq, badAck)
+	deadline = time.Now().Add(5 * time.Second)
+	for c.bulkBusy.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	reports, err = q.PopAll()
+	if err != nil || len(reports) != 2 {
+		t.Fatalf("tampered reports=%d err=%v", len(reports), err)
+	}
+	badEv := reports[0].GetEvidence()
+	if badEv == nil || badEv.ErrorCode != "collection_unavailable_or_limit_exceeded" || len(badEv.Content) != 0 {
+		t.Fatalf("expected explicit error report on digest mismatch, got %+v", badEv)
+	}
+	if reports[1].GetAck().GetStage() != pb.RptAck_FAILED {
+		t.Fatalf("expected FAILED ack on digest mismatch, got %+v", reports[1].GetAck())
 	}
 }

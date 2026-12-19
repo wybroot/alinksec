@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/alinksec/alinksec-agent/internal/guard"
 	"github.com/alinksec/alinksec-agent/internal/identity"
 	pb "github.com/alinksec/alinksec-agent/internal/proto"
 	"github.com/alinksec/alinksec-agent/internal/virusscan"
@@ -97,7 +98,7 @@ func (c *Client) executeEvidence(command *pb.CmdEvidenceCollect, received *pb.Rp
 		command.Deadline <= time.Now().UnixMilli() || command.Deadline > time.Now().Add(15*time.Minute).UnixMilli() {
 		return fail("invalid_or_expired_evidence_request")
 	}
-	if command.Kind != "diagnostic" && command.Kind != "quarantine_sample" {
+	if command.Kind != "diagnostic" && command.Kind != "quarantine_sample" && command.Kind != "process_sample" {
 		return fail("unsupported_evidence_kind")
 	}
 	if command.Kind == "diagnostic" && (command.QuarantineId != "" || command.OriginalPath != "" || command.ExpectedSha256 != "") {
@@ -120,6 +121,9 @@ func (c *Client) executeEvidence(command *pb.CmdEvidenceCollect, received *pb.Rp
 		var err error
 		if command.Kind == "diagnostic" {
 			result.Content, err = c.diagnosticZIP(command.RequestId)
+		} else if command.Kind == "process_sample" {
+			result.Content, err = guard.ExportProcessSample(ctx, c.workDir,
+				command.OriginalPath, command.QuarantineId, command.ExpectedSha256, maxEvidenceBytes)
 		} else {
 			result.Content, err = virusscan.NewQuarantine(c.workDir).ExportExpected(ctx,
 				command.OriginalPath, command.QuarantineId, command.ExpectedSha256, maxEvidenceBytes)

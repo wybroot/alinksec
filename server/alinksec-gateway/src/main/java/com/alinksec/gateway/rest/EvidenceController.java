@@ -20,6 +20,7 @@ public class EvidenceController {
     @GetMapping public ApiResult<?> history(HttpServletRequest request){return ApiResult.ok(evidence.history(actor(request)));}
     @GetMapping("/targets") public ApiResult<?> targets(HttpServletRequest request){return ApiResult.ok(evidence.targets(actor(request)));}
     @GetMapping("/targets/{agent}/samples") public ApiResult<?> samples(@PathVariable String agent,HttpServletRequest request){return ApiResult.ok(evidence.samples(agent,actor(request)));}
+    @GetMapping("/targets/{agent}/process-samples") public ApiResult<?> processSamples(@PathVariable String agent,HttpServletRequest request){return ApiResult.ok(evidence.processSamples(agent,actor(request)));}
     @PostMapping public ApiResult<?> create(@RequestBody EvidenceService.Request body,HttpServletRequest request){
         var row = evidence.create(body,actor(request));
         com.alinksec.gateway.AuditContext.setAction(request, "evidence_create", "evidence", String.valueOf(row.get("id")), true);

@@ -76,6 +76,7 @@ export const triggerOpsRetentionRun = (body = {}) => post('/api/ops/retention/ru
 export const fetchEvidence = () => get('/api/evidence')
 export const fetchEvidenceTargets = () => get('/api/evidence/targets')
 export const fetchEvidenceSamples = agent => get(`/api/evidence/targets/${encodeURIComponent(agent)}/samples`)
+export const fetchEvidenceProcessSamples = agent => get(`/api/evidence/targets/${encodeURIComponent(agent)}/process-samples`)
 export const collectEvidence = data => post('/api/evidence', data)
 export const removeEvidence = id => request(`/api/evidence/${encodeURIComponent(id)}`, { method: 'DELETE' })
 export async function downloadEvidence(row) {
@@ -88,7 +89,8 @@ export async function downloadEvidence(row) {
   if (hash !== row.content_sha256 || hash !== response.headers.get('X-Content-SHA256')) throw new Error('文件完整性校验失败')
   const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }))
   const link = document.createElement('a'); link.href = url
-  link.download = `alinksec-${row.id}-${row.kind === 'diagnostic' ? 'diagnostic.zip' : 'quarantine.sample.bin'}`
+  const suffix = row.kind === 'diagnostic' ? 'diagnostic.zip' : row.kind === 'process_sample' ? 'process.sample.bin' : 'quarantine.sample.bin'
+  link.download = `alinksec-${row.id}-${suffix}`
   link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
@@ -1133,6 +1135,7 @@ export async function fetchAlertPage({page=1,size=100,tab='all'}={}) {
     legacySeverity: a.severity_source === 'legacy_unclassified',
     type: a.event_type,
     text: a.title,
+    agentId: a.agent_id || '',
     host: a.hostname || a.agent_id || '—',
     time: fmtTime(a.last_time),
     done: Number(a.status) === 2,

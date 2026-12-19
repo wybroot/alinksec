@@ -1,6 +1,8 @@
 package guard
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -334,4 +337,99 @@ func pruneProcessCaptureDir(dir string, incomingBytes int64) {
 		_ = os.Remove(filepath.Join(dir, oldest.id+".json"))
 		total -= oldest.size
 	}
+}
+
+var (
+	processCaptureIDRe     = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	processCaptureSHA256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+type processCaptureMetadata struct {
+	CaptureID string `json:"capture_id"`
+	ExePath   string `json:"exe_path"`
+	SHA256    string `json:"sha256"`
+	SizeBytes int64  `json:"size_bytes"`
+}
+
+// ExportProcessSample reads a previously captured non-destructive process binary
+// sample from <workDir>/evidence/process-samples after strictly verifying its
+// capture ID, original executable path, regular-file identity, size limit, and
+// SHA-256 digest. It never mutates or deletes the local captured copy.
+func ExportProcessSample(ctx context.Context, workDir, expectedPath, captureID, expectedSHA256 string, maxBytes int64) ([]byte, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if strings.TrimSpace(workDir) == "" || maxBytes <= 0 || strings.TrimSpace(expectedPath) == "" {
+		return nil, fmt.Errorf("invalid_process_sample_request")
+	}
+	captureID = strings.ToLower(strings.TrimSpace(captureID))
+	expectedSHA256 = strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if !processCaptureIDRe.MatchString(captureID) || !processCaptureSHA256Re.MatchString(expectedSHA256) {
+		return nil, fmt.Errorf("invalid_process_sample_identity")
+	}
+
+	dir := filepath.Join(workDir, "evidence", processCaptureSubdir)
+	metaPath := filepath.Join(dir, captureID+".json")
+	binPath := filepath.Join(dir, captureID+".bin")
+
+	metaStat, err := os.Lstat(metaPath)
+	if err != nil || !metaStat.Mode().IsRegular() || metaStat.Size() <= 0 || metaStat.Size() > 16<<10 {
+		return nil, fmt.Errorf("process_sample_metadata_unavailable")
+	}
+	metaBytes, err := os.ReadFile(metaPath)
+	if err != nil {
+		return nil, fmt.Errorf("process_sample_metadata_read_failed")
+	}
+	var meta processCaptureMetadata
+	if err := json.Unmarshal(metaBytes, &meta); err != nil {
+		return nil, fmt.Errorf("process_sample_metadata_corrupt")
+	}
+	if !strings.EqualFold(meta.CaptureID, captureID) ||
+		!strings.EqualFold(meta.SHA256, expectedSHA256) ||
+		filepath.Clean(meta.ExePath) != filepath.Clean(expectedPath) {
+		return nil, fmt.Errorf("process_sample_identity_mismatch")
+	}
+
+	lstatBefore, err := os.Lstat(binPath)
+	if err != nil || !lstatBefore.Mode().IsRegular() {
+		return nil, fmt.Errorf("process_sample_unavailable")
+	}
+	if lstatBefore.Size() > maxBytes {
+		return nil, fmt.Errorf("process_sample_exceeds_limit")
+	}
+	f, err := os.Open(binPath)
+	if err != nil {
+		return nil, fmt.Errorf("process_sample_open_failed")
+	}
+	defer f.Close()
+
+	fdStat, err := f.Stat()
+	if err != nil || !fdStat.Mode().IsRegular() || !os.SameFile(lstatBefore, fdStat) {
+		return nil, fmt.Errorf("process_sample_replaced")
+	}
+	if fdStat.Size() > maxBytes {
+		return nil, fmt.Errorf("process_sample_exceeds_limit")
+	}
+
+	var buf bytes.Buffer
+	buf.Grow(int(fdStat.Size()))
+	h := sha256.New()
+	written, err := io.Copy(io.MultiWriter(&buf, h), io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("process_sample_read_failed")
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if written > maxBytes {
+		return nil, fmt.Errorf("process_sample_exceeds_limit")
+	}
+	lstatAfter, err := os.Lstat(binPath)
+	if err != nil || !os.SameFile(fdStat, lstatAfter) || lstatAfter.Size() != written {
+		return nil, fmt.Errorf("process_sample_replaced")
+	}
+	if hex.EncodeToString(h.Sum(nil)) != expectedSHA256 {
+		return nil, fmt.Errorf("process_sample_digest_mismatch")
+	}
+	return buf.Bytes(), nil
 }

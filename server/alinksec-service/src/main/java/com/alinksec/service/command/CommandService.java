@@ -87,6 +87,13 @@ public class CommandService {
         this.rateLimiter = new BulkRateLimiter(this.clock, () -> this.props.getCommandDispatch().getMaxDispatchesPerSecond());
     }
 
+    private volatile com.alinksec.service.ops.LatencyTelemetryService latencyTelemetry;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setLatencyTelemetry(com.alinksec.service.ops.LatencyTelemetryService latencyTelemetry) {
+        this.latencyTelemetry = latencyTelemetry;
+    }
+
     public record BatchSlot(String batchId, int batchIndex, long notBeforeMs) {}
 
     public static final class DispatchBatch implements AutoCloseable {
@@ -342,7 +349,14 @@ public class CommandService {
         }
         if (repository.lockForDelivery(cmdId,retry==null ? CommandRepository.ST_PENDING : CommandRepository.ST_SENT,retry)!=1) return true;
         if (sender.send(agentId, cmd)) {
-            if (retry==null) repository.markSent(cmdId); else repository.bumpRetry(cmdId);
+            if (retry==null) {
+                repository.markSent(cmdId);
+                if (latencyTelemetry != null) {
+                    latencyTelemetry.recordCommandDispatched(cmdId);
+                }
+            } else {
+                repository.bumpRetry(cmdId);
+            }
             log.debug("指令已下发: cmd_id={} agent={} type={}", cmdId, agentId, commandType(cmd));
             return true;
         } else {
@@ -381,6 +395,9 @@ public class CommandService {
         if (rows == 0) {
             log.debug("ACK 未命中指令行（终态后重复 ACK）: cmd_id={}", ack.getCmdId());
             return;
+        }
+        if (latencyTelemetry != null) {
+            latencyTelemetry.recordCommandAcked(ack.getCmdId());
         }
         if (ack.getStage() == RptAck.Stage.DONE) {
             notifyTerminal(agentId, ack.getCmdId(), CommandLifecycleListener.TerminalState.DONE,

@@ -24,11 +24,17 @@ public class SecurityEventService {
     private final JdbcTemplate jdbc;
     private final NotifyService notifyService;
     private final DatabaseDialect database;
+    private volatile com.alinksec.service.ops.LatencyTelemetryService latencyTelemetry;
 
     public SecurityEventService(JdbcTemplate jdbc, NotifyService notifyService, DatabaseDialect database) {
         this.jdbc = jdbc;
         this.notifyService = notifyService;
         this.database = database;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setLatencyTelemetry(com.alinksec.service.ops.LatencyTelemetryService latencyTelemetry) {
+        this.latencyTelemetry = latencyTelemetry;
     }
 
     public void onEvent(String agentId, RptSecurityEvent event) {
@@ -47,6 +53,9 @@ public class SecurityEventService {
                 """.formatted(database.jsonTextValue("detail", "fingerprint"));
         int merged = jdbc.update(mergeSql, withFingerprint(detailJson, fingerprint), event.getActionTaken(), agentId, event.getRuleId(), fingerprint, event.getSeverityValue());
         if (merged > 0) {
+            if (latencyTelemetry != null) {
+                latencyTelemetry.recordSecurityEvent(event.getType(), event.getEventTs(), detailJson);
+            }
             log.debug("告警聚合: agent={} rule={} type={}", agentId, event.getRuleId(), event.getType());
             return;
         }
@@ -62,6 +71,9 @@ public class SecurityEventService {
                 buildTitle(event), withFingerprint(detailJson, fingerprint),
                 event.getActionTaken());
         if(inserted==0)return;
+        if (latencyTelemetry != null) {
+            latencyTelemetry.recordSecurityEvent(event.getType(), event.getEventTs(), detailJson);
+        }
         int severity=event.getSeverityValue();
         notifyService.enqueue(alertNo,severity>=1 && severity<=5?severity-1:-1);
         log.info("新告警: agent={} type={} severity={} rule={}",
