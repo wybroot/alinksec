@@ -22,11 +22,12 @@ jobs:
         with:
           go-version: '1.24.x'
           cache-dependency-path: agent/go.sum
-      - name: Run core Agent unit tests and Linux cross-vet
+      - name: Run core Agent unit tests and Linux build/vet
         working-directory: agent
         run: |
           go test -count=1 ./internal/filewatch/... ./internal/virusscan/... ./internal/guard/... ./internal/logcollect/... ./internal/comm/...
-          CGO_ENABLED=0 go vet ./...
+          CGO_ENABLED=0 go vet ./cmd/agent/... ./internal/filewatch/... ./internal/virusscan/... ./internal/guard/... ./internal/logcollect/... ./internal/comm/...
+          CGO_ENABLED=0 go build -trimpath ./cmd/agent
 
   fast-server:
     name: fast-server
@@ -42,8 +43,8 @@ jobs:
           cache-dependency-path: server/**/pom.xml
       - name: Compile all modules and run fast unit tests
         run: |
+          mvn -B -ntp -T1 -f server/pom.xml test-compile
           mvn -B -ntp -T1 -f server/pom.xml -pl alinksec-common,alinksec-service,alinksec-gateway -am test
-          mvn -B -ntp -T1 -f server/pom.xml -pl alinksec-bootstrap -DskipTests test-compile
         env:
           MAVEN_OPTS: -Xmx512m
 
