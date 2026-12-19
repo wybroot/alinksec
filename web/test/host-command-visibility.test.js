@@ -9,6 +9,8 @@ import {
   processKillEligibility,
   formatAgentResourceSummary,
   formatSignatureUpdateStatus,
+  formatProtectActionLabel,
+  validateManualBlockIpInput,
 } from '../src/utils/hostOperations.js'
 import {
   fixTaskStatusDisplay,
@@ -107,4 +109,36 @@ test('BKL-032 upgrade batches expose per-host outcomes without extra mount-time 
   assert.equal(systemVue.includes('upgradeOutcomeMeta'), true)
   const loadUpgradeBlock = systemVue.slice(systemVue.indexOf('async function loadUpgrade()'), systemVue.indexOf('async function loadUpgradeBatches()'))
   assert.equal(loadUpgradeBlock.includes('fetchUpgradeBatches'), false)
+})
+
+test('BKL-026 manual IP block/unblock validation and BKL-035 policy sync audit trace stay on-demand', () => {
+  assert.equal(validateManualBlockIpInput('203.0.113.55'), '')
+  assert.equal(validateManualBlockIpInput('2001:db8::9'), '')
+  assert.notEqual(validateManualBlockIpInput('127.0.0.1'), '')
+  assert.notEqual(validateManualBlockIpInput('::1'), '')
+  assert.notEqual(validateManualBlockIpInput('0.0.0.0'), '')
+  assert.notEqual(validateManualBlockIpInput('169.254.169.254'), '')
+  assert.notEqual(validateManualBlockIpInput('255.255.255.255'), '')
+  assert.notEqual(validateManualBlockIpInput('203.0.113.0/24'), '')
+  assert.notEqual(validateManualBlockIpInput('example.com'), '')
+
+  assert.equal(formatProtectActionLabel('BLOCK_IP'), '封禁 IP')
+  assert.equal(formatProtectActionLabel('UNBLOCK_IP'), '解封 IP')
+  assert.equal(formatProtectActionLabel('KILL_PROCESS'), '终止进程')
+  assert.equal(formatProtectActionLabel('ISOLATE_HOST'), '隔离主机')
+
+  const apiJs = readFileSync(resolve(webRoot, 'src/api/index.js'), 'utf8')
+  assert.equal(apiJs.includes('/protect/policy-syncs'), true)
+  assert.equal(apiJs.includes('durationSec'), true)
+
+  const hostsVue = readFileSync(resolve(webRoot, 'src/views/Hosts.vue'), 'utf8')
+  assert.equal(hostsVue.includes('封禁 IP'), true)
+  assert.equal(hostsVue.includes('解封 IP'), true)
+  assert.equal(hostsVue.includes('validateManualBlockIpInput'), true)
+
+  const systemVue = readFileSync(resolve(webRoot, 'src/views/System.vue'), 'utf8')
+  assert.equal(systemVue.includes('查看同步批次'), true)
+  assert.equal(systemVue.includes('fetchPolicySyncTrace'), true)
+  const loadAuditBlock = systemVue.slice(systemVue.indexOf('async function loadAudit()'), systemVue.indexOf('async function openPolicySyncTrace'))
+  assert.equal(loadAuditBlock.includes('fetchPolicySyncTrace'), false)
 })

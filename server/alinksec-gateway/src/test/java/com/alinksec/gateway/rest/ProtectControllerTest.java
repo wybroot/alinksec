@@ -120,4 +120,64 @@ class ProtectControllerTest {
         assertEquals("/tmp/evil", dispatched.get(2).getProtectAction().getTarget());
         assertEquals("C:\\Temp\\evil.exe", dispatched.get(3).getProtectAction().getTarget());
     }
+
+    @Test
+    void manualIpBlockAndUnblockValidateTargetAndDuration() throws Exception {
+        CommandService commandService = mock(CommandService.class);
+        when(commandService.dispatch(eq("a1"), any(Command.Builder.class), eq(7L)))
+                .thenReturn("cmd-block-1", "cmd-unblock-1");
+        MockMvc mvc = buildMvc(commandService);
+
+        List<String> invalidPayloads = List.of(
+                "{\"agentId\":\"a1\",\"action\":\"block_ip\",\"target\":\"127.0.0.1\",\"durationSec\":600}",
+                "{\"agentId\":\"a1\",\"action\":\"block_ip\",\"target\":\"::1\",\"durationSec\":600}",
+                "{\"agentId\":\"a1\",\"action\":\"block_ip\",\"target\":\"0.0.0.0\",\"durationSec\":600}",
+                "{\"agentId\":\"a1\",\"action\":\"block_ip\",\"target\":\"169.254.169.254\",\"durationSec\":600}",
+                "{\"agentId\":\"a1\",\"action\":\"block_ip\",\"target\":\"203.0.113.0/24\",\"durationSec\":600}",
+                "{\"agentId\":\"a1\",\"action\":\"block_ip\",\"target\":\"evil.example.com\",\"durationSec\":600}",
+                "{\"agentId\":\"a1\",\"action\":\"block_ip\",\"target\":\"203.0.113.55\",\"durationSec\":30}",
+                "{\"agentId\":\"a1\",\"action\":\"block_ip\",\"target\":\"203.0.113.55\",\"durationSec\":100000}",
+                "{\"agentId\":\"a1\",\"action\":\"unblock_ip\",\"target\":\"255.255.255.255\"}"
+        );
+        for (String payload : invalidPayloads) {
+            mvc.perform(post("/api/protect/actions")
+                            .requestAttr("uid", 7L)
+                            .requestAttr("username", "operator")
+                            .contentType("application/json")
+                            .content(payload))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(org.hamcrest.Matchers.not(0)));
+        }
+        verifyNoInteractions(commandService);
+
+        mvc.perform(post("/api/protect/actions")
+                        .requestAttr("uid", 7L)
+                        .requestAttr("username", "operator")
+                        .contentType("application/json")
+                        .content("{\"agentId\":\"a1\",\"action\":\"block_ip\",\"target\":\"203.0.113.55\",\"durationSec\":900,\"reason\":\"manual-block\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.cmdId").value("cmd-block-1"));
+
+        mvc.perform(post("/api/protect/actions")
+                        .requestAttr("uid", 7L)
+                        .requestAttr("username", "operator")
+                        .contentType("application/json")
+                        .content("{\"agentId\":\"a1\",\"action\":\"unblock_ip\",\"target\":\"2001:db8::9\",\"reason\":\"manual-unblock\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.cmdId").value("cmd-unblock-1"));
+
+        ArgumentCaptor<Command.Builder> captor = ArgumentCaptor.forClass(Command.Builder.class);
+        verify(commandService, times(2)).dispatch(eq("a1"), captor.capture(), eq(7L));
+        Command.Builder blockCmd = captor.getAllValues().get(0);
+        assertEquals(com.alinksec.proto.CmdProtectAction.Action.BLOCK_IP, blockCmd.getProtectAction().getAction());
+        assertEquals("203.0.113.55", blockCmd.getProtectAction().getTarget());
+        assertEquals(900, blockCmd.getProtectAction().getDurationSec());
+        org.junit.jupiter.api.Assertions.assertTrue(blockCmd.getProtectAction().getDispatchDeadlineUnixMs() > System.currentTimeMillis());
+
+        Command.Builder unblockCmd = captor.getAllValues().get(1);
+        assertEquals(com.alinksec.proto.CmdProtectAction.Action.UNBLOCK_IP, unblockCmd.getProtectAction().getAction());
+        assertEquals("2001:db8:0:0:0:0:0:9", unblockCmd.getProtectAction().getTarget());
+    }
 }

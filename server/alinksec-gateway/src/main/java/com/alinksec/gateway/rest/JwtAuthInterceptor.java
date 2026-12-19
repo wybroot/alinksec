@@ -30,7 +30,7 @@ public class JwtAuthInterceptor implements HandlerInterceptor {
             "/api/reports/schedules", "/api/upgrade/packages", "/api/hosts/enroll-token", "/api/hosts/enroll-tokens", "/api/auth/sessions", "/api/notify", "/api/libraries/sources", "/api/libraries/selection", "/api/baseline/upstreams", "/api/baseline/packages", "/api/baseline/scap/packages", "/api/ops");
 
     /** Sensitive configuration, including webhook URLs that may carry bot tokens. */
-    private static final List<String> ADMIN_ONLY_PREFIXES = List.of("/api/users", "/api/notify", "/api/audit", "/api/evidence", "/api/cluster", "/api/logs", "/api/hosts/enroll-tokens", "/api/auth/sessions", "/api/ops");
+    private static final List<String> ADMIN_ONLY_PREFIXES = List.of("/api/users", "/api/notify", "/api/audit", "/api/protect/policy-syncs", "/api/evidence", "/api/cluster", "/api/logs", "/api/hosts/enroll-tokens", "/api/auth/sessions", "/api/ops");
 
     /** 自服务写操作：任何已认证角色可执行（登出需落审计，不应被写拦截误伤） */
     private static final Set<String> SELF_WRITE_URIS = Set.of("/api/auth/logout","/api/auth/password");

@@ -28,6 +28,9 @@ public class ProtectRuleService {
     public static final int DEFAULT_KILL_DEADLINE_SECONDS = 300;
     public static final int MIN_KILL_DEADLINE_SECONDS = 10;
     public static final int MAX_KILL_DEADLINE_SECONDS = 900;
+    public static final long DEFAULT_IP_BLOCK_DURATION_SECONDS = 1800L;
+    public static final long MIN_IP_BLOCK_DURATION_SECONDS = 60L;
+    public static final long MAX_IP_BLOCK_DURATION_SECONDS = 86400L;
 
     private static final Logger log = LoggerFactory.getLogger(ProtectRuleService.class);
 
@@ -60,11 +63,16 @@ public class ProtectRuleService {
 
     /** 编辑规则（match/actions/enabled；内置规则不可删只可调），version 递增 */
     public synchronized void updateRule(String ruleId, Map<String, Object> body) {
-        updateRule(ruleId, body, null);
+        updateRuleWithTrace(ruleId, body, null);
     }
 
     /** 编辑规则并把变更后的策略同步绑定到操作人 {@code issuedBy}。 */
     public synchronized void updateRule(String ruleId, Map<String, Object> body, Long issuedBy) {
+        updateRuleWithTrace(ruleId, body, issuedBy);
+    }
+
+    /** 编辑规则并重建策略快照，返回策略版本与同步批次/指令 ID（BKL-035）。 */
+    public synchronized PolicyStoreService.RebuildResult updateRuleWithTrace(String ruleId, Map<String, Object> body, Long issuedBy) {
         var existing = jdbc.queryForList("SELECT type, CAST(match AS TEXT) AS match, CAST(actions AS TEXT) AS actions FROM t_protect_rule WHERE rule_id = ?", ruleId);
         if (existing.isEmpty()) throw new IllegalArgumentException("规则不存在: " + ruleId);
         var rule = existing.getFirst();
@@ -97,8 +105,110 @@ public class ProtectRuleService {
         if (rows == 0) {
             throw new IllegalArgumentException("规则不存在: " + ruleId);
         }
-        // 规则变更 → 重建策略快照（版本递增 + 在线 Agent 即时热下发，离线 Agent 上线心跳补同步）
-        policyStore.rebuild(issuedBy);
+        // 规则变更 → 重建策略快照（版本递增 + 在线 Agent 同批次即时热下发，离线 Agent 上线心跳补同步）
+        PolicyStoreService.RebuildResult result = policyStore.rebuildWithTrace(issuedBy);
+        if (result == null) {
+            String fallbackVersion = policyStore.rebuild(issuedBy);
+            return new PolicyStoreService.RebuildResult(fallbackVersion == null ? "" : fallbackVersion, null, List.of(), 0);
+        }
+        return result;
+    }
+
+    /** 双向追溯规则变更审计与策略同步批次/单条同步指令（BKL-035）。 */
+    public Map<String, Object> tracePolicySync(String batchId, String cmdId) {
+        String resolvedBatchId = batchId == null ? "" : batchId.trim();
+        String requestedCmdId = cmdId == null ? "" : cmdId.trim();
+        if (resolvedBatchId.isEmpty() && requestedCmdId.isEmpty()) {
+            throw new IllegalArgumentException("batchId 或 cmdId 至少提供一个");
+        }
+        if (resolvedBatchId.isEmpty()) {
+            var found = jdbc.queryForList("""
+                    SELECT batch_id FROM t_command WHERE cmd_id = ? AND type = 'policy_sync'
+                    """, requestedCmdId);
+            if (found.isEmpty()) {
+                throw new IllegalArgumentException("策略同步指令不存在: " + requestedCmdId);
+            }
+            Object rawBatch = found.get(0).get("batch_id");
+            resolvedBatchId = rawBatch == null ? "" : String.valueOf(rawBatch).trim();
+        }
+        List<Map<String, Object>> cmds;
+        if (!resolvedBatchId.isEmpty()) {
+            cmds = jdbc.queryForList("""
+                    SELECT c.cmd_id, c.batch_id, c.agent_id, a.hostname, c.status, c.retry_count,
+                           c.issued_by, u.username AS operator, c.created_at, c.sent_at, c.finished_at,
+                           CAST(c.payload AS TEXT) AS payload_json, CAST(c.result AS TEXT) AS result_json
+                    FROM t_command c
+                    LEFT JOIN t_agent a ON a.agent_id = c.agent_id
+                    LEFT JOIN t_user u ON u.id = c.issued_by
+                    WHERE c.type = 'policy_sync' AND c.batch_id = ?
+                    ORDER BY c.batch_index ASC, c.id ASC
+                    """, resolvedBatchId);
+        } else {
+            cmds = jdbc.queryForList("""
+                    SELECT c.cmd_id, c.batch_id, c.agent_id, a.hostname, c.status, c.retry_count,
+                           c.issued_by, u.username AS operator, c.created_at, c.sent_at, c.finished_at,
+                           CAST(c.payload AS TEXT) AS payload_json, CAST(c.result AS TEXT) AS result_json
+                    FROM t_command c
+                    LEFT JOIN t_agent a ON a.agent_id = c.agent_id
+                    LEFT JOIN t_user u ON u.id = c.issued_by
+                    WHERE c.type = 'policy_sync' AND c.cmd_id = ?
+                    """, requestedCmdId);
+        }
+        String policyVersion = "";
+        for (Map<String, Object> row : cmds) {
+            var payload = parseJsonObject(row.remove("payload_json"));
+            var result = parseJsonObject(row.remove("result_json"));
+            String ver = extractPolicyVersion(payload);
+            row.put("policy_version", ver);
+            if (policyVersion.isEmpty() && !ver.isEmpty()) {
+                policyVersion = ver;
+            }
+            row.put("result_message", result.path("message").asText(result.path("reason").asText("")));
+        }
+        Map<String, Object> audit = null;
+        if (!resolvedBatchId.isEmpty()) {
+            var audits = jdbc.queryForList("""
+                    SELECT id, uid, username, action, target_type, target_id, command_id,
+                           business_ok, error_code, detail_summary, created_at
+                    FROM t_audit_log
+                    WHERE action = 'protect_rule_update' AND command_id = ?
+                    ORDER BY id DESC LIMIT 1
+                    """, resolvedBatchId);
+            if (!audits.isEmpty()) {
+                audit = audits.get(0);
+                if (policyVersion.isEmpty() && audit.get("detail_summary") != null) {
+                    String summary = String.valueOf(audit.get("detail_summary"));
+                    for (String part : summary.split(",")) {
+                        if (part.trim().startsWith("policy_version=")) {
+                            policyVersion = part.trim().substring("policy_version=".length());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("batchId", resolvedBatchId);
+        out.put("policyVersion", policyVersion);
+        out.put("audit", audit);
+        out.put("commands", cmds);
+        return out;
+    }
+
+    private static String extractPolicyVersion(com.fasterxml.jackson.databind.JsonNode payload) {
+        String encoded = payload.path("command_b64").asText("");
+        if (!encoded.isBlank()) {
+            try {
+                Command cmd = Command.parseFrom(java.util.Base64.getDecoder().decode(encoded));
+                if (cmd.hasPolicySync()) {
+                    return cmd.getPolicySync().getPolicyVersion();
+                }
+            } catch (Exception ignored) {
+                // fallback below
+            }
+        }
+        var ps = payload.has("policySync") ? payload.path("policySync") : payload.path("policy_sync");
+        return ps.has("policyVersion") ? ps.path("policyVersion").asText("") : ps.path("policy_version").asText("");
     }
 
     /** 拦截记录：诱饵/加密行为与 EDR 进程事件（t_alert，含处置动作） */
@@ -140,6 +250,7 @@ public class ProtectRuleService {
             String reasonVal = "";
             long ct = 0L;
             String exeVal = "";
+            long durationSec = 0L;
             String encoded = payload.path("command_b64").asText("");
             if (!encoded.isBlank()) {
                 try {
@@ -151,6 +262,7 @@ public class ProtectRuleService {
                         reasonVal = pa.getReason();
                         ct = pa.getProcessCreateTimeMs();
                         exeVal = pa.getProcessExe();
+                        durationSec = pa.getDurationSec();
                     }
                 } catch (Exception ignored) {
                     // Fallback to JSON fields below.
@@ -167,12 +279,14 @@ public class ProtectRuleService {
                 ct = pa.has("processCreateTimeMs") ? pa.path("processCreateTimeMs").asLong(0L)
                         : pa.path("process_create_time_ms").asLong(0L);
                 exeVal = pa.has("processExe") ? pa.path("processExe").asText("") : pa.path("process_exe").asText("");
+                durationSec = pa.has("durationSec") ? pa.path("durationSec").asLong(0L) : pa.path("duration_sec").asLong(0L);
             }
             row.put("action", actionName);
             row.put("target", targetVal);
             row.put("reason", reasonVal);
             row.put("process_create_time_ms", ct);
             row.put("process_exe", exeVal);
+            row.put("duration_sec", durationSec);
             row.put("result_message", result.path("message").asText(result.path("reason").asText("")));
             row.put("result_code", result.has("code") ? result.path("code").asInt(0) : null);
             if (result.has("late_ack") && result.get("late_ack").isObject()) {
@@ -196,18 +310,55 @@ public class ProtectRuleService {
 
     /** 下发安全处置指令 */
     public String dispatchAction(String agentId, String action, String target, String reason, Long issuedBy) {
-        return dispatchAction(agentId, action, target, reason, issuedBy, null, null, null);
+        return dispatchAction(agentId, action, target, reason, issuedBy, null, null, null, null);
     }
 
     /** 下发绑定进程实例标识与有效期限的安全处置指令 */
     public String dispatchAction(String agentId, String action, String target, String reason, Long issuedBy,
                                  Long processCreateTimeMs, String processExe, Integer deadlineSec) {
+        return dispatchAction(agentId, action, target, reason, issuedBy, processCreateTimeMs, processExe, deadlineSec, null);
+    }
+
+    /** 下发安全处置指令：kill / isolate / restore / block_ip / unblock_ip */
+    public String dispatchAction(String agentId, String action, String target, String reason, Long issuedBy,
+                                 Long processCreateTimeMs, String processExe, Integer deadlineSec, Long durationSec) {
         CmdProtectAction.Action act = switch (action) {
             case "kill" -> CmdProtectAction.Action.KILL_PROCESS;
             case "isolate" -> CmdProtectAction.Action.ISOLATE_HOST;
             case "restore" -> CmdProtectAction.Action.RESTORE_ISOLATION;
+            case "block_ip" -> CmdProtectAction.Action.BLOCK_IP;
+            case "unblock_ip" -> CmdProtectAction.Action.UNBLOCK_IP;
             default -> throw new IllegalArgumentException("不支持的动作: " + action);
         };
+        if (act == CmdProtectAction.Action.BLOCK_IP || act == CmdProtectAction.Action.UNBLOCK_IP) {
+            String ip = validateManualBlockIp(target);
+            requireActiveHost(agentId);
+            int ttlSec = deadlineSec == null ? DEFAULT_KILL_DEADLINE_SECONDS : deadlineSec;
+            if (ttlSec < MIN_KILL_DEADLINE_SECONDS || ttlSec > MAX_KILL_DEADLINE_SECONDS) {
+                throw new IllegalArgumentException("IP 处置派发期限必须在 " + MIN_KILL_DEADLINE_SECONDS
+                        + " 至 " + MAX_KILL_DEADLINE_SECONDS + " 秒之间");
+            }
+            long blockDuration = 0L;
+            if (act == CmdProtectAction.Action.BLOCK_IP) {
+                blockDuration = durationSec == null ? DEFAULT_IP_BLOCK_DURATION_SECONDS : durationSec;
+                if (blockDuration < MIN_IP_BLOCK_DURATION_SECONDS || blockDuration > MAX_IP_BLOCK_DURATION_SECONDS) {
+                    throw new IllegalArgumentException("手动封禁时长必须在 " + MIN_IP_BLOCK_DURATION_SECONDS
+                            + " 至 " + MAX_IP_BLOCK_DURATION_SECONDS + " 秒之间");
+                }
+            }
+            long deadlineMs = Instant.now().plusSeconds(ttlSec).toEpochMilli();
+            String cmdId = commandService.dispatch(agentId, Command.newBuilder()
+                    .setProtectAction(CmdProtectAction.newBuilder()
+                            .setAction(act)
+                            .setTarget(ip)
+                            .setDurationSec(blockDuration)
+                            .setReason(reason == null ? "" : reason)
+                            .setDispatchDeadlineUnixMs(deadlineMs)),
+                    issuedBy);
+            log.info("人工 IP 处置已下发: agent={} action={} target={} durationSec={} deadlineMs={}",
+                    agentId, action, ip, blockDuration, deadlineMs);
+            return cmdId;
+        }
         if (act != CmdProtectAction.Action.KILL_PROCESS) {
             String normalizedTarget = target == null ? "" : target;
             String cmdId = commandService.dispatch(agentId, Command.newBuilder()
@@ -285,6 +436,51 @@ public class ProtectRuleService {
         log.info("安全处置已下发: agent={} action={} target={} createTimeMs={} deadlineMs={}",
                 agentId, action, normalizedTarget, boundCreateTimeMs, deadlineMs);
         return cmdId;
+    }
+
+    private void requireActiveHost(String agentId) {
+        var rows = jdbc.queryForList("""
+                SELECT status, deleted FROM t_agent WHERE agent_id = ?
+                """, agentId);
+        if (rows.size() != 1) {
+            throw new IllegalArgumentException("目标主机不存在: " + agentId);
+        }
+        var host = rows.get(0);
+        int status = host.get("status") instanceof Number n ? n.intValue() : -1;
+        boolean deleted = DatabaseDialect.readBoolean(host.get("deleted"));
+        if (deleted || status == 4) {
+            throw new IllegalArgumentException("目标主机已禁用或已删除，拒绝下发安全处置");
+        }
+    }
+
+    public static String validateManualBlockIp(String rawTarget) {
+        if (rawTarget == null || rawTarget.isBlank()) {
+            throw new IllegalArgumentException("目标 IP 必填");
+        }
+        String ip = rawTarget.trim();
+        if (ip.length() > 64 || ip.contains("/") || ip.contains("%") || ip.contains(" ")) {
+            throw new IllegalArgumentException("目标必须是单个合法 IPv4 或 IPv6 地址（不支持网段或域名）");
+        }
+        boolean literalV4 = ip.matches("^(?:\\d{1,3}\\.){3}\\d{1,3}$");
+        boolean literalV6 = ip.contains(":") && ip.matches("^[0-9a-fA-F:.]+$");
+        if (!literalV4 && !literalV6) {
+            throw new IllegalArgumentException("目标必须是单个合法 IPv4 或 IPv6 地址（不支持网段或域名）");
+        }
+        java.net.InetAddress addr;
+        try {
+            addr = java.net.InetAddress.getByName(ip);
+        } catch (java.net.UnknownHostException e) {
+            throw new IllegalArgumentException("目标 IP 格式无效: " + ip);
+        }
+        if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress() || addr.isMulticastAddress()) {
+            throw new IllegalArgumentException("拒绝封禁回环、未指定、链路本地或组播地址: " + ip);
+        }
+        byte[] bytes = addr.getAddress();
+        if (bytes.length == 4 && (bytes[0] & 0xff) == 255 && (bytes[1] & 0xff) == 255
+                && (bytes[2] & 0xff) == 255 && (bytes[3] & 0xff) == 255) {
+            throw new IllegalArgumentException("拒绝封禁广播地址: " + ip);
+        }
+        return addr.getHostAddress();
     }
 
     private void requireProcessActionContract(String agentId) {

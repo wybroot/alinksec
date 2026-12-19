@@ -94,14 +94,29 @@ public class ProtectController {
         return ApiResult.ok(protectRuleService.listRules());
     }
 
-    /** 编辑规则（match/actions/enabled；内置规则可调不可删） */
+    /** 编辑规则（match/actions/enabled；内置规则可调不可删），version 递增并绑定策略同步批次审计（BKL-035） */
     @PutMapping("/rules/{ruleId}")
-    public ApiResult<Void> updateRule(@PathVariable String ruleId, @RequestBody Map<String, Object> body,
-                                      HttpServletRequest request) {
+    public ApiResult<Map<String, Object>> updateRule(@PathVariable String ruleId, @RequestBody Map<String, Object> body,
+                                                     HttpServletRequest request) {
         Long uid = AuditContext.actorUid(request);
-        AuditContext.runCritical(auditService, request, "protect_rule_update", "rule", ruleId, null,
-                () -> protectRuleService.updateRule(ruleId, body, uid));
-        return ApiResult.ok(null);
+        var result = AuditContext.runCritical(auditService, request, "protect_rule_update", "rule", ruleId, null,
+                () -> protectRuleService.updateRuleWithTrace(ruleId, body, uid),
+                null,
+                r -> r != null ? r.batchId() : null,
+                r -> r == null ? null : ("policy_version=" + r.policyVersion() + ",dispatched=" + r.dispatchedCount()));
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("policyVersion", result.policyVersion());
+        out.put("batchId", result.batchId());
+        out.put("dispatchedCount", result.dispatchedCount());
+        out.put("commandIds", result.commandIds());
+        return ApiResult.ok(out);
+    }
+
+    /** 双向追溯规则变更审计与策略同步批次/单条同步指令（BKL-035） */
+    @GetMapping("/policy-syncs")
+    public ApiResult<Map<String, Object>> tracePolicySync(@RequestParam(required = false) String batchId,
+                                                          @RequestParam(required = false) String cmdId) {
+        return ApiResult.ok(protectRuleService.tracePolicySync(batchId, cmdId));
     }
 
     /** 勒索拦截记录（decoy_tamper / ransom_behavior 事件流） */
@@ -118,7 +133,7 @@ public class ProtectController {
     }
 
     /**
-     * 安全处置下发：action = kill(target=PID/进程路径) / isolate / restore。
+     * 安全处置下发：action = kill(target=PID/进程路径) / isolate / restore / block_ip / unblock_ip。
      * Agent 端 executeProtectAction 执行并回 ACK（docs/05 §2.3 处置链）。
      */
     @PostMapping("/actions")
@@ -137,14 +152,18 @@ public class ProtectController {
         Long processCreateTimeMs = asOptionalLong(body.get("processCreateTimeMs"), "processCreateTimeMs");
         String processExe = asStringField(body.get("processExe"), "processExe");
         Integer deadlineSec = asOptionalInt(body.get("deadlineSec"), "deadlineSec");
+        Long durationSec = asOptionalLong(body.get("durationSec"), "durationSec");
         Long uid = AuditContext.actorUid(request);
-        String summary = "kill".equals(action)
-                ? ("action=kill target=" + target + (processCreateTimeMs != null ? " createTimeMs=" + processCreateTimeMs : ""))
-                : "action=" + action;
+        String summary = switch (action) {
+            case "kill" -> "action=kill target=" + target + (processCreateTimeMs != null ? " createTimeMs=" + processCreateTimeMs : "");
+            case "block_ip" -> "action=block_ip target=" + target + " durationSec=" + (durationSec != null ? durationSec : ProtectRuleService.DEFAULT_IP_BLOCK_DURATION_SECONDS);
+            case "unblock_ip" -> "action=unblock_ip target=" + target;
+            default -> "action=" + action;
+        };
         String finalReason = reason;
         String cmdId = AuditContext.runCritical(auditService, request, "protect_action", "agent", agentId, summary,
                 () -> protectRuleService.dispatchAction(agentId, action, target, finalReason, uid,
-                        processCreateTimeMs, processExe, deadlineSec),
+                        processCreateTimeMs, processExe, deadlineSec, durationSec),
                 null, id -> id, null);
         return ApiResult.ok(Map.of("dispatched", true, "cmdId", cmdId));
     }

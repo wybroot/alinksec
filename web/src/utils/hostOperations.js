@@ -103,3 +103,42 @@ export function formatSignatureUpdateStatus(update) {
   const ts = update.finished_at || update.sent_at || update.created_at || ''
   return `${meta.label}${msg}${ts ? ` · ${ts}` : ''}`
 }
+
+const PROTECT_ACTION_LABELS = {
+  KILL_PROCESS: '终止进程',
+  BLOCK_IP: '封禁 IP',
+  UNBLOCK_IP: '解封 IP',
+  ISOLATE_HOST: '隔离主机',
+  RESTORE_ISOLATION: '解除隔离',
+}
+
+export function formatProtectActionLabel(action) {
+  return PROTECT_ACTION_LABELS[String(action || '')] || String(action || '—')
+}
+
+export function validateManualBlockIpInput(rawIp) {
+  const ip = String(rawIp || '').trim()
+  if (!ip) return '请输入目标 IP 地址'
+  if (ip.length > 64 || ip.includes('/') || ip.includes('%') || /\s/.test(ip)) {
+    return '仅支持单个合法 IPv4 或 IPv6 地址（不支持网段或域名）'
+  }
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip)
+  if (v4) {
+    const octets = v4.slice(1).map(Number)
+    if (octets.some(o => o < 0 || o > 255)) return 'IPv4 地址段超出 0-255 范围'
+    if (octets[0] === 127) return '拒绝封禁回环地址'
+    if (octets.every(o => o === 0)) return '拒绝封禁未指定地址 0.0.0.0'
+    if (octets[0] === 169 && octets[1] === 254) return '拒绝封禁链路本地地址'
+    if (octets[0] >= 224 && octets[0] <= 239) return '拒绝封禁组播地址'
+    if (octets.every(o => o === 255)) return '拒绝封禁广播地址'
+    return ''
+  }
+  if (ip.includes(':') && /^[0-9a-fA-F:.]+$/.test(ip)) {
+    const lower = ip.toLowerCase()
+    if (lower === '::1' || lower === '::' || lower.startsWith('fe80:') || lower.startsWith('ff')) {
+      return '拒绝封禁回环、未指定、链路本地或组播 IPv6 地址'
+    }
+    return ''
+  }
+  return '仅支持单个合法 IPv4 或 IPv6 地址（不支持网段或域名）'
+}

@@ -67,6 +67,10 @@ func classifyCommand(cmd *pb.Command) commandClass {
 			return commandClass{kind: "protect_restore_isolation", destructive: true, hasDedicatedLedger: true}
 		case pb.CmdProtectAction_KILL_PROCESS:
 			return commandClass{kind: "protect_kill_process", destructive: true}
+		case pb.CmdProtectAction_BLOCK_IP:
+			return commandClass{kind: "protect_block_ip", destructive: true}
+		case pb.CmdProtectAction_UNBLOCK_IP:
+			return commandClass{kind: "protect_unblock_ip", destructive: true}
 		default:
 			return commandClass{kind: "protect_action_unknown"}
 		}

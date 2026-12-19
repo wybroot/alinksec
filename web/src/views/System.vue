@@ -109,7 +109,12 @@
             </template>
           </el-table-column>
           <el-table-column prop="target" label="目标与摘要" min-width="180" show-overflow-tooltip />
-          <el-table-column prop="commandId" label="关联指令" width="140" show-overflow-tooltip />
+          <el-table-column prop="commandId" label="关联指令" width="160" show-overflow-tooltip>
+            <template #default="{ row }">
+              <el-button v-if="row.action === 'protect_rule_update' && row.commandId && row.commandId !== '—'" link type="primary" size="small" @click="openPolicySyncTrace(row.commandId)">查看同步批次</el-button>
+              <span v-else>{{ row.commandId }}</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="path" label="接口" min-width="180" class="mono" show-overflow-tooltip />
           <el-table-column label="结果" width="130">
             <template #default="{ row }">
@@ -210,6 +215,35 @@
       <el-tab-pane v-if="isAdmin" label="用户管理" name="users" lazy><UserPanel /></el-tab-pane>
     </el-tabs>
 
+    <!-- 策略同步批次追溯弹窗（BKL-035） -->
+    <el-dialog v-model="policyTraceDlg" title="规则变更策略同步批次" width="min(860px, calc(100vw - 24px))">
+      <div v-if="policyTraceLoading" style="padding:12px 0">正在查询策略同步批次…</div>
+      <el-alert v-else-if="policyTraceError" type="error" :title="policyTraceError" :closable="false" />
+      <template v-else-if="policyTrace">
+        <p style="font-size:12px;color:#475569;margin-top:0">
+          策略版本：<strong>{{ policyTrace.policyVersion || '—' }}</strong> · 批次编号：<span class="mono">{{ policyTrace.batchId || '—' }}</span>
+          <span v-if="policyTrace.audit"> · 规则 {{ policyTrace.audit.target_id }} · 操作人 {{ policyTrace.audit.username || '—' }}</span>
+        </p>
+        <el-table :data="policyTrace.commands || []" stripe size="small" empty-text="本次规则变更时无在线主机即时下发（离线主机将在上线心跳时自动补同步）">
+          <el-table-column label="主机" min-width="140" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.hostname || row.agent_id }}</template>
+          </el-table-column>
+          <el-table-column prop="cmd_id" label="同步指令 ID" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }"><span class="mono">{{ row.cmd_id }}</span></template>
+          </el-table-column>
+          <el-table-column prop="policy_version" label="下发版本" width="96" />
+          <el-table-column label="指令状态" width="110">
+            <template #default="{ row }">
+              <el-tag size="small" :type="commandStatusMeta(row.status).type">{{ commandStatusMeta(row.status).label }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="result_message" label="回执说明" min-width="150" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.result_message || '—' }}</template>
+          </el-table-column>
+        </el-table>
+      </template>
+    </el-dialog>
+
     <!-- 灰度下发弹窗 -->
     <el-dialog v-model="dispatchDlg" title="灰度下发升级" width="420px">
       <p style="margin:0 0 8px;font-size:13px">目标：{{ dispatchPkg?.version }} / {{ dispatchPkg?.platform }}</p>
@@ -258,8 +292,9 @@ import EvidencePanel from '../components/EvidencePanel.vue'
 import ClusterPanel from '../components/ClusterPanel.vue'
 import PlatformHealthPanel from '../components/PlatformHealthPanel.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getUser, fetchUpgradePackages, uploadUpgradePackage, dispatchUpgrade, fetchAgentVersions, fetchUpgradeBatches, fetchUpgradeBatchDetail, fetchAuditLogs, fetchNotifyChannels, createNotifyChannel, updateNotifyChannel, removeNotifyChannel, testNotifyChannel, fetchNotifyDeliveries, retryNotifyDelivery } from '../api'
+import { getUser, fetchUpgradePackages, uploadUpgradePackage, dispatchUpgrade, fetchAgentVersions, fetchUpgradeBatches, fetchUpgradeBatchDetail, fetchAuditLogs, fetchPolicySyncTrace, fetchNotifyChannels, createNotifyChannel, updateNotifyChannel, removeNotifyChannel, testNotifyChannel, fetchNotifyDeliveries, retryNotifyDelivery } from '../api'
 import { formatAuditAction, formatAuditTarget, formatBusinessOutcome, formatAuditHealthWarning, isCriticalAudit } from '../utils/auditLog'
+import { commandStatusMeta } from '../utils/hostOperations'
 import { formatUpgradeDispatchMessage, upgradeOutcomeMeta } from '../utils/upgradeBatches'
 
 const tab = ref('upgrade')
@@ -357,6 +392,24 @@ const auditWarning = ref(null)
 const auditFilter = ref({ action: '', businessOk: null, criticalOnly: false })
 const page = ref(1)
 const total = ref(0)
+const policyTraceDlg = ref(false)
+const policyTraceLoading = ref(false)
+const policyTraceError = ref('')
+const policyTrace = ref(null)
+
+async function openPolicySyncTrace(batchId) {
+  policyTraceDlg.value = true
+  policyTraceLoading.value = true
+  policyTraceError.value = ''
+  policyTrace.value = null
+  try {
+    policyTrace.value = await fetchPolicySyncTrace({ batchId })
+  } catch (e) {
+    policyTraceError.value = e?.message || '策略同步批次查询失败'
+  } finally {
+    policyTraceLoading.value = false
+  }
+}
 
 function buildAuditFilterParams() {
   const f = {}

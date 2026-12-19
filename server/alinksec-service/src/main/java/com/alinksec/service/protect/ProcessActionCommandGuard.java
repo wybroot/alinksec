@@ -24,11 +24,29 @@ public class ProcessActionCommandGuard implements CommandLifecycleListener {
 
     @Override
     public Command prepareDelivery(String agentId, Command command) {
-        if (!command.hasProtectAction()
-                || command.getProtectAction().getAction() != CmdProtectAction.Action.KILL_PROCESS) {
+        if (!command.hasProtectAction()) {
             return command;
         }
         CmdProtectAction pa = command.getProtectAction();
+        if (pa.getAction() == CmdProtectAction.Action.BLOCK_IP || pa.getAction() == CmdProtectAction.Action.UNBLOCK_IP) {
+            if (pa.getDispatchDeadlineUnixMs() > 0
+                    && !Instant.now().isBefore(Instant.ofEpochMilli(pa.getDispatchDeadlineUnixMs()))) {
+                throw new IllegalArgumentException("人工 IP 处置指令已超过排队有效期，停止派发和重推");
+            }
+            var hosts = jdbc.queryForList("SELECT status, deleted FROM t_agent WHERE agent_id = ?", agentId);
+            if (hosts.size() != 1) {
+                throw new IllegalArgumentException("目标主机不存在，停止派发");
+            }
+            int status = hosts.get(0).get("status") instanceof Number n ? n.intValue() : -1;
+            boolean deleted = DatabaseDialect.readBoolean(hosts.get(0).get("deleted"));
+            if (deleted || status == 4) {
+                throw new IllegalArgumentException("目标主机已禁用或已删除，停止派发");
+            }
+            return command;
+        }
+        if (pa.getAction() != CmdProtectAction.Action.KILL_PROCESS) {
+            return command;
+        }
         if (pa.getProcessActionContract() != ProtectRuleService.PROCESS_ACTION_CONTRACT
                 || pa.getDispatchDeadlineUnixMs() <= 0) {
             throw new IllegalArgumentException("旧版或缺少实例契约的进程终止指令已停止派发");

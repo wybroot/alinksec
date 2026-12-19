@@ -195,7 +195,11 @@ public class CommandService {
     }
 
     public DispatchBatch openBatch(int totalTargets) {
-        if (totalTargets <= 1) {
+        return openBatch(totalTargets, false);
+    }
+
+    public DispatchBatch openBatch(int totalTargets, boolean requireBatchId) {
+        if (totalTargets <= 0 || (!requireBatchId && totalTargets <= 1)) {
             return null;
         }
         var cfg = props.getCommandDispatch();
