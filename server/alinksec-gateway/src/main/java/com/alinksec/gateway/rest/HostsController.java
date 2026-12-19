@@ -14,13 +14,16 @@ import com.alinksec.service.protect.ProtectRuleService;
 import com.alinksec.service.query.HostQueryService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import jakarta.servlet.http.HttpServletRequest;
 
 import java.security.SecureRandom;
 import java.util.HexFormat;
@@ -93,6 +96,43 @@ public class HostsController {
     @GetMapping("/groups")
     public ApiResult<List<Map<String, Object>>> groups() {
         return ApiResult.ok(query.groups());
+    }
+
+    @PostMapping("/groups")
+    public ApiResult<Map<String, Object>> createGroup(@RequestBody(required = false) Map<String, Object> body,
+                                                      HttpServletRequest request) {
+        String name = body != null && body.get("name") != null ? String.valueOf(body.get("name")) : "";
+        String description = body != null && body.get("description") != null ? String.valueOf(body.get("description")) : "";
+        AuditContext.setAction(request, "host_group_create", "host_group", name.trim(), false);
+        return ApiResult.ok(query.createGroup(name, description));
+    }
+
+    @DeleteMapping("/groups/{groupId}")
+    public ApiResult<Map<String, Object>> deleteGroup(@PathVariable long groupId, HttpServletRequest request) {
+        AuditContext.setAction(request, "host_group_delete", "host_group", String.valueOf(groupId), false);
+        return ApiResult.ok(query.deleteGroup(groupId));
+    }
+
+    @PutMapping("/{agentId}/group")
+    public ApiResult<Map<String, Object>> assignGroup(@PathVariable String agentId,
+                                                      @RequestBody(required = false) Map<String, Object> body,
+                                                      HttpServletRequest request) {
+        Long groupId = null;
+        if (body != null && body.get("groupId") != null && !String.valueOf(body.get("groupId")).isBlank()) {
+            Object raw = body.get("groupId");
+            if (raw instanceof Number n) {
+                groupId = n.longValue();
+            } else {
+                try {
+                    groupId = Long.parseLong(String.valueOf(raw).trim());
+                } catch (NumberFormatException ex) {
+                    throw new IllegalArgumentException("主机组 ID 无效");
+                }
+            }
+        }
+        AuditContext.setAction(request, "host_group_assign", "agent", agentId, false);
+        AuditContext.setDetailSummary(request, "groupId=" + (groupId == null ? "none" : groupId));
+        return ApiResult.ok(query.assignHostGroup(agentId, groupId));
     }
 
     @GetMapping("/{agentId}")

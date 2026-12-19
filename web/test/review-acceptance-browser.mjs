@@ -75,6 +75,8 @@ const deliveries = [
     updated_at: '2026-12-19 10:00:00',
   },
 ]
+const hostGroups = [{ id: 1, name: '生产区', description: '默认生产分组', host_count: 1 }]
+let edgeHostGroup = { id: 1, name: '生产区' }
 
 let browser
 try {
@@ -152,8 +154,22 @@ try {
       })
     }
 
-    // Hosts routes (REV-022, BKL-010, BKL-020, BKL-026, BKL-045, Config Integrity)
-    if (method === 'GET' && path === '/api/hosts/groups') return ok([{ id: 1, name: '生产区', host_count: 1 }])
+    // Hosts routes (REV-022, BKL-010, BKL-020, BKL-026, BKL-038, BKL-045, Config Integrity)
+    if (method === 'GET' && path === '/api/hosts/groups') return ok(hostGroups)
+    if (method === 'POST' && path === '/api/hosts/groups') {
+      const body = req.postDataJSON()
+      const created = { id: hostGroups.length + 1, name: body.name, description: body.description || '', host_count: 0 }
+      hostGroups.push(created)
+      posts.push({ path, body })
+      return ok(created)
+    }
+    if (method === 'PUT' && path === '/api/hosts/agent-edge-1/group') {
+      const body = req.postDataJSON()
+      const target = hostGroups.find(g => g.id === body.groupId) || null
+      edgeHostGroup = target ? { id: target.id, name: target.name } : { id: null, name: '' }
+      posts.push({ path, body })
+      return ok({ agent_id: 'agent-edge-1', group_id: edgeHostGroup.id, group_name: edgeHostGroup.name || null })
+    }
     if (method === 'GET' && path === '/api/hosts') {
       return ok({
         total: 1,
@@ -162,6 +178,8 @@ try {
             agent_id: 'agent-edge-1',
             hostname: 'edge-ubuntu-01',
             ip: '192.0.2.11',
+            group_id: edgeHostGroup.id,
+            group_name: edgeHostGroup.name,
             os_type: 1,
             os_version: 'Ubuntu 24.04',
             arch: 'amd64',
@@ -183,6 +201,8 @@ try {
         agent_id: 'agent-edge-1',
         hostname: 'edge-ubuntu-01',
         ip: '192.0.2.11',
+        group_id: edgeHostGroup.id,
+        group_name: edgeHostGroup.name,
         os_type: 1,
         os_version: 'Ubuntu 24.04',
         arch: 'amd64',
@@ -776,10 +796,17 @@ try {
   await shot('protect-mobile-rules.png')
   checks.push('rev-015-017-018-bkl-008-mobile-per-rule-coverage-and-file-watch-scope')
 
-  // 2. REV-022 / BKL-010 / BKL-020 / BKL-026 / BKL-045 / Config Integrity: Host drawer & manual IP block
+  // 2. REV-022 / BKL-010 / BKL-020 / BKL-026 / BKL-038 / BKL-045 / Config Integrity: Host groups, drawer & manual IP block
   await page.setViewportSize({ width: 1440, height: 960 })
   await page.goto(`${base}/hosts`)
   await expect(page.locator('.el-table')).toContainText('sig-20261219')
+  await expect(page.locator('.el-table')).toContainText('生产区')
+  await page.getByRole('button', { name: '管理分组', exact: true }).click()
+  const grpDlg = page.getByRole('dialog', { name: '主机分组管理' })
+  await grpDlg.getByPlaceholder('分组名称（如：核心生产区）').fill('核心业务区')
+  await grpDlg.getByRole('button', { name: '新建分组', exact: true }).click()
+  await expect(grpDlg).toContainText('核心业务区')
+  await grpDlg.locator('.el-dialog__headerbtn').click()
   await page.getByRole('button', { name: '详情', exact: true }).first().click()
   const drawer = page.locator('.el-drawer')
   await expect(drawer).toContainText('v20261219-09')

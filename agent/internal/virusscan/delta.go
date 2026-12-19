@@ -248,5 +248,5 @@ func recoverDB(workDir string) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
-	return os.Rename(old, dir)
+	return renameDirWithRetry(old, dir)
 }

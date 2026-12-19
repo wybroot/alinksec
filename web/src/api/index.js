@@ -538,7 +538,24 @@ function alertText(alert) {
 
 export async function fetchGroups() {
   const list = await get('/api/hosts/groups')
-  return (list || []).map((g) => ({ id: g.id, name: g.name, hostCount: Number(g.host_count || 0) }))
+  return (list || []).map((g) => ({
+    id: g.id,
+    name: g.name,
+    description: g.description || '',
+    hostCount: Number(g.host_count || 0),
+  }))
+}
+
+export async function createHostGroup(name, description = '') {
+  return post('/api/hosts/groups', { name, description })
+}
+
+export async function deleteHostGroup(id) {
+  return del(`/api/hosts/groups/${encodeURIComponent(id)}`)
+}
+
+export async function assignHostGroup(agentId, groupId) {
+  return put(`/api/hosts/${encodeURIComponent(agentId)}/group`, { groupId: groupId ?? null })
 }
 
 export async function fetchHostSoftware(agentId, { keyword = '', page = 1, size = 100 } = {}) {
