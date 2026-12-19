@@ -4,7 +4,7 @@
 
 ## 角色与源码基线
 
-- 2026-12-19 实现 Agent 连续合入 10 个修复/完善批次（PR #78～#87），`main` 最新软件合并基线为 `3e73a31e736e521692d41c96339a8aead78f40d1`（PR #87）；最新精确 `main` CI [50486359571](https://github.com/wybroot/alinksec/actions/runs/50486359571) **首轮 27/27 通过**，本地 `main` 已快进对齐 `origin/main`。
+- 2026-12-19 实现 Agent 连续合入 12 个修复/完善批次（PR #78～#89），`main` 最新软件合并基线为 `5ca374f4055dd39b0b3495758fef79ae1777f428`（PR #89）；最新精确 `main` CI [50501362610](https://github.com/wybroot/alinksec/actions/runs/50501362610) **首轮 27/27 通过**，本地 `main` 已快进对齐 `origin/main`。
   - **PR #78**（`REV-016` 通知测试/重试审计边界与测试编号核对 + Ubuntu 24.04 `sudo` Launchpad SHA256 固定）：合入 `5766337a302ba151ee448d499988a16e05d90251`，分支 CI [50347012147](https://github.com/wybroot/alinksec/actions/runs/50347012147) 27/27、合并后 `main` CI [50351317034](https://github.com/wybroot/alinksec/actions/runs/50351317034) 27/27。
   - **PR #79**（`REV-020`／`REV-023` 已有业务结果收敛、迟到 ACK 保留、旧去重账本兼容、中断升级收尾、开放流升级回执重试及 PostgreSQL CI 补入）：合入 `2b63d700c5e0cc12262861e88b332a5805255b1f`，分支 CI [50352779881](https://github.com/wybroot/alinksec/actions/runs/50352779881) 首轮 27/27、合并后 `main` CI [50359173912](https://github.com/wybroot/alinksec/actions/runs/50359173912)（重跑 `BKL-044` arm64 瞬态后）27/27。
   - **PR #80**（`REV-015`／`REV-017`／`REV-018` 移动端逐规则覆盖明细与 Linux 登录日志交付受阻/停滞降级就绪）：合入 `ebfa72f9e50083bc887435bbce99acac5b5444b9`，分支 CI [50359859595](https://github.com/wybroot/alinksec/actions/runs/50359859595) 27/27、合并后 `main` CI [50369980668](https://github.com/wybroot/alinksec/actions/runs/50369980668) 首轮 27/27。
@@ -15,6 +15,8 @@
   - **PR #85**（`BKL-044` 根因修复：`TestNativeIsolationLifecycle` 强制筛选并校验非回环外部 IPv4:443 探针，跳过 GitHub Runner 偶发解析到的 `127.0.0.2`）：合入 `78e4aa203051dcfe522100285b1569ffe5dd5467`，分支 CI [50432329221](https://github.com/wybroot/alinksec/actions/runs/50432329221) 首轮 27/27、合并后 `main` CI [50436335343](https://github.com/wybroot/alinksec/actions/runs/50436335343) 首轮 27/27。
   - **PR #86**（`BKL-004` 进程二进制非破坏性身份与摘要绑定样本捕获：`process_capture.go` 在 `kill` 前核验进程实例并防 TOCTOU/替换/超限/进程已退出，`ProtectionPolicyValidator` 支持 `process` 规则 `quarantine` 动作校验，`Alerts.vue` 展示捕获成功/失败证据弹窗）：合入 `686d63cd26f7b3ccdd5d5fe6c4741245710bbd6a`，分支 CI [50474952999](https://github.com/wybroot/alinksec/actions/runs/50474952999) 首轮 27/27、合并后 `main` CI [50477159872](https://github.com/wybroot/alinksec/actions/runs/50477159872) 首轮 27/27。
   - **PR #87**（生产 Chromium E2E 验收套件 `web/test/review-acceptance-browser.mjs` 接入双架构 CI，覆盖 `REV-015`/`016`/`017`/`018`/`022`/`024`/`027` 与 `BKL-004`/`010`/`020`/`026`/`032`/`035`/`037`/`045` 真实浏览器流程，并修复其捕获的 `System.vue` `loadAudit()` 丢失 `action` 字段导致「查看同步批次」按钮不渲染的缺陷）：合入 `3e73a31e736e521692d41c96339a8aead78f40d1`，分支 CI [50483393747](https://github.com/wybroot/alinksec/actions/runs/50483393747) 27/27、合并后 `main` CI [50486359571](https://github.com/wybroot/alinksec/actions/runs/50486359571) 首轮 27/27。
+  - **PR #88**（CI 提速与 `BKL-008`/`BKL-015`/`BKL-019` 透明化补齐：`.github/workflows/ci.yml` 增加非 `main` 分支 `concurrency` 自动取消、`pull_request` `paths-ignore: ['**/*.md']`、9 处 Playwright Chromium `~/.cache/ms-playwright` 缓存与步骤名修复并完整保留 27 Job 发布门禁；`BKL-008` 文件事件监控 `uncovered_roots`/`skipped_dirs` 端到端统计展示；`BKL-015` 病毒扫描显式记录 `archive_not_expanded`/`rule_prefix_truncated`/`rule_size_limit`；`BKL-019` 厂商公告 `total_cves`/`mapped_rules`/`metadata_only_documents`/`unmapped_document_ratio` 统计与「仅元数据」标识）：合入 `cd459f8ae964fa3114ffc57649b594e298b54f9e`，分支 CI [50490859310](https://github.com/wybroot/alinksec/actions/runs/50490859310) 27/27、合并后 `main` CI [50494992994](https://github.com/wybroot/alinksec/actions/runs/50494992994) 27/27。
+  - **PR #89**（`BKL-013`/`BKL-021`/`BKL-022` 补齐与 CI SQLite 锁抖动根治：`BKL-013` 平台健康新增 ClamAV/原生 YARA/SCAP 可选引擎逐态就绪矩阵与 Prometheus 指标；`BKL-021` 合规条款评估新增 `evidenceSummary` 拆分自动配置检查、纯人工取证与人工复核进度；`BKL-022` 新增 `GET /api/baseline/os-matrix` 及模板页按需系统/发行版覆盖矩阵；根治 `operations-smoke.py` `sqlite-maintenance` `.timeout 10000` 与 `AuditReliabilityIntegrationTest` SQLite `transaction_mode=IMMEDIATE` 锁冲突）：合入 `5ca374f4055dd39b0b3495758fef79ae1777f428`，分支 CI [50499062635](https://github.com/wybroot/alinksec/actions/runs/50499062635) 首轮 27/27、合并后 `main` CI [50501362610](https://github.com/wybroot/alinksec/actions/runs/50501362610) 首轮 27/27。
 - 历史基线：BKL-051（PR #76 `34325e82`）、BKL-044 诊断（PR #77 `662ec12f`）、BKL-047（PR #75 `e60505c0`）均保留原始范围。
 
 ## 当前结论
@@ -27,6 +29,8 @@
   - PR #84：Agent 人工暂停采集状态实时回传与展示（`BKL-045`）、主机详情配置防篡改副本恢复/受阻状态区分展示（设计验收第 3 项）。
   - PR #86：`BKL-004` 进程规则 `quarantine` 非破坏性二进制样本捕获（严格身份与 SHA-256 绑定，进程退出/文件替换/超限时显式失败闭合，不复用病毒删除语义）。
   - PR #87：新增生产包双架构 Playwright Chromium E2E 验收套件（`web/test/review-acceptance-browser.mjs`，产出截图与 `result.json` 至 `browser-validation-<arch>`），并修复其检出的 `System.vue` `loadAudit()` 遗漏 `action` 字段缺陷。
+  - PR #88：`BKL-008`（文件事件监控 `uncovered_roots`/`skipped_dirs` 端到端审计范围）、`BKL-015`（病毒扫描 `archive_not_expanded`/`rule_prefix_truncated`/`rule_size_limit` 显式未覆盖记录与说明）、`BKL-019`（厂商公告 `metadata_only_documents`/`unmapped_document_ratio` 统计与「仅元数据」标注），以及 CI 并发控制与 Playwright 缓存提速。
+  - PR #89：`BKL-013`（ClamAV/YARA/SCAP 可选引擎就绪矩阵与 Prometheus 指标）、`BKL-021`（等保条款 `evidenceSummary` 自动/人工运行态证据拆分）、`BKL-022`（`GET /api/baseline/os-matrix` 系统/发行版基线覆盖矩阵），以及两处 CI SQLite 锁抖动根治。至此台账中剩余全部具体 `OPEN` 软件能力缺口均已实现并合入 `main`（转入 `IN_PROGRESS` 待审查/现场复核，0 项具体软件 `OPEN` 遗留）。
   - `BKL-037` 的 `WebhookReceiptIntegrationTest` 已在 `schema` PostgreSQL CI 作业中持续执行并通过（3/3）。
 - `BKL-044`（`TestNativeIsolationLifecycle` 间歇连通）**根因已定位并修复**（PR #85 `78e4aa20`）：PR #83 新增的四元组与 `iptables -nvL` 计数器诊断在 `50426203770`（`build-and-test (amd64)`：`tuple=127.0.0.1:38980->127.0.0.2:443`，真实外网流量已丢弃 `26 pkts 12948 bytes DROP`）与 `50432129982`（`system-acceptance (arm64)` Attempt 1 `127.0.0.1:59708->127.0.0.2:443`、Attempt 2 `127.0.0.1:45706->127.0.0.2:443`）连续 3 次确证 GitHub Runner 偶发将 `api.github.com` 解析为回环地址 `127.0.0.2`，命中隔离规则中预期的 `-o lo -j RETURN`。PR #85 强制校验非回环外部 IPv4 探针（含单测）后，分支 CI `50432329221` 与合并后 `main` CI `50436335343` 均首轮 27/27 通过（6/6 隔离作业全绿）；现场真实 IPv6 与整机断电验收继续按既有现场边界保留。
 - 2026-12-11 历史复核基线保留如下（供对比复验）：
@@ -47,7 +51,7 @@
 
 ## 下一步
 
-1. 审查 Agent 基于 `main` `3e73a31e`（PR #78～#87，最新精确 `main` CI [50486359571](https://github.com/wybroot/alinksec/actions/runs/50486359571) 首轮 27/27 通过，含双架构生产 Chromium E2E 证据 `browser-validation-<arch>`）逐项复核并决定关闭 `REV-015`、`REV-016`、`REV-017`、`REV-018`、`REV-020`、`REV-022`、`REV-023`、`REV-024`、`REV-025`、`REV-026`、`REV-027`，以及核对 `BKL-004`/`BKL-010`/`BKL-020`/`BKL-026`/`BKL-032`/`BKL-035`/`BKL-037`/`BKL-044`/`BKL-045` 与配置防篡改可见性对应场景。 [未解决事项](OPEN-ISSUES.md)
+1. 审查 Agent 基于 `main` `5ca374f4`（PR #78～#89，最新精确 `main` CI [50501362610](https://github.com/wybroot/alinksec/actions/runs/50501362610) 首轮 27/27 通过，含双架构生产 Chromium E2E 证据 `browser-validation-<arch>`）逐项复核并决定关闭 `REV-015`～`REV-027`（11 项 `VERIFY`），以及核对 `BKL-004`/`008`/`010`/`013`/`015`/`019`/`020`/`021`/`022`/`026`/`032`/`035`/`037`/`044`/`045` 与配置防篡改可见性对应场景。 [未解决事项](OPEN-ISSUES.md)
 2. 第 25～27 项现场验收（真机系统适配、规模与长稳压测、真实外部通知机器人与现场安全源/补丁演练）按用户决定延期，第 28 项在当前全新部署范围不适用；后续版本发布与生产部署需等待用户独立指示。 [现场交付条件](../80-发版准备与现场交付.md#现场待验收记录)
 
 ## 同步检查

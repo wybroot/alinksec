@@ -25,12 +25,14 @@ REV-024～027 的历史浏览器复现证据见 [操作与结果](evidence/2026-
 | ID | 原状态 | 后续关注 |
 | --- | --- | --- |
 | BKL-004 | IN_PROGRESS | 已随 PR #86（`686d63cd`，`main` CI `50477159872` 首轮 27/27）补齐进程规则 `quarantine` 非破坏性身份与摘要绑定二进制捕获（`process_capture.go` 防进程退出/替换/超限，不删除原文件）及 `Alerts.vue` 样本捕获证据弹窗，并随 PR #87（`3e73a31e`）纳入生产 Chromium E2E 验收；实机取证与中心上传扩展待复核。 |
-| BKL-008 | OPEN | 四个原生环境的常规文件事件与恢复通过，页面可解释降级。现场目录范围、队列溢出后实际恢复覆盖仍待补证。 [功能验收](DESIGN-ACCEPTANCE.md#文件事件可选引擎与特征库增量) |
+| BKL-008 | IN_PROGRESS | 已随 PR #88（`cd459f8a`，`main` CI `50494992994` 27/27）在 Agent `filewatch.Status`、服务端 `FileWatchService` 与 `FileWatchStatus.vue` 补齐 `uncovered_roots`（未覆盖根目录）与 `skipped_dirs`（隐藏/超深/预算跳过子目录）端到端审计展示；现场目录范围与队列溢出后实际恢复覆盖仍待补证。 [功能验收](DESIGN-ACCEPTANCE.md#文件事件可选引擎与特征库增量) |
 | BKL-011 | NEEDS_DECISION | Windows Server 2022／2025 的原生处置与恢复通过。现场 RDP／SMB、外部身份源及其他登录类型按启用范围验收。 [功能验收](DESIGN-ACCEPTANCE.md#本地口令检测与-windows-登录防护) |
 | BKL-012 | NEEDS_DECISION | Linux 双架构有限字典和双库结果契约通过。候选及算法更新策略、目标身份源仍待确认。 [功能验收](DESIGN-ACCEPTANCE.md#本地口令检测与-windows-登录防护) |
-| BKL-013／014 | OPEN／WAIT_VALIDATION | 受控环境的 ClamAV 和原生 YARA 已核对就绪、任务、失败与结果。交付配置、实际特征效果及业务样本上的限制仍待验。 [功能验收](DESIGN-ACCEPTANCE.md#文件事件可选引擎与特征库增量) |
+| BKL-013／014 | IN_PROGRESS／WAIT_VALIDATION | 已随 PR #89（`5ca374f4`，`main` CI `50501362610` 首轮 27/27）在 `PlatformHealthService` 与 `PlatformHealthPanel.vue` 补齐 ClamAV / 原生 YARA / SCAP 可选引擎逐态就绪矩阵、默认未启用边界与 Prometheus 指标；交付配置、实际特征效果及业务样本限制仍待现场验收。 [功能验收](DESIGN-ACCEPTANCE.md#文件事件可选引擎与特征库增量) |
+| BKL-015 | IN_PROGRESS | 已随 PR #88（`cd459f8a`，`main` CI `50494992994` 27/27）在 `virusscan/engine.go` 与 `Virus.vue` 对未展开归档（`archive_not_expanded`）、超 2 MiB 前缀截断（`rule_prefix_truncated`）及超 50 MiB 内置规则上限（`rule_size_limit`）显式记录问题项并展示中文边界说明；实机复杂样本与大文件压测待现场复核。 |
+| BKL-019 | IN_PROGRESS | 已随 PR #88（`cd459f8a`，`main` CI `50494992994` 27/27）在 `VendorAdvisoryService.state()` 与 `Libraries.vue` 聚合展示 `total_cves`、`mapped_rules`、`metadata_only_documents`、`unmapped_document_ratio` 与「仅元数据」标识；目标系统特定发行版映射与厂商签名策略待现场确认。 |
 | BKL-020 | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）在主机列表/详情补齐逐主机 `virus_db_version` 与最近特征库更新命令状态/时间，双库测试通过，待审阅复核。 [功能验收](DESIGN-ACCEPTANCE.md#主机详情的版本与资源状态) |
-| BKL-021／022 | OPEN | 原生等保证据在两种 Linux 架构各有 23 项执行异常，Windows Server 2022／2025 各有 2 项。拟交付系统的实际配置与人工证据待验。 [功能验收](DESIGN-ACCEPTANCE.md#合规规则包与-scap-原生核查) |
+| BKL-021／022 | IN_PROGRESS | 已随 PR #89（`5ca374f4`，`main` CI `50501362610` 首轮 27/27）在 `BaselineComplianceService`/`BaselineCompliance.vue` 补齐 `evidenceSummary`（自动配置核查 vs 纯人工取证与复核进度显式拆分），并新增 `GET /api/baseline/os-matrix` 及 `BaselineTemplates.vue` 系统/发行版基线覆盖矩阵；拟交付系统的现场人工证据与其余发行版原生候选包待验收。 [功能验收](DESIGN-ACCEPTANCE.md#合规规则包与-scap-原生核查) |
 | BKL-023 | WAIT_VALIDATION | 三平台已核对受控 Profile 的 SCC 实际输出、回执和历史证据，拟交付 Profile 和探针适用性待验。 [功能验收](DESIGN-ACCEPTANCE.md#合规规则包与-scap-原生核查) |
 | [BKL-026](backlog/BKL-026.md) | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）补齐人工终止进程控制台入口与回执追踪、配置修复派发阶段/超时区分/迟到成功显示，并随 PR #83（`79933d20`，`main` CI `50426203770` 27/27）补齐端到端手动 IP 封禁/解封（`BLOCK_IP`/`UNBLOCK_IP`，Agent Linux/Windows + Server + Console），真实集群/真机演练待复核。 [状态补证](backlog/BKL-026.md#2026-12-11-配置修复回滚超时与迟到结果) |
 | BKL-032 | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）补齐升级批次 `GET /api/upgrade/batches` 及逐主机结果分类（离线待派发/成功/已回退/需人工检查/超时待确认）与版本分布在线标记，真实候选与断电恢复待现场复核。 [功能验收](backlog/BKL-026.md#2026-12-11-升级批次的派发与逐主机结果) |
