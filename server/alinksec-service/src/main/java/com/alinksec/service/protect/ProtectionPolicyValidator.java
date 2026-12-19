@@ -11,6 +11,10 @@ final class ProtectionPolicyValidator {
     private ProtectionPolicyValidator() {}
 
     static void validate(String type, Object match, Object actions) {
+        if ("process".equals(type)) {
+            validateProcessRule(match, actions);
+            return;
+        }
         if (!Set.of("file_integrity", "login").contains(type)) return;
         JsonNode config = JsonUtils.read(JsonUtils.write(match));
         JsonNode response = JsonUtils.read(JsonUtils.write(actions));
@@ -101,6 +105,33 @@ final class ProtectionPolicyValidator {
             int bits = parts[0].contains(":") ? 128 : 32;
             return parts.length == 1 || (parts[1].matches("[0-9]+") && Integer.parseInt(parts[1]) <= bits);
         } catch (Exception e) { return false; }
+    }
+
+    private static void validateProcessRule(Object match, Object actions) {
+        JsonNode config = JsonUtils.read(JsonUtils.write(match));
+        JsonNode response = JsonUtils.read(JsonUtils.write(actions));
+        require(config.isObject(), "match 必须为对象");
+        require(response.isArray() && !response.isEmpty() && response.size() <= 3, "actions 必须为非空数组且不能超过上限");
+        Set<String> allowed = Set.of("alert", "kill", "quarantine");
+        for (JsonNode action : response) {
+            require(action.isTextual() && allowed.contains(action.asText()), "进程防护仅支持 alert / kill / quarantine 动作");
+        }
+        String exeRegex = config.has("exe_regex") && config.get("exe_regex").isTextual() ? config.get("exe_regex").asText("") : "";
+        String cmdRegex = config.has("cmdline_regex") && config.get("cmdline_regex").isTextual() ? config.get("cmdline_regex").asText("") : "";
+        require(!exeRegex.isBlank() || !cmdRegex.isBlank(), "exe_regex 与 cmdline_regex 至少填写一项");
+        for (String pattern : java.util.List.of(exeRegex, cmdRegex)) {
+            if (!pattern.isBlank()) {
+                require(pattern.length() <= 1024 && pattern.indexOf('\0') < 0, "进程匹配正则长度超限或包含非法字符");
+                try {
+                    java.util.regex.Pattern.compile(pattern);
+                } catch (java.util.regex.PatternSyntaxException e) {
+                    throw new IllegalArgumentException("进程匹配正则语法无效: " + e.getDescription());
+                }
+            }
+        }
+        for (String user : strings(config, "user_exclude", 64)) {
+            require(user.length() <= 128 && user.indexOf('\0') < 0, "排除账户无效");
+        }
     }
 
     private static void require(boolean condition, String message) {
