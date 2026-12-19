@@ -36,11 +36,12 @@ REV-024～027 的历史浏览器复现证据见 [操作与结果](evidence/2026-
 | BKL-023 | WAIT_VALIDATION | 三平台已核对受控 Profile 的 SCC 实际输出、回执和历史证据，拟交付 Profile 和探针适用性待验。 [功能验收](DESIGN-ACCEPTANCE.md#合规规则包与-scap-原生核查) |
 | [BKL-026](backlog/BKL-026.md) | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）补齐人工终止进程控制台入口与回执追踪、配置修复派发阶段/超时区分/迟到成功显示，并随 PR #83（`79933d20`，`main` CI `50426203770` 27/27）补齐端到端手动 IP 封禁/解封（`BLOCK_IP`/`UNBLOCK_IP`，Agent Linux/Windows + Server + Console），真实集群/真机演练待复核。 [状态补证](backlog/BKL-026.md#2026-12-11-配置修复回滚超时与迟到结果) |
 | BKL-032 | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）补齐升级批次 `GET /api/upgrade/batches` 及逐主机结果分类（离线待派发/成功/已回退/需人工检查/超时待确认）与版本分布在线标记，真实候选与断电恢复待现场复核。 [功能验收](backlog/BKL-026.md#2026-12-11-升级批次的派发与逐主机结果) |
-| BKL-034 | WAIT_VALIDATION | 双库已核对预置原始日志批次在提交前后中断并重放去重。真实断线期间的源轮转、磁盘满和长时积压仍待按产生、接纳、丢弃、入库与检索数量对账。 [功能验收](DESIGN-ACCEPTANCE.md#来源治理与原始日志) |
+| BKL-034 | WAIT_VALIDATION | 双库已核对预置原始日志批次在提交前后中断并重放去重，并已随 PR #90（`78499b18`，`main` CI `50510971219` 首轮 27/27）补齐 `logcollect/conservation_test.go` 交付受阻游标保留、恢复零丢零重及截断/轮转 `rotation_gap_possible` 守恒回归。真实断线期间的源轮转、磁盘满和长时积压仍待现场对账。 [功能验收](DESIGN-ACCEPTANCE.md#来源治理与原始日志) |
 | BKL-039 | IN_PROGRESS | 双库双架构的冷恢复、新部署与中断续跑通过，已核对旧 Agent 身份和会话。跨主机异地实操及实际负载的 RPO／RTO 待验。 [功能验收](DESIGN-ACCEPTANCE.md#集中取证报表与恢复切换) |
 | BKL-040 | NEEDS_DECISION | 完整检查点恢复通过，检查点之间的事务缺少连续回放。需确认允许的数据丢失量和停机时间，以及是否要求 PostgreSQL 连续 WAL 恢复。 [功能验收](DESIGN-ACCEPTANCE.md#集中取证报表与恢复切换) |
 | BKL-041 | WAIT_VALIDATION | 同宿主双副本和依赖重启通过。跨宿主、依赖高可用接入、共享卷与入口切换待验。 [功能验收](DESIGN-ACCEPTANCE.md#集中取证报表与恢复切换) |
 | BKL-045 | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）与 PR #84（`f3f091bd`）在主机详情展示 Agent 资源自适应退避倍率、采样状态、内存与单核 CPU 反馈、人工暂停采集状态及配置防篡改副本恢复/受阻状态，现场长稳与真实规模待验。 [功能验收](DESIGN-ACCEPTANCE.md#主机详情的版本与资源状态) |
+| BKL-049／050 | WAIT_VALIDATION | 已随 PR #90（`78499b18`，`main` CI `50510971219` 首轮 27/27）补齐离线全栈依赖与镜像 SBOM 审计工具（`deploy/release/sbom-audit.mjs` 覆盖 Go/Maven/npm/Dockerfile 并纳入双层 CI），以及 `BKL-003`/`009`/`014`/`050` 进程/跨平台文件防篡改/内置病毒检出效果与零误报基准测试；真实威胁样本库、实时 CVE 可利用性评估与现场效果验收待续。 |
 | BKL-054 | WAIT_VALIDATION | 已核对 v0.0.4 历史发布元数据和精确 CI。后续候选的成品与交付验收单独记账。 [29 项验收总表](DESIGN-ACCEPTANCE.md#29-项验收总表) |
 | BKL-035 | IN_PROGRESS | 已随 PR #83（`79933d20`，`main` CI `50426203770` 27/27）与 PR #87（`3e73a31e`，`main` CI `50486359571` 首轮 27/27）补齐规则变更审计与策略同步批次/单条 `policy_sync` 指令双向追溯（`GET /api/protect/policy-syncs` + 双库集成测试 + 修复 `System.vue` 审计行 `action` 映射并通过双架构生产 Chromium E2E 实测），待审阅复核。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |
 | BKL-037 | IN_PROGRESS | PR #73 与 PR #78（`REV-016`）已合入，`WebhookReceiptIntegrationTest` 已在 SQLite 与 PostgreSQL `schema` CI 中均通过（3/3）；真实机器人收信与现场通道演练待验。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |
