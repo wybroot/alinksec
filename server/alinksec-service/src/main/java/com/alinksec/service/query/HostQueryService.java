@@ -2,6 +2,7 @@ package com.alinksec.service.query;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.HashMap;
 import java.util.ArrayList;
@@ -87,16 +88,19 @@ public class HostQueryService {
 
     public Map<String, Object> detail(String agentId) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
-                SELECT agent_id, hostname, ip, os_type, os_version, kernel, arch, agent_version,
-                       machine_id, status, maintenance_until, protect_enabled, policy_version, last_heartbeat, created_at,
-                       identity_contract, cert_serial, pending_cert_serial, cert_expires_at, cert_rotated_at, revoked_at, revoke_reason,
-                       isolation_status, isolation_command_id, isolation_error, isolation_updated_at, isolation_contract, isolation_automatic, isolation_lease_deadline,
-                       distro_id, distro_version, software_inventory_source, software_identity_error, package_repair_contract,virus_execution_contract,virus_db_version,
-                       process_action_contract,
-                       software_collection_status, software_collection_error, software_attempted_at, software_succeeded_at,
+                SELECT t_agent.agent_id, t_agent.hostname, t_agent.ip, t_agent.os_type, t_agent.os_version, t_agent.kernel, t_agent.arch, t_agent.agent_version,
+                       t_agent.group_id, g.name AS group_name,
+                       t_agent.machine_id, t_agent.status, t_agent.maintenance_until, t_agent.protect_enabled, t_agent.policy_version, t_agent.last_heartbeat, t_agent.created_at,
+                       t_agent.identity_contract, t_agent.cert_serial, t_agent.pending_cert_serial, t_agent.cert_expires_at, t_agent.cert_rotated_at, t_agent.revoked_at, t_agent.revoke_reason,
+                       t_agent.isolation_status, t_agent.isolation_command_id, t_agent.isolation_error, t_agent.isolation_updated_at, t_agent.isolation_contract, t_agent.isolation_automatic, t_agent.isolation_lease_deadline,
+                       t_agent.distro_id, t_agent.distro_version, t_agent.software_inventory_source, t_agent.software_identity_error, t_agent.package_repair_contract, t_agent.virus_execution_contract, t_agent.virus_db_version,
+                       t_agent.process_action_contract,
+                       t_agent.software_collection_status, t_agent.software_collection_error, t_agent.software_attempted_at, t_agent.software_succeeded_at,
                        (SELECT count(*) FROM t_asset_software s WHERE s.agent_id = t_agent.agent_id) AS software_count,
                        (SELECT count(*) FROM t_asset_process p WHERE p.agent_id = t_agent.agent_id) AS process_count
-                FROM t_agent WHERE agent_id = ? AND status <> 4
+                FROM t_agent
+                LEFT JOIN t_host_group g ON g.id = t_agent.group_id
+                WHERE t_agent.agent_id = ? AND t_agent.status <> 4
                 """, agentId);
         if (rows.isEmpty()) {
             return null;
@@ -351,11 +355,79 @@ public class HostQueryService {
 
     public List<Map<String, Object>> groups() {
         return jdbc.queryForList("""
-                SELECT g.id, g.name, count(a.id) AS host_count
+                SELECT g.id, g.name, g.description, count(a.id) AS host_count
                 FROM t_host_group g
-                LEFT JOIN t_agent a ON a.group_id = g.id AND a.status <> 4
-                GROUP BY g.id, g.name ORDER BY g.id
+                LEFT JOIN t_agent a ON a.group_id = g.id AND a.deleted = FALSE AND a.status <> 4
+                GROUP BY g.id, g.name, g.description ORDER BY g.id
                 """);
+    }
+
+    @Transactional
+    public Map<String, Object> createGroup(String rawName, String rawDescription) {
+        String name = rawName == null ? "" : rawName.trim();
+        if (name.isEmpty() || name.length() > 64 || name.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("主机组名称不能为空、不能超过 64 个字符且不能包含控制字符");
+        }
+        String description = rawDescription == null ? "" : rawDescription.trim();
+        if (description.length() > 256 || description.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("主机组说明不能超过 256 个字符且不能包含控制字符");
+        }
+        Integer exists = jdbc.queryForObject("SELECT count(*) FROM t_host_group WHERE name = ?", Integer.class, name);
+        if (exists != null && exists > 0) {
+            throw new IllegalArgumentException("主机组名称已存在");
+        }
+        jdbc.update("INSERT INTO t_host_group (name, description) VALUES (?, ?)", name, description);
+        Map<String, Object> created = jdbc.queryForMap(
+                "SELECT id, name, description FROM t_host_group WHERE name = ?", name);
+        Map<String, Object> out = new HashMap<>(created);
+        out.put("host_count", 0L);
+        return out;
+    }
+
+    @Transactional
+    public Map<String, Object> deleteGroup(long groupId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, name FROM t_host_group WHERE id = ?", groupId);
+        if (rows.isEmpty()) {
+            throw new IllegalArgumentException("主机组不存在");
+        }
+        Integer scheduleRefs = jdbc.queryForObject(
+                "SELECT count(*) FROM t_report_schedule WHERE group_id = ?", Integer.class, groupId);
+        if (scheduleRefs != null && scheduleRefs > 0) {
+            throw new IllegalArgumentException("该主机组正被定时报表任务引用，请先调整报表范围后再删除");
+        }
+        int unassigned = jdbc.update("UPDATE t_agent SET group_id = NULL WHERE group_id = ?", groupId);
+        jdbc.update("DELETE FROM t_host_group WHERE id = ?", groupId);
+        Map<String, Object> out = new HashMap<>();
+        out.put("deleted", true);
+        out.put("id", groupId);
+        out.put("name", rows.get(0).get("name"));
+        out.put("unassigned_hosts", unassigned);
+        return out;
+    }
+
+    @Transactional
+    public Map<String, Object> assignHostGroup(String agentId, Long groupId) {
+        Integer agentExists = jdbc.queryForObject(
+                "SELECT count(*) FROM t_agent WHERE agent_id = ? AND deleted = FALSE AND status <> 4",
+                Integer.class, agentId);
+        if (agentExists == null || agentExists != 1) {
+            throw new IllegalArgumentException("主机不存在或已禁用");
+        }
+        String groupName = null;
+        if (groupId != null) {
+            List<Map<String, Object>> g = jdbc.queryForList("SELECT name FROM t_host_group WHERE id = ?", groupId);
+            if (g.isEmpty()) {
+                throw new IllegalArgumentException("主机组不存在");
+            }
+            groupName = String.valueOf(g.get(0).get("name"));
+        }
+        jdbc.update("UPDATE t_agent SET group_id = ? WHERE agent_id = ? AND deleted = FALSE AND status <> 4",
+                groupId, agentId);
+        Map<String, Object> out = new HashMap<>();
+        out.put("agent_id", agentId);
+        out.put("group_id", groupId);
+        out.put("group_name", groupName);
+        return out;
     }
 
     public List<Map<String, Object>> software(String agentId, String keyword, int page, int size) {

@@ -33,6 +33,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -357,6 +359,35 @@ class HostCommandVisibilityIntegrationTest {
         assertEquals("/etc/alinksec/agent.yml", cfg.get("path"));
         assertEquals("content_changed", cfg.get("reason"));
         assertEquals("blocked", cfg.get("shadow"));
+    }
+
+    @Test void hostGroupCrudAssignAndScheduleProtection() {
+        String agent = seedAgent("grp-host", 1, "0.0.4", "v1", "sig-1", 1, 1);
+        String groupName = prefix + "-core";
+        Map<String, Object> created = hostQueryService.createGroup(groupName, "核心生产主机");
+        long groupId = ((Number) created.get("id")).longValue();
+        assertEquals(groupName, created.get("name"));
+        assertEquals("核心生产主机", created.get("description"));
+        assertThrows(IllegalArgumentException.class, () -> hostQueryService.createGroup(groupName, "dup"));
+
+        Map<String, Object> assigned = hostQueryService.assignHostGroup(agent, groupId);
+        assertEquals(groupId, ((Number) assigned.get("group_id")).longValue());
+        assertEquals(groupName, assigned.get("group_name"));
+        assertEquals(groupName, hostQueryService.detail(agent).get("group_name"));
+
+        // Report schedule referencing this group blocks deletion until cleared.
+        String schedId = prefix + "-sched";
+        jdbc.update("""
+                INSERT INTO t_report_schedule (id, title, cadence, days, group_id, enabled, revision, owner_id, next_run, retry_at, failures, last_error)
+                VALUES (?, 'weekly', 'weekly', 7, ?, 1, 1, ?, 0, 0, 0, '')
+                """, schedId, groupId, uid);
+        assertThrows(IllegalArgumentException.class, () -> hostQueryService.deleteGroup(groupId));
+
+        jdbc.update("DELETE FROM t_report_schedule WHERE id = ?", schedId);
+        Map<String, Object> deleted = hostQueryService.deleteGroup(groupId);
+        assertEquals(true, deleted.get("deleted"));
+        assertEquals(1, ((Number) deleted.get("unassigned_hosts")).intValue());
+        assertNull(hostQueryService.detail(agent).get("group_id"));
     }
 
     @SuppressWarnings("unchecked")

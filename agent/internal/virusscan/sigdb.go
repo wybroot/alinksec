@@ -26,6 +26,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -358,12 +359,12 @@ func installDB(workDir, pkgPath, expectSha256 string, spec *UpdateSpec, delta bo
 	// 原子替换：旧目录 → .old，tmp → db，删 .old
 	old := dbDir + ".old"
 	os.RemoveAll(old)
-	if err := os.Rename(dbDir, old); err != nil && !os.IsNotExist(err) {
+	if err := renameDirWithRetry(dbDir, old); err != nil && !os.IsNotExist(err) {
 		os.RemoveAll(tmp)
 		return fmt.Errorf("备份旧库: %w", err)
 	}
-	if err := os.Rename(tmp, dbDir); err != nil {
-		if os.Rename(old, dbDir) == nil { // 回滚旧库
+	if err := renameDirWithRetry(tmp, dbDir); err != nil {
+		if renameDirWithRetry(old, dbDir) == nil { // 回滚旧库
 			return fmt.Errorf("启用新库: %w（已回滚旧库）", err)
 		}
 		return fmt.Errorf("启用新库: %w", err)
@@ -371,4 +372,30 @@ func installDB(workDir, pkgPath, expectSha256 string, spec *UpdateSpec, delta bo
 	os.RemoveAll(old)
 	dbCached = nil
 	return nil
+}
+
+// renameDirWithRetry retries os.Rename briefly on Windows when Defender or a
+// host indexer transiently holds a sharing lock on a newly written DB folder.
+func renameDirWithRetry(oldPath, newPath string) error {
+	err := os.Rename(oldPath, newPath)
+	if err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+	for attempt := 0; attempt < 12 && isTransientWindowsLock(err); attempt++ {
+		time.Sleep(50 * time.Millisecond)
+		err = os.Rename(oldPath, newPath)
+		if err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+func isTransientWindowsLock(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "being used by another process") ||
+		strings.Contains(msg, "sharing violation")
 }

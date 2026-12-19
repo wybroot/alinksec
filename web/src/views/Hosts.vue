@@ -11,6 +11,7 @@
       <el-select v-model="groupFilter" placeholder="主机组" clearable style="width:150px">
         <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.id" /></el-select>
       <div class="spacer"></div>
+      <el-button v-if="canManageProcess" @click="openGroupMgr">管理分组</el-button>
       <el-button type="primary" @click="newInstallToken">+ 安装 Agent</el-button>
       <el-button @click="router.push('/system')">Agent 升级</el-button>
     </div>
@@ -72,6 +73,12 @@
     <template v-if="curHost.host">
       <el-descriptions :column="1" border size="small">
         <el-descriptions-item label="IP">{{ curHost.ip }}</el-descriptions-item>
+        <el-descriptions-item label="所属分组">
+          <el-select v-if="canManageProcess" v-model="curHostGroupId" clearable placeholder="未分组" size="small" style="width:190px" :disabled="savingHostGroup" @change="onAssignHostGroup">
+            <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.id" />
+          </el-select>
+          <span v-else>{{ curHost.group || '—' }}</span>
+        </el-descriptions-item>
         <el-descriptions-item label="操作系统">{{ curHost.os }} · {{ curHost.arch }}</el-descriptions-item>
         <el-descriptions-item label="Agent 版本">{{ curHost.ver }}（策略 {{ hostPolicyVersion }}）</el-descriptions-item>
         <el-descriptions-item label="特征库版本">
@@ -290,6 +297,26 @@
       <el-button type="primary" :loading="ipActionDlg.busy" @click="submitIpAction">{{ ipActionDlg.action === 'block_ip' ? '下发封禁' : '下发解封' }}</el-button>
     </template>
   </el-dialog>
+
+  <el-dialog v-model="groupDlg.visible" title="主机分组管理" width="min(560px, calc(100vw - 24px))">
+    <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
+      <el-input v-model="groupDlg.name" placeholder="分组名称（如：核心生产区）" maxlength="64" style="flex:1;min-width:160px" />
+      <el-input v-model="groupDlg.description" placeholder="说明（选填）" maxlength="256" style="flex:1;min-width:160px" />
+      <el-button type="primary" :loading="groupDlg.busy" @click="submitCreateGroup">新建分组</el-button>
+    </div>
+    <el-table :data="groups" size="small" stripe empty-text="暂无主机分组">
+      <el-table-column prop="name" label="分组名" min-width="140" />
+      <el-table-column prop="description" label="说明" min-width="160" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.description || '—' }}</template>
+      </el-table-column>
+      <el-table-column prop="hostCount" label="主机数" width="76" />
+      <el-table-column label="操作" width="80" fixed="right">
+        <template #default="{ row }">
+          <el-button link type="danger" size="small" :disabled="groupDlg.busy" @click="submitDeleteGroup(row)">删除</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+  </el-dialog>
 </template>
 
 <script setup>
@@ -301,7 +328,7 @@ import AssetCollectionStatus from '../components/AssetCollectionStatus.vue'
 import { collectionEmptyLabel, formatAssetBytes } from '../utils/asset-collection'
 import { canRotateHostCert, formatCertExpiry } from '../utils/hostIdentity'
 import { commandStatusMeta, formatAgentResourceSummary, formatConfigIntegritySummary, formatProtectActionLabel, formatSignatureUpdateStatus, processKillEligibility, validateManualBlockIpInput } from '../utils/hostOperations'
-import { getUser, setHostMaintenance, fetchHosts, fetchHostState, fetchGroups, fetchHostDetail, fetchHostSoftware, fetchHostIdentity, rotateHostCert, revokeHostIdentity, createRecoveryEnrollToken, fetchHostMetrics, armUninstallToken, createEnrollToken, collectNow, isolateHost, createVirusTask, protectAction, fetchProtectActions } from '../api'
+import { getUser, setHostMaintenance, fetchHosts, fetchHostState, fetchGroups, createHostGroup, deleteHostGroup, assignHostGroup, fetchHostDetail, fetchHostSoftware, fetchHostIdentity, rotateHostCert, revokeHostIdentity, createRecoveryEnrollToken, fetchHostMetrics, armUninstallToken, createEnrollToken, collectNow, isolateHost, createVirusTask, protectAction, fetchProtectActions } from '../api'
 async function maintenance(host){
  try{const {value}=await ElMessageBox.prompt('维护期间抑制离线告警，最长86400秒；输入0结束维护。','计划维护',{inputValue:'3600',inputPattern:/^\d{1,5}$/,inputErrorMessage:'请输入0到86400秒'});await setHostMaintenance(host.agentId,Number(value));ElMessage.success('维护窗口已更新')}catch(e){if(e?.message)ElMessage.error(e.message)}
 }
@@ -317,6 +344,69 @@ const groups = ref([])
 const query = ref(typeof route.query?.keyword === 'string' ? route.query.keyword : '')
 const statusFilter = ref('')
 const groupFilter = ref(null)
+const curHostGroupId = ref(null)
+const savingHostGroup = ref(false)
+const groupDlg = reactive({ visible: false, name: '', description: '', busy: false })
+const refreshGroups = async () => {
+  groups.value = await fetchGroups()
+}
+const openGroupMgr = async () => {
+  groupDlg.name = ''
+  groupDlg.description = ''
+  groupDlg.visible = true
+  try { await refreshGroups() } catch (e) { ElMessage({ message: e?.message || '读取主机分组失败', type: 'error' }) }
+}
+const submitCreateGroup = async () => {
+  const name = groupDlg.name.trim()
+  if (!name) return ElMessage({ message: '请输入分组名称', type: 'warning' })
+  groupDlg.busy = true
+  try {
+    await createHostGroup(name, groupDlg.description.trim())
+    groupDlg.name = ''
+    groupDlg.description = ''
+    await refreshGroups()
+    ElMessage({ message: `已创建主机组「${name}」`, type: 'success', duration: 2000 })
+  } catch (e) {
+    ElMessage({ message: e?.message || '创建主机组失败', type: 'error' })
+  } finally {
+    groupDlg.busy = false
+  }
+}
+const submitDeleteGroup = async (row) => {
+  try {
+    await ElMessageBox.confirm(`确认删除主机组「${row.name}」？组内主机将恢复为未分组。`, '删除主机组', { type: 'warning' })
+  } catch { return }
+  groupDlg.busy = true
+  try {
+    await deleteHostGroup(row.id)
+    if (groupFilter.value === row.id) groupFilter.value = null
+    if (curHostGroupId.value === row.id) { curHostGroupId.value = null; curHost.groupId = null; curHost.group = '—' }
+    await Promise.all([refreshGroups(), loadHosts()])
+    ElMessage({ message: `已删除主机组「${row.name}」`, type: 'success', duration: 2000 })
+  } catch (e) {
+    ElMessage({ message: e?.message || '删除主机组失败', type: 'error' })
+  } finally {
+    groupDlg.busy = false
+  }
+}
+const onAssignHostGroup = async (nextId) => {
+  if (!curHost.agentId) return
+  const normalized = nextId === '' || nextId === undefined ? null : nextId
+  savingHostGroup.value = true
+  try {
+    const res = await assignHostGroup(curHost.agentId, normalized)
+    curHost.groupId = res?.group_id ?? normalized
+    curHost.group = res?.group_name || '—'
+    curHostGroupId.value = curHost.groupId
+    await Promise.all([refreshGroups(), loadHosts(true)])
+    ElMessage({ message: curHost.groupId ? `已归入分组「${curHost.group}」` : '已移出分组', type: 'success', duration: 1800 })
+  } catch (e) {
+    curHostGroupId.value = curHost.groupId ?? null
+    ElMessage({ message: e?.message || '更新主机分组失败', type: 'error' })
+  } finally {
+    savingHostGroup.value = false
+  }
+}
 const page = ref(1)
 const pageSize = 20
 const total = ref(0)
@@ -590,6 +680,7 @@ const openHost = async row => {
   const version = ++detailVersion
   ++softwareVersion
   Object.assign(curHost, row)
+  curHostGroupId.value = row.groupId ?? null
   containers.value = []
   processes.value = []
   ports.value = []
@@ -618,6 +709,11 @@ const openHost = async row => {
     software.value = data.software || []
     softwareTotal.value = data.softwareTotal
     softwareInventory.value = data.detail || {}
+    if (data.detail && 'group_id' in data.detail) {
+      curHost.groupId = data.detail.group_id ?? null
+      curHost.group = data.detail.group_name || '—'
+      curHostGroupId.value = curHost.groupId
+    }
     protectActions.value = Array.isArray(data.detail?.recent_protect_actions) ? data.detail.recent_protect_actions : []
   } catch (e) {
     if (version !== detailVersion) return

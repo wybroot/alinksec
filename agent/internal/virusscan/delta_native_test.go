@@ -111,7 +111,7 @@ func TestNativeSignatureDelta(t *testing.T) {
 	if _, err := UpdateRelease(context.Background(), work, bad); err == nil || LocalVersion(work) != release.BaseVersion {
 		t.Fatal("failed target displaced old library", err)
 	}
-	if err := os.Rename(DBDir(work), DBDir(work)+".old"); err != nil {
+	if err := renameDirWithRetry(DBDir(work), DBDir(work)+".old"); err != nil {
 		t.Fatal(err)
 	}
 	if !ReloadDB(work).Valid || LocalVersion(work) != release.BaseVersion {
