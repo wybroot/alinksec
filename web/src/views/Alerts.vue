@@ -1,6 +1,22 @@
 <template>
   <div class="panel">
     <p v-if="loadError" role="alert">{{ loadError }} <el-button size="small" @click="load">重试</el-button></p>
+    <div class="toolbar" style="margin-bottom:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+      <el-input v-model="keyword" placeholder="搜索标题 / 主机 / 告警编号" clearable style="width:240px" @keyup.enter="changeFilter" @clear="changeFilter" />
+      <el-select v-model="eventType" placeholder="事件类型" clearable style="width:155px" @change="changeFilter">
+        <el-option label="进程防护 (process)" value="process" />
+        <el-option label="勒索诱饵 (decoy_tamper)" value="decoy_tamper" />
+        <el-option label="勒索加密 (ransomware)" value="ransomware" />
+        <el-option label="文件防篡改 (file_tamper)" value="file_tamper" />
+        <el-option label="登录防护 (login)" value="login" />
+        <el-option label="病毒查杀 (virus)" value="virus" />
+        <el-option label="主机离线 (host_offline)" value="host_offline" />
+        <el-option label="平台自检 (platform_health)" value="platform_health" />
+        <el-option label="Agent 自保护 (self_defense)" value="self_defense" />
+      </el-select>
+      <el-button @click="changeFilter">查询</el-button>
+      <el-tag v-if="agentFilter" closable type="info" @close="clearAgentFilter">仅看主机：{{ agentFilter }}</el-tag>
+    </div>
     <el-tabs v-model="tab" @tab-change="changeFilter">
       <el-tab-pane label="全部" name="all" />
       <el-tab-pane label="严重" name="critical" />
@@ -65,8 +81,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { collectEvidence, fetchAlertPage, getUser, handleAlert } from '../api'
 import { sevType, sevLabel } from '../utils/format'
@@ -74,12 +90,32 @@ import RansomAttribution from '../components/RansomAttribution.vue'
 
 // 数据源：GET /api/alerts → t_alert；处置/忽略 POST /api/alerts/{id}/handle（M3 闭环）
 const alerts = ref([])
+const route = useRoute()
 const router = useRouter()
 const jumpToHost = row => {
   const kw = row?.host && row.host !== '—' ? row.host : (row?.agentId || '')
   if (kw && router) router.push({ path: '/hosts', query: { keyword: kw } })
 }
 const tab = ref('all')
+const keyword = ref(typeof route.query?.keyword === 'string' ? route.query.keyword : '')
+const eventType = ref(typeof route.query?.eventType === 'string' ? route.query.eventType : '')
+const agentFilter = ref(typeof route.query?.agentId === 'string' ? route.query.agentId : '')
+const clearAgentFilter = () => {
+  agentFilter.value = ''
+  if (route.query?.agentId && router) {
+    const next = { ...route.query }
+    delete next.agentId
+    router.replace({ path: '/alerts', query: next })
+  }
+  changeFilter()
+}
+watch(() => route.query?.agentId, (nextAgent) => {
+  const normalized = typeof nextAgent === 'string' ? nextAgent : ''
+  if (normalized !== agentFilter.value) {
+    agentFilter.value = normalized
+    changeFilter()
+  }
+})
 const evidence = ref(null)
 const captureDlg = ref(null)
 const pullingSample = ref(false)
@@ -91,7 +127,7 @@ let generation=0
 async function load() {
   const request=++generation
   try {
-    const data=await fetchAlertPage({page:page.value,size:100,tab:tab.value})
+    const data=await fetchAlertPage({page:page.value,size:100,tab:tab.value,keyword:keyword.value,eventType:eventType.value,agentId:agentFilter.value})
     if(request!==generation)return
     alerts.value=data.list;total.value=data.total;loadError.value=''
     if(page.value>1 && !data.list.length){page.value=1;await load()}

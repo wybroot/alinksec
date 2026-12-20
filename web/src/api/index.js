@@ -1142,11 +1142,14 @@ function parseAlertDetail(detail) {
   try { const value=JSON.parse(detail || '{}'); return value && typeof value==='object' ? value : {} } catch { return {} }
 }
 
-export async function fetchAlertPage({page=1,size=100,tab='all'}={}) {
+export async function fetchAlertPage({page=1,size=100,tab='all',keyword='',eventType='',agentId=''}={}) {
   const params = new URLSearchParams({page:String(page),size:String(size)})
   if(tab==='open')params.set('status','-1')
   if(tab==='critical'){params.set('severity','4');params.set('maxSeverity','4')}
   if(tab==='high'){params.set('severity','3');params.set('maxSeverity','3')}
+  if(keyword && String(keyword).trim())params.set('keyword',String(keyword).trim())
+  if(eventType && String(eventType).trim())params.set('eventType',String(eventType).trim())
+  if(agentId && String(agentId).trim())params.set('agentId',String(agentId).trim())
   const data=await get('/api/alerts?'+params)
   const list = (data?.list || []).map((a) => ({
     id: a.id,
@@ -1163,7 +1166,7 @@ export async function fetchAlertPage({page=1,size=100,tab='all'}={}) {
     detail: parseAlertDetail(a.detail),
   }))
   const total = Number(data?.total ?? list.length)
-  if (tab === 'open') setOpenAlertCount(total)
+  if (tab === 'open' && !keyword && !eventType && !agentId) setOpenAlertCount(total)
   return { list, total }
 }
 export async function fetchAlerts(options) {return (await fetchAlertPage(options)).list}

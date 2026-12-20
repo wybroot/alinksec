@@ -893,8 +893,11 @@ try {
   await expect(page.getByPlaceholder('主机名 / IP 搜索')).toHaveValue('cert-expiring-01')
   checks.push('bkl-013-017-031-043-048-platform-health-engines-latency-certs-assets-agent-runtime-and-host-jump')
 
-  // 4. BKL-004: Alerts process binary capture captured vs failed dialogs + central vault pull
-  await page.goto(`${base}/alerts`)
+  // 4. BKL-004 / BKL-038: Alerts keyword/eventType filter, process binary capture dialogs + central vault pull
+  await page.goto(`${base}/alerts?agentId=agent-edge-1`)
+  await expect(page.locator('.panel')).toContainText('仅看主机：agent-edge-1')
+  await page.getByPlaceholder('搜索标题 / 主机 / 告警编号').fill('xmrig')
+  await page.getByRole('button', { name: '查询', exact: true }).click()
   await page.getByRole('button', { name: '查看样本捕获', exact: true }).click()
   const capDlg = page.getByRole('dialog', { name: '进程二进制样本捕获证据' })
   await expect(capDlg).toContainText('已捕获（非破坏性副本）')

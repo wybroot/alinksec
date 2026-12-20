@@ -14,6 +14,11 @@ test('alert pagination retains totals and sends filters to the server',async()=>
   assert.equal(query.get('page'),'2');assert.equal(query.get('status'),'-1')
   await fetchAlertPage({tab:'high'})
   assert.match(urls.at(-1),/severity=3/);assert.match(urls.at(-1),/maxSeverity=3/)
+  await fetchAlertPage({tab:'all',keyword:'xmrig',eventType:'process',agentId:'agent-edge-1'})
+  const q2=new URL(urls.at(-1),'http://local').searchParams
+  assert.equal(q2.get('keyword'),'xmrig')
+  assert.equal(q2.get('eventType'),'process')
+  assert.equal(q2.get('agentId'),'agent-edge-1')
  }finally{globalThis.fetch=oldFetch;globalThis.localStorage=oldStorage}
 })
 test('screen uses complete backend aggregate and never infers engine readiness from main switches',async()=>{
