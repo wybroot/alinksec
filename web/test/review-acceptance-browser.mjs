@@ -270,7 +270,14 @@ try {
     }
 
     // System routes (BKL-032, BKL-035, REV-016/BKL-037, REV-024)
-    if (method === 'GET' && path === '/api/upgrade/packages') return ok([])
+    if (method === 'GET' && path === '/api/upgrade/packages') {
+      return ok([{ id: 7, version: '0.0.5', platform: 'linux-amd64', sha256: 'a'.repeat(64), notes: 'E2E upgrade pkg' }])
+    }
+    if (method === 'POST' && path === '/api/upgrade/dispatch') {
+      const body = req.postDataJSON()
+      posts.push({ path, body })
+      return ok({ batchId: 'batch-up-01', queued: (body.agentIds || []).length, onlineCount: (body.agentIds || []).length, offlineCount: 0 })
+    }
     if (method === 'GET' && path === '/api/upgrade/versions') return ok([{ agent_version: '0.0.4', count: 1, online_count: 1 }])
     if (method === 'GET' && path === '/api/upgrade/batches') {
       return ok([
@@ -285,28 +292,31 @@ try {
     }
     if (method === 'GET' && path === '/api/audit/health') return ok({ healthy: true, writeFailures: 0, criticalWriteFailures: 0 })
     if (method === 'GET' && path === '/api/audit/logs') {
-      return ok({
-        total: 1,
-        list: [
-          {
-            id: 1,
-            created_at: '2026-12-19 09:45:00',
-            username: 'admin',
-            method: 'PUT',
-            path: '/api/protect/rules/PR-0010',
-            action: 'protect_rule_update',
-            target_type: 'rule',
-            target_id: 'PR-0010',
-            command_id: 'batch-sync-77',
-            detail_summary: 'policy_version=v12,dispatched=2',
-            business_ok: true,
-            critical: true,
-            status: 200,
-            ip: '127.0.0.1',
-            cost_ms: 14,
-          },
-        ],
-      })
+      const targetFilter = url.searchParams.get('targetId') || ''
+      const cmdFilter = url.searchParams.get('commandId') || ''
+      const allAuditRows = [
+        {
+          id: 1,
+          created_at: '2026-12-19 09:45:00',
+          username: 'admin',
+          method: 'PUT',
+          path: '/api/protect/rules/PR-0010',
+          action: 'protect_rule_update',
+          target_type: 'rule',
+          target_id: 'PR-0010',
+          command_id: 'batch-sync-77',
+          detail_summary: 'policy_version=v12,dispatched=2',
+          business_ok: true,
+          critical: true,
+          status: 200,
+          ip: '127.0.0.1',
+          cost_ms: 14,
+        },
+      ]
+      const filtered = allAuditRows.filter(
+        r => (!targetFilter || r.target_id === targetFilter) && (!cmdFilter || r.command_id === cmdFilter),
+      )
+      return ok({ total: filtered.length, list: filtered })
     }
     if (method === 'GET' && path === '/api/protect/policy-syncs') {
       assert.equal(url.searchParams.get('batchId'), 'batch-sync-77')
@@ -835,11 +845,25 @@ try {
   await shot('hosts-detail-operations.png')
   checks.push('bkl-010-020-026-045-host-detail-manual-pause-config-integrity-and-ip-block')
 
-  // 3. BKL-032 / BKL-035 / REV-016 / REV-024: System tabs (upgrade batches, policy sync audit trace, notify test, evidence 120s clock)
+  // 3. BKL-032 / BKL-035 / REV-016 / REV-024: System tabs (upgrade host picker & batches, audit target/command filters + policy sync trace, notify test, evidence 120s clock)
   await page.goto(`${base}/system`)
-  await page.getByRole('button', { name: '查看升级批次', exact: true }).click()
+  await page.getByRole('button', { name: '灰度下发', exact: true }).first().click()
+  const upDlg = page.getByRole('dialog', { name: '灰度下发升级' })
+  await upDlg.locator('.el-select').first().click()
+  await page.getByRole('option', { name: /edge-ubuntu-01/ }).click()
+  await upDlg.getByPlaceholder('Agent ID 列表，逗号或换行分隔').click()
+  await upDlg.getByRole('button', { name: '下发', exact: true }).click()
+  await expect(upDlg).toHaveCount(0)
+  assert.equal(posts.at(-1).path, '/api/upgrade/dispatch')
+  assert.equal(posts.at(-1).body.packageId, 7)
+  assert.deepEqual(posts.at(-1).body.agentIds, ['agent-edge-1'])
   await expect(page.locator('.el-tabs__content')).toContainText('batch-up-01')
   await page.getByRole('tab', { name: '操作审计', exact: true }).click()
+  const auditPane = page.getByRole('tabpanel', { name: '操作审计' })
+  await expect(auditPane.locator('.el-pagination__total')).toContainText(/1/)
+  await auditPane.getByPlaceholder('目标/主机 ID').fill('PR-0010')
+  await auditPane.getByPlaceholder('指令/批次 ID').fill('batch-sync-77')
+  await auditPane.getByRole('button', { name: '筛选', exact: true }).click()
   await page.getByRole('button', { name: '查看同步批次', exact: true }).click()
   const syncDlg = page.getByRole('dialog', { name: '规则变更策略同步批次' })
   await expect(syncDlg).toContainText('batch-sync-77')
@@ -848,7 +872,7 @@ try {
   await expect(syncDlg).toContainText('edge-ubuntu-02')
   await shot('system-audit-sync-batch.png')
   await syncDlg.locator('.el-dialog__headerbtn').click()
-  checks.push('bkl-032-and-bkl-035-upgrade-batches-and-audit-policy-sync-trace')
+  checks.push('bkl-032-and-bkl-035-upgrade-host-picker-batches-and-audit-filters-policy-sync-trace')
 
   await page.getByRole('tab', { name: '告警通道', exact: true }).click()
   await expect(page.locator('.el-tabs__content')).toContainText('AL-20261219-01')

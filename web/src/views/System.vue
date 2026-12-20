@@ -92,8 +92,10 @@
       <el-tab-pane v-if="isAdmin" label="操作审计" name="audit">
         <el-alert v-if="auditWarning" type="error" :title="auditWarning" show-icon :closable="false" style="margin-bottom:12px" />
         <div class="row" style="margin-bottom:12px;display:flex;gap:8px;align-items:center">
-          <el-input v-model="auditFilter.action" size="small" placeholder="动作编码（如 protect_action）" clearable style="width:200px" />
-          <el-select v-model="auditFilter.businessOk" size="small" placeholder="业务结果" clearable style="width:120px">
+          <el-input v-model="auditFilter.action" size="small" placeholder="动作编码（如 protect_action）" clearable style="width:190px" @keyup.enter="searchAudit" />
+          <el-input v-model="auditFilter.targetId" size="small" placeholder="目标/主机 ID" clearable style="width:160px" @keyup.enter="searchAudit" />
+          <el-input v-model="auditFilter.commandId" size="small" placeholder="指令/批次 ID" clearable style="width:160px" @keyup.enter="searchAudit" />
+          <el-select v-model="auditFilter.businessOk" size="small" placeholder="业务结果" clearable style="width:115px">
             <el-option label="成功" :value="true" />
             <el-option label="失败" :value="false" />
           </el-select>
@@ -124,7 +126,7 @@
           <el-table-column prop="ip" label="来源 IP" width="120" />
           <el-table-column prop="cost" label="耗时" width="80" />
         </el-table>
-        <el-pagination v-model:current-page="page" :page-size="20" :total="total" layout="prev, pager, next" style="margin-top:12px" @current-change="loadAudit" />
+        <el-pagination v-model:current-page="page" :page-size="20" :total="total" layout="total, prev, pager, next" style="margin-top:12px" @current-change="loadAudit" />
       </el-tab-pane>
 
       <!-- ============ 合规报表 ============ -->
@@ -245,9 +247,40 @@
     </el-dialog>
 
     <!-- 灰度下发弹窗 -->
-    <el-dialog v-model="dispatchDlg" title="灰度下发升级" width="420px">
-      <p style="margin:0 0 8px;font-size:13px">目标：{{ dispatchPkg?.version }} / {{ dispatchPkg?.platform }}</p>
-      <el-input v-model="dispatchAgents" type="textarea" :rows="4" placeholder="Agent ID 列表，逗号或换行分隔" />
+    <el-dialog v-model="dispatchDlg" title="灰度下发升级" width="520px">
+      <p style="margin:0 0 10px;font-size:13px">目标：<strong>{{ dispatchPkg?.version }}</strong> / <span class="mono">{{ dispatchPkg?.platform }}</span></p>
+      <div style="margin-bottom:10px">
+        <div style="font-size:12px;color:#475569;margin-bottom:4px">选择纳管主机（按平台匹配与在线状态排序）</div>
+        <el-select
+          v-model="dispatchSelectedIds"
+          multiple
+          filterable
+          clearable
+          collapse-tags
+          collapse-tags-tooltip
+          :loading="dispatchHostsLoading"
+          placeholder="搜索主机名 / IP / Agent ID 选择目标主机"
+          style="width:100%"
+        >
+          <el-option
+            v-for="h in dispatchHostOptions"
+            :key="h.agentId"
+            :label="`${h.host} (${h.ip})`"
+            :value="h.agentId"
+          >
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%">
+              <span>{{ h.host }} <span class="hint">{{ h.ip }} · v{{ h.ver }}</span></span>
+              <span style="display:inline-flex;gap:4px;align-items:center">
+                <el-tag size="small" :type="h.connectionStatus === 'online' ? 'success' : 'info'" effect="plain">{{ h.connectionStatus === 'online' ? '在线' : '离线' }}</el-tag>
+                <el-tag v-if="h.platformKey && dispatchPkg?.platform && h.platformKey !== dispatchPkg.platform" size="small" type="warning" effect="plain">平台 {{ h.platformKey }}</el-tag>
+              </span>
+            </div>
+          </el-option>
+        </el-select>
+        <div v-if="dispatchHostsError" class="hint" style="color:#d97706;margin-top:4px">{{ dispatchHostsError }}（仍可在下方手工粘贴 Agent ID）</div>
+      </div>
+      <div style="font-size:12px;color:#475569;margin-bottom:4px">或补充手工输入 Agent ID（可选，逗号或换行分隔）</div>
+      <el-input v-model="dispatchAgents" type="textarea" :rows="3" placeholder="Agent ID 列表，逗号或换行分隔" />
       <template #footer>
         <el-button @click="dispatchDlg = false">取消</el-button>
         <el-button type="primary" :loading="busy" @click="doDispatch">下发</el-button>
@@ -285,17 +318,17 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import UserPanel from '../components/UserPanel.vue'
 import ReportPanel from '../components/ReportPanel.vue'
 import EvidencePanel from '../components/EvidencePanel.vue'
 import ClusterPanel from '../components/ClusterPanel.vue'
 import PlatformHealthPanel from '../components/PlatformHealthPanel.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getUser, fetchUpgradePackages, uploadUpgradePackage, dispatchUpgrade, fetchAgentVersions, fetchUpgradeBatches, fetchUpgradeBatchDetail, fetchAuditLogs, fetchPolicySyncTrace, fetchNotifyChannels, createNotifyChannel, updateNotifyChannel, removeNotifyChannel, testNotifyChannel, fetchNotifyDeliveries, retryNotifyDelivery } from '../api'
+import { getUser, fetchAllHosts, fetchUpgradePackages, uploadUpgradePackage, dispatchUpgrade, fetchAgentVersions, fetchUpgradeBatches, fetchUpgradeBatchDetail, fetchAuditLogs, fetchPolicySyncTrace, fetchNotifyChannels, createNotifyChannel, updateNotifyChannel, removeNotifyChannel, testNotifyChannel, fetchNotifyDeliveries, retryNotifyDelivery } from '../api'
 import { formatAuditAction, formatAuditTarget, formatBusinessOutcome, formatAuditHealthWarning, isCriticalAudit } from '../utils/auditLog'
 import { commandStatusMeta } from '../utils/hostOperations'
-import { formatUpgradeDispatchMessage, upgradeOutcomeMeta } from '../utils/upgradeBatches'
+import { formatUpgradeDispatchMessage, hostPlatformKey, mergeDispatchAgentIds, sortDispatchHosts, upgradeOutcomeMeta } from '../utils/upgradeBatches'
 
 const tab = ref('upgrade')
 const busy = ref(false)
@@ -316,7 +349,17 @@ const upPlatform = ref('linux-amd64')
 const pkgFile = ref(null)
 const dispatchDlg = ref(false)
 const dispatchPkg = ref(null)
+const dispatchSelectedIds = ref([])
+const dispatchHosts = ref([])
+const dispatchHostsLoading = ref(false)
+const dispatchHostsError = ref('')
 const dispatchAgents = ref('')
+const dispatchHostOptions = computed(() =>
+  sortDispatchHosts(dispatchHosts.value, dispatchPkg.value?.platform).map((h) => ({
+    ...h,
+    platformKey: hostPlatformKey(h),
+  })),
+)
 
 const msg = (t, type = 'success') => ElMessage({ message: t, type, duration: 2200 })
 
@@ -363,15 +406,26 @@ function onPkgFile(e) {
     .finally(() => { busy.value = false })
 }
 
-function openDispatch(row) {
+async function openDispatch(row) {
   dispatchPkg.value = row
+  dispatchSelectedIds.value = []
   dispatchAgents.value = ''
+  dispatchHostsError.value = ''
   dispatchDlg.value = true
+  dispatchHostsLoading.value = true
+  try {
+    dispatchHosts.value = (await fetchAllHosts()) || []
+  } catch (e) {
+    dispatchHosts.value = []
+    dispatchHostsError.value = e?.message || '主机列表加载失败'
+  } finally {
+    dispatchHostsLoading.value = false
+  }
 }
 
 async function doDispatch() {
-  const agentIds = dispatchAgents.value.split(/[\n,，\s]+/).filter(Boolean)
-  if (!agentIds.length) return msg('请填写目标 Agent ID', 'warning')
+  const agentIds = mergeDispatchAgentIds(dispatchSelectedIds.value, dispatchAgents.value)
+  if (!agentIds.length) return msg('请选择或填写目标 Agent ID', 'warning')
   busy.value = true
   try {
     const r = await dispatchUpgrade(dispatchPkg.value.id, agentIds)
@@ -389,7 +443,7 @@ async function doDispatch() {
 /* ---- 审计 ---- */
 const auditLogs = ref([])
 const auditWarning = ref(null)
-const auditFilter = ref({ action: '', businessOk: null, criticalOnly: false })
+const auditFilter = ref({ action: '', targetId: '', commandId: '', businessOk: null, criticalOnly: false })
 const page = ref(1)
 const total = ref(0)
 const policyTraceDlg = ref(false)
@@ -414,6 +468,8 @@ async function openPolicySyncTrace(batchId) {
 function buildAuditFilterParams() {
   const f = {}
   if (auditFilter.value.action.trim()) f.action = auditFilter.value.action.trim()
+  if (auditFilter.value.targetId.trim()) f.targetId = auditFilter.value.targetId.trim()
+  if (auditFilter.value.commandId.trim()) f.commandId = auditFilter.value.commandId.trim()
   if (auditFilter.value.businessOk === true || auditFilter.value.businessOk === false) {
     f.businessOk = auditFilter.value.businessOk
   }

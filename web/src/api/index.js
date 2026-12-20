@@ -481,6 +481,7 @@ export async function fetchHosts({ keyword = '', status = '', groupId = null, pa
       rawStatus: Number(h.status ?? 0),
       host: h.hostname,
       ip: h.ip || '—',
+      osType: Number(h.os_type || 0),
       os: OS[h.os_type]?.(h.os_version) || h.os_version || '—',
       arch: h.arch || '—',
       groupId: h.group_id ?? null,
