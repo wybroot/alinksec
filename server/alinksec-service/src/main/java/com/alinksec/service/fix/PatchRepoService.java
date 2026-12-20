@@ -300,11 +300,17 @@ public class PatchRepoService {
         return rows.get(0);
     }
     public Map<String, Object> list(int page, int size, Integer osType, String keyword) {
+        int safePage = Math.max(1, page);
+        int safeSize = Math.max(1, Math.min(size, 100));
+        long offset = com.alinksec.common.web.PageBounds.offset(safePage, safeSize);
         StringBuilder where = new StringBuilder(" WHERE 1=1"); var args = new ArrayList<Object>();
         if (osType != null && osType > 0) { where.append(" AND os_type=?"); args.add(osType); }
         if (keyword != null && !keyword.isBlank()) { where.append(" AND (LOWER(pkg_name) LIKE LOWER(?) OR LOWER(target_version) LIKE LOWER(?))"); args.add("%" + keyword.trim() + "%"); args.add("%" + keyword.trim() + "%"); }
         Long total = jdbc.queryForObject("SELECT count(*) FROM t_patch_package" + where, Long.class, args.toArray());
-        var rows = jdbc.queryForList("SELECT * FROM t_patch_package" + where + " ORDER BY id DESC LIMIT " + Math.min(size, 100) + " OFFSET " + (long) Math.max(page - 1, 0) * Math.min(size, 100), args.toArray());
+        var pageArgs = new ArrayList<Object>(args);
+        pageArgs.add(safeSize);
+        pageArgs.add(offset);
+        var rows = jdbc.queryForList("SELECT * FROM t_patch_package" + where + " ORDER BY id DESC LIMIT ? OFFSET ?", pageArgs.toArray());
         for (var row : rows) row.put("reviews", jdbc.queryForList("SELECT id,cve_id,rule_source_id,rule_digest,patch_digest,reviewed_by,reviewed_at,notes,revoked_by,revoked_at,revocation_note FROM t_patch_review WHERE patch_id=? ORDER BY reviewed_at DESC,id DESC", row.get("id")));
         return Map.of("total", total == null ? 0 : total, "list", rows);
     }
