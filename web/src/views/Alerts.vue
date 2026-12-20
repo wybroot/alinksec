@@ -96,7 +96,8 @@ const jumpToHost = row => {
   const kw = row?.host && row.host !== '—' ? row.host : (row?.agentId || '')
   if (kw && router) router.push({ path: '/hosts', query: { keyword: kw } })
 }
-const tab = ref('all')
+const VALID_TABS = new Set(['all', 'critical', 'high', 'open'])
+const tab = ref(VALID_TABS.has(route.query?.tab) ? route.query.tab : 'all')
 const keyword = ref(typeof route.query?.keyword === 'string' ? route.query.keyword : '')
 const eventType = ref(typeof route.query?.eventType === 'string' ? route.query.eventType : '')
 const agentFilter = ref(typeof route.query?.agentId === 'string' ? route.query.agentId : '')
@@ -113,6 +114,13 @@ watch(() => route.query?.agentId, (nextAgent) => {
   const normalized = typeof nextAgent === 'string' ? nextAgent : ''
   if (normalized !== agentFilter.value) {
     agentFilter.value = normalized
+    changeFilter()
+  }
+})
+watch(() => route.query?.tab, (nextTab) => {
+  const normalized = VALID_TABS.has(nextTab) ? nextTab : 'all'
+  if (normalized !== tab.value) {
+    tab.value = normalized
     changeFilter()
   }
 })

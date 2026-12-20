@@ -9,6 +9,8 @@ import com.alinksec.service.command.CommandService;
 import com.alinksec.service.config.AlinkSecProperties;
 import com.alinksec.service.config.DatabaseDialect;
 import com.alinksec.service.download.AgentDownloadTokenService;
+import com.alinksec.service.fix.PatchRepoService;
+import com.alinksec.service.library.LibraryFiles;
 import com.alinksec.service.protect.PolicyStoreService;
 import com.alinksec.service.protect.ProtectRuleService;
 import com.alinksec.service.query.AlertQueryService;
@@ -422,6 +424,25 @@ class HostCommandVisibilityIntegrationTest {
         var sqliCat = (List<Map<String, Object>>) baselineQuery.templateItems(999999L, "' OR '1'='1", 1).get("list");
         assertEquals(0, sqliCat.size());
         assertEquals(0, baselineQuery.taskAgentItems(999999L, "' OR '1'='1", Boolean.FALSE).size());
+    }
+
+    @Test void patchRepoListClampsNegativeOrZeroSizeAndParameterizesPagination() {
+        String pkgPrefix = prefix + "-pkg";
+        jdbc.update("""
+                INSERT INTO t_patch_package (os_type, pkg_name, target_version, repo_type, filename, sha256, size)
+                VALUES (1, ?, '1.0', 'deb', ?, ?, 128)
+                """, pkgPrefix + "-a", pkgPrefix + "-a.deb", "a".repeat(64));
+        jdbc.update("""
+                INSERT INTO t_patch_package (os_type, pkg_name, target_version, repo_type, filename, sha256, size)
+                VALUES (1, ?, '2.0', 'deb', ?, ?, 256)
+                """, pkgPrefix + "-b", pkgPrefix + "-b.deb", "b".repeat(64));
+
+        var patchRepo = new PatchRepoService(jdbc, props, mock(AgentDownloadTokenService.class), mock(LibraryFiles.class));
+        @SuppressWarnings("unchecked")
+        var clamped = (List<Map<String, Object>>) patchRepo.list(0, -1, 1, pkgPrefix).get("list");
+        assertEquals(1, clamped.size(), "size <= 0 must clamp to 1 instead of returning unlimited rows in SQLite");
+        assertEquals(2L, ((Number) patchRepo.list(1, 10, 1, pkgPrefix).get("total")).longValue());
+        jdbc.update("DELETE FROM t_patch_package WHERE pkg_name LIKE ?", pkgPrefix + "%");
     }
 
     @SuppressWarnings("unchecked")
