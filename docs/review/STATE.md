@@ -1,10 +1,16 @@
 # 当前交接状态
 
-更新日期：2026-12-19。产品文档基线：v0.0.4。
+更新日期：2026-12-29。产品文档基线：v0.0.4。
 
-## 角色与源码基线
+## 当前工作与同步范围
 
-- 2026-12-19 实现 Agent 连续合入 22 个修复/完善批次（PR #78～#99），`main` 最新软件合并基线为 `5b010a3af87a326c7843c64ebdbf41360118df5a`（PR #99，分支 CI [50554617579](https://github.com/wybroot/alinksec/actions/runs/50554617579) 首轮 27/27 通过，合并后 `main` CI [50557370708](https://github.com/wybroot/alinksec/actions/runs/50557370708) 运行中；最新已完成合并后 `main` CI 为 PR #98 `72ba826c` 的 [50554290290](https://github.com/wybroot/alinksec/actions/runs/50554290290) **首轮 27/27 通过**，PR #91～#98 连续 8 个合并后 `main` CI 均首轮 27/27 零重跑通过），本地 `main` 已快进对齐 `origin/main`。
+- 本轮用户委托实现和验证，并指定仅本地验证，CI 额度已用尽。不要推送或触发远端 CI。现场验收、发版和生产部署范围不变。
+- 已核对本地 `main`、`origin/main` 与远端引用，均为 `9d69f637bf4014df7391bfa92dcbda2093063b6e`（PR #100）。相对上次基线 `5b010a3a`，新增补丁仓库分页限制、仪表盘与告警跳转及文档变更。历史合并后 CI [#99](https://github.com/wybroot/alinksec/actions/runs/50557370708) 和 [#100](https://github.com/wybroot/alinksec/actions/runs/50561717221) 已核对 SHA，均首轮 27/27，范围止于各自合并提交。
+- 本机分支 `fix/rev-026-scap-package-targets`（`75469c00e19ecb9c8484e407c2ade1ec11984b34`）补齐 [REV-026](issues/REV-026.md) 候选测试与正式核查的内容包适用性查询。已本地提交，未推送、未合并，其他机器从 `main` 无法恢复本次修改。状态仍为 `VERIFY`。
+- 27 项 REV 中 16 项 `CLOSED`，11 项 `VERIFY`。依各卡验收条件逐项复核。浏览器套件覆盖部分工作流，不能代替命令重试、双库或实际集群证据。[未解决事项](OPEN-ISSUES.md)
+
+## 2026-12-19 合并记录（历史）
+
   - **PR #78**（`REV-016` 通知测试/重试审计边界与测试编号核对 + Ubuntu 24.04 `sudo` Launchpad SHA256 固定）：合入 `5766337a302ba151ee448d499988a16e05d90251`，分支 CI [50347012147](https://github.com/wybroot/alinksec/actions/runs/50347012147) 27/27、合并后 `main` CI [50351317034](https://github.com/wybroot/alinksec/actions/runs/50351317034) 27/27。
   - **PR #79**（`REV-020`／`REV-023` 已有业务结果收敛、迟到 ACK 保留、旧去重账本兼容、中断升级收尾、开放流升级回执重试及 PostgreSQL CI 补入）：合入 `2b63d700c5e0cc12262861e88b332a5805255b1f`，分支 CI [50352779881](https://github.com/wybroot/alinksec/actions/runs/50352779881) 首轮 27/27、合并后 `main` CI [50359173912](https://github.com/wybroot/alinksec/actions/runs/50359173912)（重跑 `BKL-044` arm64 瞬态后）27/27。
   - **PR #80**（`REV-015`／`REV-017`／`REV-018` 移动端逐规则覆盖明细与 Linux 登录日志交付受阻/停滞降级就绪）：合入 `ebfa72f9e50083bc887435bbce99acac5b5444b9`，分支 CI [50359859595](https://github.com/wybroot/alinksec/actions/runs/50359859595) 27/27、合并后 `main` CI [50369980668](https://github.com/wybroot/alinksec/actions/runs/50369980668) 首轮 27/27。
@@ -29,7 +35,7 @@
   - **PR #99**（全服务端动态 SQL 全面参数化加固 `AlertQueryService`/`BaselineQueryService`、告警中心关键词/事件类型筛选与主机↔告警双向跳转、`cluster-ci.py` 镜像检视 502 瞬态重试）：合入 `5b010a3af87a326c7843c64ebdbf41360118df5a`，Fast CI [50554616718](https://github.com/wybroot/alinksec/actions/runs/50554616718) 3/3、分支全量 CI [50554617579](https://github.com/wybroot/alinksec/actions/runs/50554617579) 首轮 27/27、合并后 `main` CI [50557370708](https://github.com/wybroot/alinksec/actions/runs/50557370708) 运行中。
 - 历史基线：BKL-051（PR #76 `34325e82`）、BKL-044 诊断（PR #77 `662ec12f`）、BKL-047（PR #75 `e60505c0`）均保留原始范围。
 
-## 当前结论
+## 2026-12-19 实现交接结论（历史）
 
 - 累计 27 项 REV，16 项已 `CLOSED`，**11 项全部处于 `VERIFY`（0 项 `OPEN`）**，待审查 Agent 按各卡关闭条件独立复核关闭（实现 Agent 不直接关闭 `REV-*`）。 [未解决事项](OPEN-ISSUES.md)
 - 原 4 项 `OPEN` 页面/API 缺陷（`REV-024`～`REV-027`）已由 PR #81 修复并推进至 `VERIFY`；`REV-015`、`REV-016`、`REV-017`、`REV-018`、`REV-020`、`REV-022`、`REV-023` 均已完成缺口补齐并随 PR #78/#79/#80/#82 合入 `main`，状态保持 `VERIFY`。
@@ -63,16 +69,7 @@
 
 ## 下一步
 
-1. 审查 Agent 基于 `main` `5b010a3a`（PR #78～#99，PR #91～#98 连续 8 个合并后 `main` CI 均首轮 27/27 零重跑通过，PR #99 分支 CI [50554617579](https://github.com/wybroot/alinksec/actions/runs/50554617579) 首轮 27/27 通过，含覆盖全部 11/11 `VERIFY` 缺陷及全部新增运维/安全能力的双架构生产 Chromium E2E 证据 `browser-validation-<arch>`）逐项复核并决定关闭 `REV-015`～`REV-027`（11 项 `VERIFY`），以及核对相关 `BKL-*` 能力补齐场景。 [未解决事项](OPEN-ISSUES.md)
+1. 以本地修复分支复核 REV-026，具备 OpenSCAP 时补验真实解析和 SQLite REST 生命周期。其他 10 项按 [未解决事项](OPEN-ISSUES.md) 的单项条件继续复核，保留各项现场边界。
 2. 第 25～27 项现场验收（真机系统适配、规模与长稳压测、真实外部通知机器人与现场安全源/补丁演练）按用户决定延期，第 28 项在当前全新部署范围不适用；后续版本发布与生产部署需等待用户独立指示。 [现场交付条件](../80-发版准备与现场交付.md#现场待验收记录)
 
-## 同步检查
-
-```sh
-git status --short --branch
-git branch --show-current
-git rev-parse HEAD
-git fetch origin
-git rev-list --left-right --count HEAD...origin/main
-git ls-remote origin refs/heads/main
-```
+同步前按 [恢复顺序](README.md#恢复顺序) 核对工作区、当前分支及本地未合并提交。
