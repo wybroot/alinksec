@@ -40,3 +40,28 @@ export function upgradeBlocker(host, pkg) {
   if (host.upgradeContract !== 1) return '未上报升级看护能力'
   return ''
 }
+
+// Preserve the server's order within each rank and never pull the whole fleet.
+export function sortDispatchHosts(hosts, pkg) {
+  const rank = h => upgradeBlocker(h, pkg) ? 2 : h.connectionStatus === 'online' ? 0 : 1
+  return [...hosts].sort((a, b) => rank(a) - rank(b))
+}
+
+export function parseDispatchIds(text) {
+  return [...new Set(String(text || '').split(/[,，\s]+/).filter(Boolean))]
+}
+
+// Host search also matches names, IPs and partial IDs. Only accept exact IDs.
+export async function resolveDispatchHosts(ids, pkg, search) {
+  const hosts = []
+  const errors = []
+  for (const id of ids) {
+    const result = await search(id)
+    const match = result.list.find(h => h.agentId === id)
+    const reason = match ? upgradeBlocker(match, pkg) : '当前范围内未精确匹配'
+    if (reason) errors.push(`${id}（${reason}）`)
+    else hosts.push(match)
+  }
+  if (errors.length) throw new Error('本次未添加，请核对：' + errors.join('、'))
+  return hosts
+}

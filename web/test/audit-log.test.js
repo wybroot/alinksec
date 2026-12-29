@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  auditQuery,
   formatAuditAction,
   formatAuditTarget,
   formatBusinessOutcome,
@@ -55,4 +56,12 @@ test('formatAuditHealthWarning flags write failures and hides when healthy', () 
   )
   assert.equal(isCriticalAudit({ critical: 1 }), true)
   assert.equal(isCriticalAudit({ critical: false }), false)
+})
+
+test('audit filters snapshot exact IDs and retain explicit business failures', () => {
+  const draft = { action: ' protect_action ', targetId: ' host-1 ', commandId: ' cmd-3 ', businessOk: false, criticalOnly: true }
+  const query = auditQuery(draft)
+  draft.targetId = 'new edit'
+  assert.deepEqual(query, { action: 'protect_action', targetId: 'host-1', commandId: 'cmd-3', businessOk: false, critical: true })
+  assert.deepEqual(auditQuery({ action: null, targetId: '  ', commandId: '', businessOk: null, criticalOnly: false }), {})
 })

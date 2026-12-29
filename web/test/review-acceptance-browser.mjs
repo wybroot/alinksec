@@ -43,6 +43,9 @@ const screenshots = []
 const posts = []
 const errors = []
 const unexpected = []
+const auditQueries = []
+let failAudit = false
+let releaseAudit
 
 let enrollmentCreates = 0
 let enrollmentRevoked = false
@@ -346,31 +349,43 @@ try {
     }
     if (method === 'GET' && path === '/api/audit/health') return ok({ healthy: true, writeFailures: 0, criticalWriteFailures: 0 })
     if (method === 'GET' && path === '/api/audit/logs') {
-      return ok({
-        total: 1,
-        list: [
-          {
-            id: 1,
-            created_at: '2026-12-19 09:45:00',
-            username: 'admin',
-            method: 'PUT',
-            path: '/api/protect/rules/PR-0010',
-            action: 'protect_rule_update',
-            target_type: 'rule',
-            target_id: 'PR-0010',
-            command_id: 'batch-sync-77',
-            detail_summary: 'policy_version=v12,dispatched=2',
-            business_ok: true,
-            critical: true,
-            status: 200,
-            ip: '127.0.0.1',
-            cost_ms: 14,
-          },
-        ],
-      })
+      const filters = Object.fromEntries(url.searchParams)
+      auditQueries.push(filters)
+      if (failAudit) {
+        failAudit = false
+        return route.fulfill({ json: { code: 50000, msg: '审计服务暂不可用' } })
+      }
+      if (filters.targetId === 'slow') {
+        await new Promise(resolve => { releaseAudit = resolve })
+      }
+      const allRows = [
+        {
+          id: 1, created_at: '2026-12-19 09:45:00', username: 'admin', method: 'PUT',
+          path: '/api/protect/rules/PR-0010', action: 'protect_rule_update',
+          target_type: 'rule', target_id: 'PR-0010', command_id: 'batch-sync-77',
+          detail_summary: 'policy_version=v12,dispatched=2', business_ok: true,
+          critical: true, status: 200, source_ip: '127.0.0.1', cost_ms: 14,
+        },
+        ...Array.from({ length: 20 }, (_, i) => ({
+          id: 2 + i, username: 'operator', method: 'POST', action: 'protect_action',
+          target_type: 'agent', target_id: 'agent-edge-1', command_id: 'command-' + i,
+          business_ok: false, critical: true, status: 200, error_code: 30001,
+        })),
+      ]
+      const filtered = allRows.filter(r =>
+        (!filters.action || r.action === filters.action) &&
+        (!filters.targetId || r.target_id === filters.targetId) &&
+        (!filters.commandId || r.command_id === filters.commandId) &&
+        (!filters.businessOk || String(r.business_ok) === filters.businessOk) &&
+        (!filters.critical || String(r.critical) === filters.critical))
+      const offset = (Number(filters.page) - 1) * Number(filters.size)
+      return ok({ total: filtered.length, list: filtered.slice(offset, offset + Number(filters.size)) })
     }
     if (method === 'GET' && path === '/api/protect/policy-syncs') {
-      assert.equal(url.searchParams.get('batchId'), 'batch-sync-77')
+      const params = Object.fromEntries(url.searchParams)
+      if (params.cmdId === 'missing') return route.fulfill({ json: { code: 400, msg: '策略同步指令不存在' } })
+      if (params.cmdId) assert.deepEqual(params, { cmdId: 'ps-2' })
+      else assert.deepEqual(params, { batchId: 'batch-sync-77' })
       return ok({
         batchId: 'batch-sync-77',
         policyVersion: 'v12',
@@ -1037,6 +1052,16 @@ try {
   await targetDialog.getByRole('button', { name: /核对目标/ }).click()
   await targetDialog.getByRole('button', { name: '移除' }).click()
   await expect(targetDialog.getByRole('button', { name: /核对目标/ })).toBeDisabled()
+  await targetDialog.getByRole('button', { name: '粘贴 Agent ID' }).click()
+  const pasteField = targetDialog.getByPlaceholder('完整 Agent ID，用逗号或换行分隔')
+  await pasteField.fill('agent-edge-1, agent-edge')
+  await targetDialog.getByRole('button', { name: /核验并添加（2 台/ }).click()
+  await expect(targetDialog).toContainText('未精确匹配')
+  await expect(targetDialog).toContainText('已选 0 台')
+  await pasteField.fill('agent-edge-1，agent-edge-1')
+  await targetDialog.getByRole('button', { name: /核验并添加（1 台/ }).click()
+  await expect(targetDialog).toContainText('已选 1 台')
+  await targetDialog.getByRole('button', { name: '清空选择' }).click()
   await targetDialog.locator('thead .el-checkbox').click()
   await targetDialog.getByRole('button', { name: /核对目标/ }).click()
   await expect(targetDialog).toContainText('确认更新以下 1 台主机')
@@ -1046,6 +1071,64 @@ try {
   await expect(page.locator('.el-tabs__content')).toContainText('升级成功')
   checks.push('bkl-032-upgrade-review-remove-confirm-and-result')
   await page.getByRole('tab', { name: '操作审计', exact: true }).click()
+  const auditPane = page.getByRole('tabpanel', { name: '操作审计' })
+  const auditTarget = auditPane.getByPlaceholder('目标/主机 ID')
+  const auditCommand = auditPane.getByPlaceholder('指令/批次 ID')
+  const auditReset = auditPane.getByRole('button', { name: '重置', exact: true })
+  const auditTotal = auditPane.locator('.audit-total')
+  await expect(auditTotal).toContainText('21')
+  await auditTarget.fill(' PR-0010 ')
+  await auditPane.locator('.btn-next').click()
+  await expect(auditPane).toContainText('command-19')
+  assert.deepEqual(auditQueries.at(-1), { page: '2', size: '20' })
+  await auditCommand.fill(' batch-sync-77 ')
+  await auditCommand.press('Enter')
+  await expect(auditTotal).toHaveText('共 1 条')
+  assert.deepEqual(auditQueries.at(-1), { page: '1', size: '20', targetId: 'PR-0010', commandId: 'batch-sync-77' })
+  await expect(page.locator('.el-message--success')).toHaveCount(0)
+  await shot('audit-filters.png')
+  await auditCommand.fill('batch-sync-7')
+  await auditPane.getByRole('button', { name: '筛选', exact: true }).click()
+  await expect(auditPane).toContainText('没有符合条件')
+  await auditReset.click()
+  await expect(auditTotal).toContainText('21')
+  await auditPane.locator('.el-select').first().click()
+  await page.getByRole('option', { name: /下发防护处置/ }).click()
+  await auditPane.locator('.el-select').last().click()
+  await page.getByRole('option', { name: '失败', exact: true }).click()
+  await auditPane.locator('.el-checkbox').click()
+  await auditPane.getByRole('button', { name: '筛选', exact: true }).click()
+  await expect(auditTotal).toContainText('20')
+  assert.deepEqual(auditQueries.at(-1), { page: '1', size: '20', action: 'protect_action', businessOk: 'false', critical: 'true' })
+  failAudit = true
+  await auditReset.click()
+  await expect(auditPane).toContainText('审计服务暂不可用')
+  await expect(auditPane).not.toContainText('command-1')
+  await auditPane.getByRole('button', { name: '重试查询' }).click()
+  await expect(auditTotal).toContainText('21')
+  await auditTarget.fill('slow')
+  await auditTarget.press('Enter')
+  await expect.poll(() => typeof releaseAudit).toBe('function')
+  await auditTarget.fill('PR-0010')
+  await auditTarget.press('Enter')
+  await expect(auditTotal).toHaveText('共 1 条')
+  const lateAudit = page.waitForResponse(r => r.url().includes('targetId=slow'))
+  releaseAudit()
+  await (await lateAudit).finished()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(auditPane.getByRole('button', { name: '筛选', exact: true })).toBeInViewport()
+  const auditCard = auditPane.locator('.audit-card')
+  await expect(auditCard).toContainText('成功 (200)')
+  await expect(auditCard).toContainText('batch-sync-77')
+  await expect(auditCard.getByRole('button', { name: '查看同步批次' })).toBeInViewport()
+  await shot('audit-mobile.png')
+  await auditCard.getByRole('button', { name: '查看同步批次' }).click()
+  const mobileTrace = page.getByRole('dialog', { name: '规则变更策略同步批次' })
+  await expect(mobileTrace.locator('.audit-card')).toHaveCount(2)
+  await mobileTrace.locator('.el-dialog__headerbtn').click()
+  await expect(mobileTrace).toBeHidden()
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await expect(auditTotal).toHaveText('共 1 条')
   await page.getByRole('button', { name: '查看同步批次', exact: true }).click()
   const syncDlg = page.getByRole('dialog', { name: '规则变更策略同步批次' })
   await expect(syncDlg).toContainText('batch-sync-77')
@@ -1054,7 +1137,20 @@ try {
   await expect(syncDlg).toContainText('edge-ubuntu-02')
   await shot('system-audit-sync-batch.png')
   await syncDlg.locator('.el-dialog__headerbtn').click()
+  await expect(syncDlg).toBeHidden()
+  await auditPane.getByRole('button', { name: '反查策略指令' }).click()
+  const cmd = syncDlg.getByPlaceholder('单台主机的策略同步指令 ID')
+  await cmd.fill(' ps-2 ')
+  await cmd.press('Enter')
+  await expect(syncDlg).toContainText('batch-sync-77')
+  await expect(syncDlg.getByRole('row').filter({ hasText: 'ps-2' })).toContainText('命中')
+  await cmd.fill('missing')
+  await syncDlg.getByRole('button', { name: '反查批次' }).click()
+  await expect(syncDlg).toContainText('策略同步指令不存在')
+  await expect(syncDlg).not.toContainText('batch-sync-77')
+  await syncDlg.locator('.el-dialog__headerbtn').click()
   checks.push('bkl-032-and-bkl-035-upgrade-batches-and-audit-policy-sync-trace')
+  checks.push('audit-filters-pagination-retry-race-and-reverse-lookup')
 
   await page.getByRole('tab', { name: '告警通道', exact: true }).click()
   await expect(page.locator('.el-tabs__content')).toContainText('AL-20261219-01')
