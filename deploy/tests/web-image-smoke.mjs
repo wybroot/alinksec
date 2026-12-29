@@ -51,6 +51,16 @@ for (let attempt = 0; attempt < 60; attempt++) {
 const redirect = await request('/hosts?keyword=ci-smoke', {}, new URL(`http://127.0.0.1:${httpPort}`))
 assert.equal(redirect.status, 308)
 assert.equal(redirect.headers.location, 'https://127.0.0.1:8443/hosts?keyword=ci-smoke')
+// A browser may try HTTP first when the user types only host:8443.
+const plainOnTls = new URL(`http://127.0.0.1:${baseUrl.port || 443}`)
+for (const method of ['GET', 'HEAD']) {
+  const response = await request('/login?from=preview', { method }, plainOnTls)
+  assert.equal(response.status, 308)
+  assert.equal(response.headers.location, 'https://127.0.0.1:8443/login?from=preview')
+}
+const plainWrite = await request('/api/health', { method: 'POST' }, plainOnTls)
+assert.equal(plainWrite.status, 400)
+assert.equal(plainWrite.headers.location, undefined)
 await assert.rejects(request('/api/health', { ca: undefined }),
   error => ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN',
     'DEPTH_ZERO_SELF_SIGNED_CERT'].includes(error.code))
