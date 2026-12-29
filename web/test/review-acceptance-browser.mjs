@@ -871,6 +871,29 @@ try {
   await page.goto(`${base}/hosts`)
   await expect(page.locator('.el-table')).toContainText('sig-20261219')
   await expect(page.locator('.el-table')).toContainText('生产区')
+  // Vue Router #2644. On affected Windows Edge versions a history write
+  // during minimization immediately brings the window back to the front.
+  const hiddenWrites = await page.evaluate(() => {
+    const writes = []
+    const original = History.prototype.replaceState
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    try {
+      History.prototype.replaceState = function (...args) {
+        if (document.visibilityState === 'hidden') writes.push('replaceState')
+        return original.apply(this, args)
+      }
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    } finally {
+      History.prototype.replaceState = original
+      if (descriptor) Object.defineProperty(document, 'visibilityState', descriptor)
+      else delete document.visibilityState
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    return writes
+  })
+  assert.deepEqual(hiddenWrites, [], 'hiding the console must not rewrite history')
+  checks.push('minimize-without-history-write')
   const installer = page.getByRole('dialog', { name: '安装 Agent' })
   for (let attempt = 0; attempt < 2; attempt++) {
     await page.getByRole('button', { name: '+ 安装 Agent' }).click()
