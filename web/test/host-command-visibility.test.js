@@ -141,7 +141,8 @@ test('BKL-026 manual IP block/unblock validation and BKL-035 policy sync audit t
   assert.equal(systemVue.includes('查看同步批次'), true)
   assert.equal(systemVue.includes('fetchPolicySyncTrace'), true)
   assert.equal(systemVue.includes("action: l.action || ''"), true)
-  const loadAuditBlock = systemVue.slice(systemVue.indexOf('async function loadAudit()'), systemVue.indexOf('async function openPolicySyncTrace'))
+  const loadAuditBlock = systemVue.slice(systemVue.indexOf('async function loadAudit('), systemVue.indexOf('function openPolicySyncTrace'))
+  assert.ok(loadAuditBlock.length > 0)
   assert.equal(loadAuditBlock.includes('fetchPolicySyncTrace'), false)
 })
 

@@ -109,3 +109,15 @@ export function formatAuditHealthWarning(health) {
   if (health.lastFailureReason) parts.push(String(health.lastFailureReason))
   return parts.join(' · ')
 }
+
+// Pagination uses a snapshot of the last submitted fields, not live edits.
+export function auditQuery(filter) {
+  const params = {}
+  for (const key of ['action', 'targetId', 'commandId']) {
+    const value = filter[key]?.trim()
+    if (value) params[key] = value
+  }
+  if (typeof filter.businessOk === 'boolean') params.businessOk = filter.businessOk
+  if (filter.criticalOnly) params.critical = true
+  return params
+}

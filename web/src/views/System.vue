@@ -95,17 +95,42 @@
 
       <!-- ============ 操作审计 ============ -->
       <el-tab-pane v-if="isAdmin" label="操作审计" name="audit">
-        <el-alert v-if="auditWarning" type="error" :title="auditWarning" show-icon :closable="false" style="margin-bottom:12px" />
-        <div class="row" style="margin-bottom:12px;display:flex;gap:8px;align-items:center">
-          <el-input v-model="auditFilter.action" size="small" placeholder="动作编码（如 protect_action）" clearable style="width:200px" />
-          <el-select v-model="auditFilter.businessOk" size="small" placeholder="业务结果" clearable style="width:120px">
+        <header class="upgrade-head">
+          <div><h3>操作审计</h3><p>按完整 ID 精确筛选。规则变更记录关联策略同步批次，可用单台主机的同步指令反查。</p></div>
+          <el-button @click="openPolicySyncTrace()">反查策略指令</el-button>
+        </header>
+        <div class="audit-filters">
+          <el-select v-model="auditFilter.action" placeholder="全部动作" aria-label="审计动作" filterable allow-create default-first-option clearable>
+            <el-option v-for="(label, code) in ACTION_LABELS" :key="code" :value="code" :label="label + ' · ' + code" />
+          </el-select>
+          <el-input v-model="auditFilter.targetId" placeholder="目标/主机 ID" clearable @keyup.enter="searchAudit" />
+          <el-input v-model="auditFilter.commandId" placeholder="指令/批次 ID" clearable @keyup.enter="searchAudit" />
+          <el-select v-model="auditFilter.businessOk" placeholder="业务结果" aria-label="业务结果" clearable>
             <el-option label="成功" :value="true" />
             <el-option label="失败" :value="false" />
           </el-select>
-          <el-checkbox v-model="auditFilter.criticalOnly" size="small">仅关键操作</el-checkbox>
-          <el-button type="primary" size="small" @click="searchAudit">筛选</el-button>
+          <el-checkbox v-model="auditFilter.criticalOnly">仅关键操作</el-checkbox>
+          <div><el-button type="primary" @click="searchAudit">筛选</el-button><el-button @click="resetAudit">重置</el-button></div>
         </div>
-        <el-table :data="auditLogs" stripe size="small">
+        <el-alert v-if="auditWarning" type="error" :title="auditWarning" show-icon :closable="false" />
+        <el-alert v-if="auditError" type="error" :title="auditError" :closable="false">
+          <el-button link type="primary" @click="loadAudit()">重试查询</el-button>
+        </el-alert>
+        <section v-else-if="compact" v-loading="auditLoading" class="audit-cards">
+          <p v-if="!auditLoading && !auditLogs.length">没有符合条件的审计记录</p>
+          <article v-for="row in auditLogs" :key="row.id" class="audit-card">
+            <header>
+              <strong>{{ row.actionLabel }}</strong>
+              <el-tag size="small" :type="row.outcome.type">{{ row.outcome.label }}</el-tag>
+            </header>
+            <div>{{ row.username }} · {{ row.time }} <b v-if="row.critical">关键操作</b></div>
+            <div>{{ row.target }}</div>
+            <div v-if="row.commandId !== '—'" class="mono">{{ row.commandId }}</div>
+            <el-button v-if="row.action === 'protect_rule_update' && row.commandId !== '—'" link type="primary" @click="openPolicySyncTrace(row.commandId)">查看同步批次</el-button>
+            <details><summary>请求信息</summary>{{ row.method }} {{ row.path }}<br>来源 IP {{ row.ip }} · {{ row.cost }}</details>
+          </article>
+        </section>
+        <el-table v-else v-loading="auditLoading" :data="auditLogs" stripe size="small" empty-text="没有符合条件的审计记录">
           <el-table-column prop="time" label="时间" width="150" />
           <el-table-column prop="username" label="操作人" width="100" />
           <el-table-column label="动作" min-width="140">
@@ -114,10 +139,10 @@
             </template>
           </el-table-column>
           <el-table-column prop="target" label="目标与摘要" min-width="180" show-overflow-tooltip />
-          <el-table-column prop="commandId" label="关联指令" width="160" show-overflow-tooltip>
+          <el-table-column prop="commandId" label="关联指令 / 批次" width="180" show-overflow-tooltip>
             <template #default="{ row }">
-              <el-button v-if="row.action === 'protect_rule_update' && row.commandId && row.commandId !== '—'" link type="primary" size="small" @click="openPolicySyncTrace(row.commandId)">查看同步批次</el-button>
-              <span v-else>{{ row.commandId }}</span>
+              <div class="mono">{{ row.commandId }}</div>
+              <el-button v-if="row.action === 'protect_rule_update' && row.commandId !== '—'" link type="primary" size="small" @click="openPolicySyncTrace(row.commandId)">查看同步批次</el-button>
             </template>
           </el-table-column>
           <el-table-column prop="path" label="接口" min-width="180" class="mono" show-overflow-tooltip />
@@ -129,7 +154,10 @@
           <el-table-column prop="ip" label="来源 IP" width="120" />
           <el-table-column prop="cost" label="耗时" width="80" />
         </el-table>
-        <el-pagination v-model:current-page="page" :page-size="20" :total="total" layout="prev, pager, next" style="margin-top:12px" @current-change="loadAudit" />
+        <el-pagination v-if="!auditError" class="audit-pages" :current-page="page" :page-size="20" :total="total"
+          :pager-count="5" :small="compact" layout="slot, prev, pager, next" :disabled="auditLoading" @update:current-page="loadAudit">
+          <span class="audit-total">共 {{ total }} 条</span>
+        </el-pagination>
       </el-tab-pane>
 
       <!-- ============ 合规报表 ============ -->
@@ -222,19 +250,33 @@
 
     <!-- 策略同步批次追溯弹窗（BKL-035） -->
     <el-dialog v-model="policyTraceDlg" title="规则变更策略同步批次" width="min(860px, calc(100vw - 24px))">
+      <div v-if="!traceBatch" class="trace-search">
+        <el-input v-model="traceCommand" clearable placeholder="单台主机的策略同步指令 ID" @keyup.enter="lookupTrace" @input="clearTrace" />
+        <el-button type="primary" :disabled="!traceCommand.trim()" :loading="policyTraceLoading" @click="lookupTrace">反查批次</el-button>
+      </div>
       <div v-if="policyTraceLoading" style="padding:12px 0">正在查询策略同步批次…</div>
       <el-alert v-else-if="policyTraceError" type="error" :title="policyTraceError" :closable="false" />
       <template v-else-if="policyTrace">
-        <p style="font-size:12px;color:#475569;margin-top:0">
+        <p style="font-size:12px;color:#475569;margin-top:0;overflow-wrap:anywhere">
           策略版本：<strong>{{ policyTrace.policyVersion || '—' }}</strong> · 批次编号：<span class="mono">{{ policyTrace.batchId || '—' }}</span>
           <span v-if="policyTrace.audit"> · 规则 {{ policyTrace.audit.target_id }} · 操作人 {{ policyTrace.audit.username || '—' }}</span>
         </p>
-        <el-table :data="policyTrace.commands || []" stripe size="small" empty-text="本次规则变更时无在线主机即时下发（离线主机将在上线心跳时自动补同步）">
+        <section v-if="compact" class="audit-cards">
+          <p v-if="!policyTrace.commands?.length">未查到本批次的同步指令记录</p>
+          <article v-for="row in policyTrace.commands" :key="row.cmd_id" class="audit-card">
+            <header><strong>{{ row.hostname || row.agent_id }}</strong>
+              <el-tag size="small" :type="commandStatusMeta(row.status).type">{{ commandStatusMeta(row.status).label }}</el-tag>
+            </header>
+            <div class="mono"><el-tag v-if="row.cmd_id === traceCommand.trim()" size="small">命中</el-tag> {{ row.cmd_id }}</div>
+            <div>下发版本 {{ row.policy_version || '—' }} · {{ row.result_message || '暂无回执说明' }}</div>
+          </article>
+        </section>
+        <el-table v-else :data="policyTrace.commands || []" stripe size="small" empty-text="未查到本批次的同步指令记录">
           <el-table-column label="主机" min-width="140" show-overflow-tooltip>
             <template #default="{ row }">{{ row.hostname || row.agent_id }}</template>
           </el-table-column>
           <el-table-column prop="cmd_id" label="同步指令 ID" min-width="180" show-overflow-tooltip>
-            <template #default="{ row }"><span class="mono">{{ row.cmd_id }}</span></template>
+            <template #default="{ row }"><el-tag v-if="row.cmd_id === traceCommand.trim()" size="small">命中</el-tag> <span class="mono">{{ row.cmd_id }}</span></template>
           </el-table-column>
           <el-table-column prop="policy_version" label="下发版本" width="96" />
           <el-table-column label="指令状态" width="110">
@@ -296,7 +338,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import UserPanel from '../components/UserPanel.vue'
 import ReportPanel from '../components/ReportPanel.vue'
 import EvidencePanel from '../components/EvidencePanel.vue'
@@ -304,7 +346,7 @@ import ClusterPanel from '../components/ClusterPanel.vue'
 import PlatformHealthPanel from '../components/PlatformHealthPanel.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getUser, fetchUpgradePackages, uploadUpgradePackage, fetchAgentVersions, fetchUpgradeBatches, fetchUpgradeBatchDetail, fetchAuditLogs, fetchPolicySyncTrace, fetchNotifyChannels, createNotifyChannel, updateNotifyChannel, removeNotifyChannel, testNotifyChannel, fetchNotifyDeliveries, retryNotifyDelivery } from '../api'
-import { formatAuditAction, formatAuditTarget, formatBusinessOutcome, formatAuditHealthWarning, isCriticalAudit } from '../utils/auditLog'
+import { ACTION_LABELS, auditQuery, formatAuditAction, formatAuditTarget, formatBusinessOutcome, formatAuditHealthWarning, isCriticalAudit } from '../utils/auditLog'
 import { commandStatusMeta } from '../utils/hostOperations'
 import UpgradeTargets from '../components/UpgradeTargets.vue'
 import { upgradeOutcomeMeta } from '../utils/upgradeBatches'
@@ -413,63 +455,106 @@ async function onCreated(batchId) {
 }
 
 /* ---- 审计 ---- */
+const viewport = window.matchMedia('(max-width: 760px)')
+const compact = ref(viewport.matches)
+const updateViewport = () => { compact.value = viewport.matches }
+onBeforeUnmount(() => viewport.removeEventListener('change', updateViewport))
 const auditLogs = ref([])
 const auditWarning = ref(null)
-const auditFilter = ref({ action: '', businessOk: null, criticalOnly: false })
-const page = ref(1)
-const total = ref(0)
+const emptyAuditFilter = () => ({ action: '', targetId: '', commandId: '', businessOk: null, criticalOnly: false })
+const auditFilter = ref(emptyAuditFilter())
+const auditLoading = ref(false), auditError = ref('')
+const page = ref(1), total = ref(0)
+let auditRequest = 0
+let appliedAudit = {}
+
+async function loadAudit(nextPage = page.value) {
+  const request = ++auditRequest
+  auditLoading.value = true
+  auditError.value = ''
+  auditLogs.value = []
+  page.value = nextPage
+  try {
+    const data = await fetchAuditLogs(nextPage, 20, appliedAudit)
+    if (request !== auditRequest) return
+    if (!Array.isArray(data?.list)) throw new Error('审计记录格式异常')
+    total.value = Number(data.total || 0)
+    const lastPage = Math.max(1, Math.ceil(total.value / 20))
+    if (nextPage > lastPage) return loadAudit(lastPage)
+    auditWarning.value = formatAuditHealthWarning(data.health)
+    auditLogs.value = data.list.map(l => ({
+      id: l.id,
+      time: fmtTime(l.created_at),
+      username: l.username || '—',
+      method: l.method,
+      action: l.action || '',
+      actionLabel: formatAuditAction(l),
+      critical: isCriticalAudit(l),
+      target: formatAuditTarget(l),
+      commandId: l.command_id || '—',
+      path: l.path,
+      outcome: formatBusinessOutcome(l),
+      ip: l.source_ip || '—',
+      cost: `${l.cost_ms ?? 0}ms`,
+    }))
+  } catch (e) {
+    if (request === auditRequest) auditError.value = e.message || '审计记录查询失败'
+  } finally {
+    if (request === auditRequest) auditLoading.value = false
+  }
+}
+
+function searchAudit() {
+  appliedAudit = auditQuery(auditFilter.value)
+  return loadAudit(1)
+}
+
+function resetAudit() {
+  auditFilter.value = emptyAuditFilter()
+  return searchAudit()
+}
+
 const policyTraceDlg = ref(false)
 const policyTraceLoading = ref(false)
 const policyTraceError = ref('')
 const policyTrace = ref(null)
+const traceCommand = ref(''), traceBatch = ref('')
+let traceRequest = 0
 
-async function openPolicySyncTrace(batchId) {
-  policyTraceDlg.value = true
-  policyTraceLoading.value = true
+function clearTrace() {
+  ++traceRequest
+  policyTraceLoading.value = false
   policyTraceError.value = ''
   policyTrace.value = null
+}
+
+function openPolicySyncTrace(batchId = '') {
+  clearTrace()
+  traceBatch.value = batchId
+  traceCommand.value = ''
+  policyTraceDlg.value = true
+  if (batchId) lookupTrace()
+}
+
+async function lookupTrace() {
+  const batchId = traceBatch.value
+  const cmdId = traceCommand.value.trim()
+  if ((!batchId && !cmdId) || policyTraceLoading.value) return
+  clearTrace()
+  const request = traceRequest
+  policyTraceLoading.value = true
   try {
-    policyTrace.value = await fetchPolicySyncTrace({ batchId })
+    const result = await fetchPolicySyncTrace({ batchId, cmdId })
+    if (request !== traceRequest) return
+    if ((batchId && result?.batchId !== batchId) || (cmdId && !result?.commands?.some(c => c.cmd_id === cmdId))) {
+      throw new Error('未找到匹配的策略同步记录，请核对编号')
+    }
+    policyTrace.value = result
   } catch (e) {
-    policyTraceError.value = e?.message || '策略同步批次查询失败'
+    if (request === traceRequest) policyTraceError.value = e.message || '策略同步批次查询失败'
   } finally {
-    policyTraceLoading.value = false
+    if (request === traceRequest) policyTraceLoading.value = false
   }
-}
-
-function buildAuditFilterParams() {
-  const f = {}
-  if (auditFilter.value.action.trim()) f.action = auditFilter.value.action.trim()
-  if (auditFilter.value.businessOk === true || auditFilter.value.businessOk === false) {
-    f.businessOk = auditFilter.value.businessOk
-  }
-  if (auditFilter.value.criticalOnly) f.critical = true
-  return f
-}
-
-async function loadAudit() {
-  const data = await fetchAuditLogs(page.value, 20, buildAuditFilterParams())
-  total.value = Number(data?.total || 0)
-  auditWarning.value = formatAuditHealthWarning(data?.health)
-  auditLogs.value = (data?.list || []).map((l) => ({
-    time: fmtTime(l.created_at),
-    username: l.username || '—',
-    method: l.method,
-    action: l.action || '',
-    actionLabel: formatAuditAction(l),
-    critical: isCriticalAudit(l),
-    target: formatAuditTarget(l),
-    commandId: l.command_id || '—',
-    path: l.path,
-    outcome: formatBusinessOutcome(l),
-    ip: l.source_ip || '—',
-    cost: `${l.cost_ms ?? 0}ms`,
-  }))
-}
-
-function searchAudit() {
-  page.value = 1
-  return loadAudit()
 }
 
 const fmtTime = (iso) => {
@@ -536,6 +621,7 @@ function resetAndLoadDeliveries() {
 }
 
 function onTabChange(name) {
+  if (name === 'audit' && isAdmin) loadAudit()
   if (name === 'notify' && isAdmin) {
     loadChannels()
     loadDeliveries()
@@ -618,7 +704,11 @@ async function deleteChannel(row) {
   }
 }
 
-onMounted(() => { loadUpgrade(); if (isAdmin) loadAudit(); loadChannels() })
+onMounted(() => {
+  viewport.addEventListener('change', updateViewport)
+  loadUpgrade()
+  loadChannels()
+})
 </script>
 
 <style scoped>
@@ -631,6 +721,18 @@ onMounted(() => { loadUpgrade(); if (isAdmin) loadAudit(); loadChannels() })
 .upgrade-stats b { display:block; color:#145951; font-size:24px; }
 .upgrade-note { margin:12px 0; }
 @media(max-width:680px){ .upgrade-stats { grid-template-columns:repeat(2,1fr); } }
+.audit-filters { display:grid; grid-template-columns:minmax(180px,1.3fr) repeat(2,minmax(144px,1fr)) 118px auto auto; gap:10px; align-items:center; margin-bottom:14px; }
+.audit-cards { min-height:80px; font-size:13px; color:#526773; }
+.audit-card { display:grid; gap:7px; padding:12px; margin-bottom:10px; border:1px solid #dde8ea; border-radius:8px; line-height:1.55; overflow-wrap:anywhere; }
+.audit-card header { display:flex; gap:6px; align-items:center; justify-content:space-between; flex-wrap:wrap; color:#152b38; }
+.audit-card b { color:#a34819; font-size:12px; }
+.audit-card .el-button { justify-self:start; }
+.audit-card summary { cursor:pointer; }
+.audit-pages,.trace-search { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
+.trace-search .el-input { flex:1 1 210px; }
+@media(max-width:1250px){ .audit-filters { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media(max-width:840px){ .audit-filters { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:500px){ .audit-filters { grid-template-columns:1fr; } }
 .row { flex-wrap: wrap }
 .hint { font-size: 12px; color: #94a3b8 }
 .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px }
