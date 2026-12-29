@@ -86,7 +86,8 @@ public class SqliteDatabaseConfiguration {
                 "db/common/V044__command_dispatch_scheduler.sql",
                 "db/common/V045__data_retention_lifecycle.sql",
                 "db/common/V046__agent_install_ticket.sql",
-                "db/common/V047__enrollment_host_group.sql"
+                "db/common/V047__enrollment_host_group.sql",
+                "db/common/V048__host_samples.sql"
         );
 
         private final AtomicBoolean initialized = new AtomicBoolean();

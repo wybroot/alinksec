@@ -1,27 +1,33 @@
 <template>
   <div>
-    <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon style="margin-bottom:12px" />
-    <div style="display:flex;flex-wrap:wrap;gap:16px;margin-bottom:16px">
-      <div class="chip"><span class="dot" style="background:#dc2626"></span><span class="n">{{ stats.findings30d }}</span><span class="l">近30日检出</span></div>
-      <div class="chip"><span class="dot" style="background:#f59e0b"></span><span class="n">{{ stats.quarantined }}</span><span class="l">已隔离/删除</span></div>
-      <div class="chip" style="background:#fef2f2"><span class="dot" style="background:#dc2626"></span><span class="n" style="color:#dc2626">{{ stats.todo }}</span><span class="l">待处置</span></div>
-      <div class="chip version-chip"><span class="l">特征库版本</span><span class="n">{{ db.version }}</span></div>
-    </div>
-    <div class="grid-2">
+    <el-alert v-if="loadError || tabError" :title="loadError || tabError" type="error" :closable="false" show-icon style="margin-bottom:12px" />
+    <header class="page-intro">
+      <div><h1>病毒查杀</h1><p>核对特征库和主机同步状态，再选择引擎和扫描范围。</p></div>
+      <div class="page-actions">
+        <el-button @click="loadFindings(false)">刷新概况</el-button>
+        <el-button @click="$router.push('/libraries')">安全库管理</el-button>
+        <el-button v-if="canWrite" type="primary" :loading="importing" @click="pickFile">导入特征包</el-button>
+      </div>
+    </header>
+    <section class="panel data-strip">
+      <div><span>待处置</span><b :style="stats.todo > 0 ? 'color:#ba401f' : ''">{{ stats.todo }}</b></div>
+      <div><span>近 30 日检出</span><b>{{ stats.findings30d }}</b></div>
+      <div><span>已隔离或删除</span><b>{{ stats.quarantined }}</b></div>
+      <div><span>在线主机已同步</span><b>{{ db.distribution?.synced ?? '—' }} <small>/ {{ db.distribution?.online ?? '—' }} 台</small></b></div>
+    </section>
+    <div class="grid-2eq">
       <div class="panel">
-        <h4>内置特征库
-          <span v-if="canWrite" style="float:right;display:flex;flex-wrap:wrap;gap:8px">
-            <el-button size="small" plain type="primary" :loading="pushing" @click="pushDb">推送全部 Agent</el-button>
-            <el-button size="small" type="primary" :loading="importing" @click="pickFile">导入特征包</el-button>
-          </span></h4>
-        <el-descriptions :column="2" size="small" border>
-          <el-descriptions-item label="当前版本">{{ db.version }}</el-descriptions-item>
-          <el-descriptions-item label="最近更新">{{ db.updated }}</el-descriptions-item>
-          <el-descriptions-item label="哈希情报">{{ db.hashCount }} 条</el-descriptions-item>
-          <el-descriptions-item label="内部检测规则">{{ db.ruleCount }} 条</el-descriptions-item>
-        </el-descriptions>
-        <p style="font-size:12px;color:#94a3b8;line-height:1.8;margin-top:10px">特征包为 zip（manifest.json + hashes.txt），导入校验通过后自动推送全部 Agent；Agent 限速下载并原子替换，失败沿用本地旧库。</p>
-        <input ref="fileInput" type="file" accept=".zip" style="display:none" @change="onFileChange" />
+        <div class="toolbar">
+          <h4>内置特征库</h4>
+          <el-tag v-if="db.usable != null" :type="db.usable ? 'success' : 'warning'">{{ db.usable ? '有可用特征' : '暂无有效特征' }}</el-tag>
+          <div class="spacer"></div>
+          <el-button v-if="canWrite" size="small" plain :disabled="!db.usable || importing" :loading="pushing" @click="pushDb">推送全部 Agent</el-button>
+        </div>
+        <div class="version">{{ db.version }} <small>{{ db.updated }}</small></div>
+        <p class="counts">哈希 {{ db.hashCount }} 条　内部规则 {{ db.ruleCount }} 条　在线未报版本 {{ db.distribution?.missing ?? '—' }} 台</p>
+        <p v-if="db.usable === false" class="notice">内置扫描暂不可用。请导入可信特征，或选择主机上已就绪的 ClamAV、原生 YARA。</p>
+        <p class="coverage-note">TXT 追加 SHA256（每行一个，最多 4 MiB），ZIP 替换人工特征。有效库变更后自动推送。</p>
+        <input ref="fileInput" type="file" accept=".zip,.txt" hidden @change="onFileChange" />
       </div>
       <div class="panel">
         <h4>发起扫描</h4>
@@ -33,18 +39,7 @@
         <p class="coverage-note">扫描有时间、文件数和读取总量上限。SHA256 检查不超过 500 MiB 的普通文件；内部规则只检查符合规则范围文件的前 2 MiB，不解包压缩档案。符号链接、特殊文件、虚拟文件系统和 Agent 自身工作目录被排除。零检出不代表安全。</p>
       </div>
     </div>
-    <ClamavStatus />
-    <YaraStatus />
-    <div class="panel">
-      <h4>周期病毒检测</h4>
-      <div class="toolbar">
-        <el-switch v-model="realtime.enabled" :disabled="!canWrite || realtime.saving" active-text="启用" />
-        <el-select v-model="realtime.action" :disabled="!canWrite || realtime.saving" style="width:150px"><el-option label="仅告警" value="alert_only" /><el-option label="检出后隔离" value="quarantine" /></el-select>
-        <el-button v-if="canWrite" type="primary" :loading="realtime.saving" @click="saveRealtime">保存周期策略</el-button>
-      </div>
-      <p class="coverage-note">独立于勒索诱饵开关，支持文件事件监控的 Agent 根据原生事件检查新增或修改文件，并周期补查。监听覆盖、积压和中断请查看实时防护页；短暂文件和超出预算的内容可能未检查。策略收到后生效，离线和旧 Agent 不保证已切换。</p>
-    </div>
-    <div class="panel">
+    <div class="panel task-panel">
       <el-tabs v-model="tab" @tab-change="onTabChange">
         <el-tab-pane label="检出处置" name="findings">
           <div class="toolbar">
@@ -55,7 +50,7 @@
             <el-button v-if="canWrite" type="danger" plain :disabled="!canBatch('todo')" @click="act(selIds(), 'delete')">批量删除</el-button>
             <el-button v-if="canWrite" plain :disabled="!selFindings.length || selFindings.length > 32 || selFindings.some(f => f.pending)" @click="act(selIds(), 'whitelist')">批量加白</el-button>
           </div>
-          <el-table :data="findings" stripe @selection-change="s => selFindings = s">
+          <el-table :data="findings" empty-text="当前条件下暂无检出记录" stripe @selection-change="s => selFindings = s">
             <el-table-column type="selection" width="42" />
             <el-table-column label="文件路径" min-width="230">
               <template #default="{ row }">
@@ -103,7 +98,7 @@
         </el-tab-pane>
 
         <el-tab-pane label="扫描任务" name="tasks">
-          <el-table :data="tasks" stripe>
+          <el-table :data="tasks" empty-text="尚无扫描任务" stripe>
             <el-table-column prop="taskNo" label="任务号" width="180"><template #default="{ row }"><span class="mono">{{ row.taskNo }}</span></template></el-table-column>
             <el-table-column prop="name" label="任务名" min-width="160" />
             <el-table-column label="引擎" width="100"><template #default="{ row }">{{ engineLabel(row.engine) }}</template></el-table-column>
@@ -135,7 +130,7 @@
             <div class="spacer"></div>
             <el-button v-if="canWrite" type="primary" plain @click="wlDlg = true">新增白名单</el-button>
           </div>
-          <el-table :data="whitelist" stripe>
+          <el-table :data="whitelist" empty-text="尚未添加白名单" stripe>
             <el-table-column label="类型" width="90">
               <template #default="{ row }"><el-tag size="small" effect="plain" :type="row.type === 'hash' ? 'info' : 'primary'">{{ row.type === 'hash' ? '哈希' : '路径' }}</el-tag></template>
             </el-table-column>
@@ -151,18 +146,29 @@
         </el-tab-pane>
       </el-tabs>
     </div>
+    <div class="panel task-panel">
+      <h4>周期病毒检测</h4>
+      <div class="toolbar">
+        <el-switch v-model="realtime.enabled" :disabled="!canWrite || db.usable == null || realtime.saving" active-text="启用" />
+        <el-select v-model="realtime.action" :disabled="!canWrite || db.usable == null || realtime.saving" style="width:150px"><el-option label="仅告警" value="alert_only" /><el-option label="检出后隔离" value="quarantine" /></el-select>
+        <el-button v-if="canWrite" type="primary" :disabled="db.usable == null" :loading="realtime.saving" @click="saveRealtime">保存周期策略</el-button>
+      </div>
+      <p class="coverage-note">独立于勒索诱饵开关，支持文件事件监控的 Agent 根据原生事件检查新增或修改文件，并周期补查。监听覆盖、积压和中断请查看实时防护页；短暂文件和超出预算的内容可能未检查。策略收到后生效，离线和旧 Agent 不保证已切换。</p>
+    </div>
+    <div class="grid-2eq"><ClamavStatus /><YaraStatus /></div>
   </div>
 
   <!-- 发起扫描对话框 -->
   <el-dialog v-model="scanDlg" :title="'发起' + modeLabel(scanForm.mode) + '扫描'" width="min(560px, calc(100vw - 24px))">
     <el-form label-width="96px">
       <el-form-item label="扫描引擎"><el-select v-model="scanForm.engine" @change="changeEngine" style="width:100%"><el-option label="内置特征库" value="builtin" /><el-option label="ClamAV" value="clamav" /><el-option label="原生 YARA" value="yara" /></el-select></el-form-item>
+      <el-alert v-if="scanForm.engine === 'builtin' && !db.usable" :closable="false" type="warning" title="无可用内置特征或读取失败，请先核对特征库，或切换到已就绪的独立引擎。" />
       <p v-if="scanForm.engine === 'yara'" class="coverage-note">仅可选择原生 YARA 就绪的主机；单文件最多 20 MiB，不解包压缩内容。任务固定每台主机的原生版本及规则源码 SHA256，提交时重新检查状态。</p>
       <p v-if="scanForm.engine === 'clamav'" class="coverage-note">仅可选择 ClamAV 就绪的主机；单文件最多 20 MiB，压缩内容受引擎配置限制。引擎状态在提交时重新检查。</p>
       <el-alert v-if="engineError && scanForm.engine !== 'builtin'" :title="engineError" type="error" :closable="false"><el-button size="small" @click="changeEngine">重试</el-button></el-alert>
       <el-form-item label="目标主机">
         <el-select v-model="scanForm.agentIds" multiple :multiple-limit="500" filterable placeholder="选择主机（可多选）" style="width:100%">
-          <el-option v-for="a in agents" :key="a.id" :label="a.name + '（' + a.ip + '）' + (eligible(a) ? '' : scanForm.engine !== 'builtin' ? ' · ' + engineLabel(scanForm.engine) + ' 未就绪' : ' · 需更新 Agent')" :value="a.id" :disabled="!eligible(a)" />
+          <el-option v-for="a in agents" :key="a.id" :label="a.name + '（' + a.ip + '）' + (eligible(a) ? '' : scanForm.engine !== 'builtin' ? ' · ' + engineLabel(scanForm.engine) + ' 未就绪' : !db.usable ? ' · 无可用特征' : ' · 需更新 Agent')" :value="a.id" :disabled="!eligible(a)" />
         </el-select>
       </el-form-item>
       <el-form-item label="扫描模式">
@@ -182,7 +188,7 @@
     </el-form>
     <template #footer>
       <el-button @click="scanDlg = false">取消</el-button>
-      <el-button type="primary" :loading="scanSubmitting || engineLoading" :disabled="scanForm.engine !== 'builtin' && !!engineError" @click="submitScan">开始扫描</el-button>
+      <el-button type="primary" :loading="scanSubmitting || engineLoading" :disabled="scanForm.engine === 'builtin' ? !db.usable : !!engineError" @click="submitScan">开始扫描</el-button>
     </template>
   </el-dialog>
 
@@ -245,10 +251,11 @@
 import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  fetchVirus, fetchVirusTasks, fetchVirusWhitelist, createVirusTask, virusAct,
-  importVirusDb, pushVirusDb, addVirusWhitelist, removeVirusWhitelist, fetchAgentsForSelect,
+  fetchVirus, fetchVirusStats, fetchVirusTasks, fetchVirusWhitelist, createVirusTask, virusAct,
+  pushVirusDb, addVirusWhitelist, removeVirusWhitelist, fetchAgentsForSelect,
   fetchClamavStatus, fetchYaraStatus, getUser, fetchVirusTaskEvidence, fetchVirusActionHistory, updateVirusRealtime,
 } from '../api'
+import { confirmSignatureImport } from '../utils/signatureImport'
 import ClamavStatus from '../components/ClamavStatus.vue'
 import YaraStatus from '../components/YaraStatus.vue'
 import { yaraIssueLabel } from '../utils/yara'
@@ -258,11 +265,12 @@ import { sevType, sevLabel } from '../utils/format'
 const tab = ref('findings')
 const role = getUser()?.role ?? getUser()?.roleName
 const canWrite = role === 'admin' || role === 'operator'
-const loadError = ref('')
-const realtime = reactive({ enabled: true, action: 'quarantine', saving: false })
+const loadError = ref(''), tabError = ref('')
+const policyLoaded = ref(false)
+const realtime = reactive({ enabled: false, action: 'quarantine', saving: false })
 const detail = reactive({ visible: false, kind: '', loading: false, rows: [], error: '', serial: 0 })
 const db = reactive({ version: '—', updated: '—', hashCount: '—', ruleCount: '—' })
-const stats = reactive({ findings30d: 0, quarantined: 0, todo: 0 })
+const stats = reactive({ findings30d: '—', quarantined: '—', todo: '—' })
 const findings = ref([])
 const findingsPage = ref(1)
 const findingsSize = 20
@@ -279,7 +287,7 @@ const engineReady = ref(new Set())
 const engineLoading = ref(false), engineError = ref('')
 let engineSerial = 0
 const engineLabel = engine => ({ clamav: 'ClamAV', yara: '原生 YARA' }[engine] || '内置特征库')
-const eligible = a => a.virusExecutionContract === 2 && (scanForm.value.engine === 'builtin' || engineReady.value.has(a.id))
+const eligible = a => a.virusExecutionContract === 2 && (scanForm.value.engine === 'builtin' ? db.usable : engineReady.value.has(a.id))
 
 const scanDlg = ref(false)
 const scanSubmitting = ref(false)
@@ -326,16 +334,17 @@ const loadFindings = async (refreshPolicy = true) => {
   const res = await fetchVirus(statusFilter.value, { page: findingsPage.value, size: findingsSize })
   if (gen !== findingsGen) return
   Object.assign(db, res.db)
-  if (statusFilter.value === '' || statusFilter.value == null) Object.assign(stats, res.stats)
+  Object.assign(stats, res.stats)
   findings.value = res.findings
   findingsTotal.value = Number(res.findingsTotal ?? res.findings.length)
   selFindings.value = []
-  if (refreshPolicy === true) {
+  if (refreshPolicy === true || !policyLoaded.value) {
+    policyLoaded.value = true
     realtime.enabled = Number(res.stats.realtime.realtime_enabled) === 1
     realtime.action = res.stats.realtime.realtime_action || 'quarantine'
   }
   loadError.value = ''
-  } catch (e) { if (gen === findingsGen) loadError.value = e?.message || '读取检测数据失败' }
+  } catch (e) { if (gen === findingsGen) { db.usable = null; loadError.value = e?.message || '读取检测数据失败' } }
 }
 
 const onStatusFilterChange = () => {
@@ -360,8 +369,8 @@ const loadTasks = async () => {
     status: Number(t.status),
     createdAt: fmt(t.created_at),
   }))
-  loadError.value = ''
-  } catch (e) { if (gen === tasksGen) loadError.value = e?.message || '读取任务失败' }
+  tabError.value = ''
+  } catch (e) { if (gen === tasksGen) tabError.value = e?.message || '读取任务失败' }
 }
 
 const loadWhitelist = async () => {
@@ -370,10 +379,11 @@ const loadWhitelist = async () => {
   whitelist.value = (list || []).map(w => ({
     id: w.id, type: w.type, value: w.value, remark: w.remark || '', createdAt: fmt(w.created_at),
   }))
-  } catch (e) { loadError.value = e?.message || '读取白名单失败' }
+  } catch (e) { tabError.value = e?.message || '读取白名单失败' }
 }
 
 const onTabChange = (name) => {
+  tabError.value = ''
   if (name === 'tasks') loadTasks()
   else if (name === 'whitelist') loadWhitelist()
   else loadFindings()
@@ -412,7 +422,7 @@ const openScan = async (mode) => {
 
 const submitScan = async () => {
   const form = scanForm.value
-  if (engineLoading.value) return
+  if (engineLoading.value || (form.engine === 'builtin' && !db.usable)) return
   if (form.agentIds.some(id => !agents.value.some(a => a.id === id && eligible(a)))) return ElMessage.warning('目标主机当前不可用，请重新选择')
   if (!form.agentIds.length) return ElMessage({ message: '请选择目标主机', type: 'warning' })
   const paths = form.pathsText.split('\n').map(p => p.trim()).filter(Boolean)
@@ -462,9 +472,11 @@ const onFileChange = async (e) => {
   if (!file) return
   importing.value = true
   try {
-    const res = await importVirusDb(file)
-    msg(`特征库 ${res?.dbVersion || ''} 导入成功：哈希 ${res?.hashCount || 0} 条 / 内部规则 ${res?.ruleCount || 0} 条，已提交推送`)
-    loadFindings()
+    const message = await confirmSignatureImport(file)
+    if (!message) return
+    msg(message)
+    await loadFindings(false)
+    watchDistribution()
   } catch (err) {
     ElMessage({ message: err?.message || '导入失败', type: 'error' })
   } finally {
@@ -472,10 +484,31 @@ const onFileChange = async (e) => {
   }
 }
 
+function watchDistribution() {
+  clearInterval(syncTimer)
+  if (!db.usable) return
+  let updates = 0
+  const timer = syncTimer = setInterval(async () => {
+    if (++updates >= 12) clearInterval(timer)
+    try {
+      const stats = await fetchVirusStats()
+      if (timer !== syncTimer || !stats.distribution) return
+      if (stats.latestDb?.[0]?.db_version !== db.version) {
+        clearInterval(timer)
+        await loadFindings(false)
+        return
+      }
+      db.distribution = stats.distribution
+      if (db.distribution.synced === db.distribution.online) clearInterval(timer)
+    } catch { clearInterval(timer); loadError.value = '同步状态刷新失败，请手动刷新概况' }
+  }, 5000)
+}
+
 const pushDb = async () => {
   pushing.value = true
   try {
     await pushVirusDb()
+    watchDistribution()
     msg('特征库推送指令已下发，Agent 将限速下载并原子替换')
   } catch (e) {
     ElMessage({ message: e?.message || '推送失败', type: 'error' })
@@ -528,7 +561,7 @@ const showDetail = async (kind, id) => {
 }
 const showEvidence = row => showDetail('evidence', row.id)
 const showHistory = row => showDetail('history', row.id)
-let poll
+let poll, syncTimer
 onMounted(() => {
   loadFindings()
   poll = setInterval(() => {
@@ -536,7 +569,7 @@ onMounted(() => {
     if (tab.value === 'findings' && findings.value.some(f => f.pending)) loadFindings(false)
   }, 5000)
 })
-onUnmounted(() => { clearInterval(poll); ++detail.serial; ++engineSerial })
+onUnmounted(() => { clearInterval(poll); clearInterval(syncTimer); ++detail.serial; ++engineSerial })
 </script>
 
 <style scoped>
@@ -545,7 +578,12 @@ onUnmounted(() => { clearInterval(poll); ++detail.serial; ++engineSerial })
 .action-failure { color: #b91c1c; font-size: 12px; }
 .evidence-item { padding: 12px 0; border-bottom: 1px solid #e2e8f0; overflow-wrap: anywhere; }
 .toolbar { flex-wrap: wrap; }
-.version-chip { flex-direction: column; align-items: flex-start; gap: 4px; }
-.version-chip .n { font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.task-panel { margin-bottom:16px; }
+.toolbar h4 { margin:0; }
+.version { overflow-wrap:anywhere; color:#164f4c; font-weight:600; }
+.version small { color:#667c84; font-weight:400; }
+.counts,.notice { font-size:13px; line-height:1.7; margin:8px 0; }
+.notice { color:#a04d0d; }
+.grid-2eq > * { min-width:0; }
 :deep(.el-tag) { white-space: normal; height: auto; min-height: 20px; }
 </style>

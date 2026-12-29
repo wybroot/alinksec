@@ -79,6 +79,17 @@ public class VirusDbService {
         } finally { Files.deleteIfExists(tmp); }
     }
 
+    /** Plain SHA256 lists are additions, never a replacement for reviewed manual rules. */
+    public Map<String, Object> appendHashes(InputStream in, Long importedBy) throws IOException {
+        SignaturePackage candidate;
+        try (in) {
+            candidate = SignaturePackage.plainHashes(in, libraries);
+        }
+        var result = catalog.appendManualHashes(candidate, importedBy);
+        if (Boolean.TRUE.equals(result.get("changed"))) pushToAllAgents();
+        return result;
+    }
+
     public LibraryFiles.Download downloadPackage(String key) throws IOException {
         return files.download("signature", key);
     }

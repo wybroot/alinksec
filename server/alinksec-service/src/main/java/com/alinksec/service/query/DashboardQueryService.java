@@ -31,7 +31,7 @@ public class DashboardQueryService {
         // 主机状态（0待激活 1在线 2离线）
         List<Map<String, Object>> hostRows = jdbc.queryForList("""
                 SELECT status, count(*) AS cnt FROM t_agent
-                WHERE status <> 4 GROUP BY status
+                WHERE deleted=FALSE AND status <> 4 GROUP BY status
                 """);
         long total = 0, online = 0, offline = 0;
         for (var row : hostRows) {
@@ -52,6 +52,13 @@ public class DashboardQueryService {
         hosts.put("protectOn", jdbc.queryForObject(
                 "SELECT count(*) FROM t_agent WHERE status <> 4 AND protect_enabled", Long.class));
         result.put("hosts", hosts);
+        result.put("samples", jdbc.queryForList("""
+                SELECT CAST(s.sampled_at / 60000 AS BIGINT) * 60000 AS sampled_at,
+                       AVG(s.cpu_percent) AS cpu_percent, AVG(s.mem_percent) AS mem_percent
+                FROM t_host_sample s JOIN t_agent a ON a.agent_id=s.agent_id
+                WHERE a.deleted=FALSE AND a.status<>4 AND s.sampled_at>=?
+                GROUP BY CAST(s.sampled_at / 60000 AS BIGINT) ORDER BY 1
+                """, System.currentTimeMillis() - 3600000L));
 
         // 告警
         Map<String, Object> alerts = new HashMap<>();

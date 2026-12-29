@@ -772,9 +772,18 @@ class AgentIdentityLifecycleIntegrationTest {
     private void heartbeat(Stream stream, String agentId) throws Exception {
         String marker = UUID.randomUUID().toString().substring(0, 20);
         stream.requests.onNext(report(agentId).setHeartbeat(RptHeartbeat.newBuilder()
-                .setAgentVersion(marker).setPolicyVersion(policy.currentVersion()).setIdentityContract(1)).build());
+                .setAgentVersion(marker).setCpuUsage(12.5f).setMemUsage(63).setProcessCount(183).setUptimeSec(90061)
+                .setPolicyVersion(policy.currentVersion()).setIdentityContract(1)).build());
         await(() -> marker.equals(jdbc.queryForObject(
                 "SELECT agent_version FROM t_agent WHERE agent_id = ?", String.class, agentId)));
+        String auth = "Bearer " + adminJwt;
+        mvc.perform(get("/api/hosts").param("keyword", agentId).header("Authorization", auth))
+                .andExpect(jsonPath("$.data.list[0].cpu_percent").value(12.5))
+                .andExpect(jsonPath("$.data.list[0].live_process_count").value(183))
+                .andExpect(jsonPath("$.data.list[0].uptime_sec").value(90061))
+                .andExpect(jsonPath("$.data.summary.online").value(1));
+        mvc.perform(get("/api/hosts/" + agentId).header("Authorization", auth))
+                .andExpect(jsonPath("$.data.samples[0].mem_percent").value(63.0));
     }
 
     private static byte[] buildCsrPem(String subjectDn, KeyPair kp) throws Exception {

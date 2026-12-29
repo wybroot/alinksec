@@ -130,7 +130,7 @@ class DocumentedDefaultsTest(unittest.TestCase):
         version = migrations[-1].name.split("__", 1)[0]
         for path in (DATABASE, DEPLOYMENT, CLUSTER, DELIVERY):
             with self.subTest(document=path):
-                self.assert_documented(path, f"当前主线迁移截至 `{version}`")
+                self.assert_documented(path, f"当前源码迁移截至 `{version}`")
         self.assert_documented(DATABASE, f"PostgreSQL 初始 SQL 和 V001～{version} 中")
 
         source_tables = {}

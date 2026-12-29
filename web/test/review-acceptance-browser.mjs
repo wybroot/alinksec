@@ -671,6 +671,14 @@ try {
     }
 
     // Baseline compliance evidence boundary routes (BKL-021)
+    if (method === 'GET' && path === '/api/baseline/tasks') return ok({
+      total: 1, list: [{ id: 76, name: '历史样例', progress: 100, status: 2, agent_count: 1 }],
+    })
+    if (method === 'GET' && path === '/api/baseline/tasks/76/summary') return ok({
+      taskId: 76, task: { id: 76, name: '历史样例', progress: 100, status: 2 },
+      list: [{ hostname: 'history-host', agent_id: 'history', tpl: '历史样例', score: 61 }],
+    })
+    if (method === 'GET' && path === '/api/baseline/tasks/76/category-stats') return ok([])
     if (method === 'GET' && path === '/api/baseline/latest') {
       return ok({
         taskId: 77,
@@ -1083,6 +1091,13 @@ try {
   await expect(page.getByText('Rocky Linux 9.4')).toBeVisible()
   await expect(page.getByText('无匹配模板（需导入适用候选包）')).toBeVisible()
   checks.push('bkl-022-baseline-os-distro-coverage-matrix')
+  await page.getByRole('button', { name: '随版模板目录' }).click()
+  const catalog = page.getByRole('dialog', { name: '随版模板目录' })
+  await catalog.getByPlaceholder('搜索发行版、模板或标准').fill('CentOS 7')
+  await catalog.locator('summary').filter({ hasText: '4 项可核查' }).click()
+  await expect(catalog).toContainText('非完整合规基线')
+  await expect(catalog.getByText(/ICMP 广播回显忽略参数/)).toBeVisible()
+  checks.push('baseline-catalog-centos7')
 
   // 7. REV-025: Baseline upstreams rotated trust config reports 信任配置已变更 instead of 有效
   await page.goto(`${base}/baseline-upstreams`)
@@ -1170,6 +1185,12 @@ try {
 
   // 11. BKL-021: Baseline compliance dialog separates automated vs manual-only evidence boundary
   await page.goto(`${base}/baseline`)
+  await page.getByRole('button', { name: '核查记录' }).click()
+  await page.getByRole('button', { name: '查看结果' }).click()
+  await expect(page.getByText('history-host')).toBeVisible()
+  await page.getByRole('button', { name: '返回最新任务' }).click()
+  await expect(page.getByText('history-host')).toHaveCount(0)
+  checks.push('baseline-history-and-return')
   await page.getByRole('button', { name: '明细', exact: true }).first().click()
   await page.getByRole('button', { name: '等保条款与证据', exact: true }).click()
   const compDlg = page.getByRole('dialog', { name: '等保条款与证据' })

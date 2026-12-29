@@ -204,3 +204,9 @@ test('BKL-028 / BKL-029 queue evictions and workdir budget telemetry surface in 
   assert.equal(withQuarantineCorrupt.tagType, 'danger')
   assert.match(withQuarantineCorrupt.detailText, /隔离对账待人工复核 1 \/ 损坏元数据 1/)
 })
+
+test('host signature receipt summarizes the applied mode and download instead of raw JSON', () => {
+  const message = JSON.stringify({ mode: 'delta', version: 'v3', downloaded_bytes: 3072, content_sha256: '0'.repeat(64) })
+  assert.equal(formatSignatureUpdateStatus({ status: 4, message }), '已完成 · 增量更新 · v3 · 3.0 KiB')
+  assert.match(formatSignatureUpdateStatus({ status: 5, message: '校验失败' }), /校验失败/)
+})

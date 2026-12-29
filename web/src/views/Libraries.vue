@@ -1,13 +1,15 @@
 <template>
   <div>
-    <div class="panel">
-      <div class="toolbar">
-        <h4>安全库管理</h4>
-        <div class="spacer"></div>
+    <div class="page-intro">
+      <div><h1>安全库管理</h1><p>管理病毒特征、漏洞规则和同步来源，复核每次更新的依据。</p></div>
+      <div class="page-actions">
         <el-button :loading="loading" @click="load">刷新</el-button>
         <el-button v-if="canImport" type="primary" :loading="uploading" @click="signatureInput.click()">导入病毒特征库</el-button>
         <el-button v-if="canImport" type="primary" plain :loading="uploading" @click="cveInput.click()">导入漏洞库</el-button>
       </div>
+    </div>
+    <div class="panel">
+      <div class="toolbar"><strong>当前有效库</strong><div class="spacer"></div><el-button link type="primary" @click="$router.push('/virus')">查看主机同步情况 →</el-button></div>
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
       <el-descriptions v-if="!error" :column="compact ? 1 : 2" :label-width="compact ? 110 : undefined" border style="margin-top:12px">
         <el-descriptions-item label="病毒库版本">{{ state.signature?.db_version || '尚无可用特征库' }}</el-descriptions-item>
@@ -18,13 +20,14 @@
         <el-descriptions-item label="存储方式">{{ state.storage === 's3' ? '对象存储' : '本地持久化存储' }}</el-descriptions-item>
         <el-descriptions-item label="病毒库发布时间">{{ date(state.signature?.imported_at) }}</el-descriptions-item>
       </el-descriptions>
+      <p class="hint">病毒特征支持 TXT 追加 SHA256（每行一个，最多 4 MiB）或 ZIP 替换人工特征。有效库变更会自动推送。</p>
       <p v-if="!error" class="hint">支持增量更新且基库一致的 Agent 优先下载差量；基库不符或差量失败时回退完整包，校验失败保留旧库。旧 Agent 使用全量包。此处仅指内置哈希及内部规则库，ClamAV 与原生 YARA 沿用各自的本机配置。</p>
       <el-alert v-if="!loading && !error && (!state.signature?.db_version || Number(state.signature?.hash_count || 0) + Number(state.signature?.rule_count || 0) === 0)" title="当前有效病毒特征为空，缺少病毒识别依据；零特征不代表主机安全。请导入基础特征库或启用有效来源。" type="warning" :closable="false" show-icon style="margin-top:12px" />
       <p class="hint">人工导入与远端同步可同时使用。来源信任等级和优先级决定采用顺序；未配置策略时人工来源优先。远端不可用时继续使用已有库。</p>
       <p class="hint">漏洞信息只有包含适用的软件和版本条件，才能参与资产比对。补丁包继续在漏洞修复流程中按需使用。</p>
       <el-alert v-if="state.unattributedCveCount" type="warning" :closable="false" :title="`${state.unattributedCveCount} 条历史漏洞缺少入库来源记录，请重新导入并扫描；旧依据保持未知`" style="margin-bottom:12px" />
       <el-button @click="showRules = true; loadRules()">查看漏洞规则依据</el-button>
-      <input ref="signatureInput" type="file" accept=".zip" hidden @change="importFile($event, 'signature')" />
+      <input ref="signatureInput" type="file" accept=".zip,.txt" hidden @change="importFile($event, 'signature')" />
       <input ref="cveInput" type="file" accept=".json" hidden @change="importFile($event, 'cve')" />
     </div>
     <div v-if="showRules" class="panel" style="margin-top:16px">
@@ -242,9 +245,10 @@
 </template>
 
 <script setup>
+import { confirmSignatureImport } from '../utils/signatureImport'
 import { onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { fetchLibraries, fetchLibraryCves, fetchLibraryDeclarations, decideLibraryCve, retireLibrarySource, fetchLibraryGovernance, synchronizeLibrary, updateLibrarySchedule, resetLibrarySchedule, fetchLibraryRuns, fetchVendorAdvisories, fetchVendorAdvisory, downloadVendorAdvisory, fetchOpenCtiIndicators, fetchOpenCtiIndicator, importCveLibrary, importVirusDb, getUser } from '../api'
+import { fetchLibraries, fetchLibraryCves, fetchLibraryDeclarations, decideLibraryCve, retireLibrarySource, fetchLibraryGovernance, synchronizeLibrary, updateLibrarySchedule, resetLibrarySchedule, fetchLibraryRuns, fetchVendorAdvisories, fetchVendorAdvisory, downloadVendorAdvisory, fetchOpenCtiIndicators, fetchOpenCtiIndicator, importCveLibrary,  getUser } from '../api'
 import VulnerabilityEvidence from '../components/VulnerabilityEvidence.vue'
 import SourceTrust from '../components/SourceTrust.vue'
 
@@ -420,9 +424,14 @@ async function importFile(event, kind) {
   if (!file) return
   uploading.value = true
   try {
-    if (kind === 'signature') await importVirusDb(file)
-    else await importCveLibrary(file)
-    ElMessage.success('安全库已导入')
+    if (kind === 'signature') {
+      const message = await confirmSignatureImport(file)
+      if (!message) return
+      ElMessage.success(message)
+    } else {
+      await importCveLibrary(file)
+      ElMessage.success('漏洞库已导入')
+    }
     await load()
   } catch (e) { ElMessage.error(e.message) }
   finally { uploading.value = false; event.target.value = '' }

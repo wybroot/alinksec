@@ -137,6 +137,11 @@ public class BaselineController {
         return ApiResult.ok(query.taskCategoryStats(id));
     }
 
+    @GetMapping("/tasks/{id}/summary")
+    public ApiResult<Map<String, Object>> taskSummary(@PathVariable long id) {
+        return ApiResult.ok(query.taskRows(id));
+    }
+
     @GetMapping("/latest")
     public ApiResult<Map<String, Object>> latest() {
         return ApiResult.ok(query.latestTaskRows());

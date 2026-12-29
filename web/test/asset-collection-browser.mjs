@@ -102,13 +102,22 @@ try{
  phase=structuredClone(fixture.phases.at(-1))
  phase.responses[base].data.collections=[]
  await page.reload();await page.getByRole('button',{name:'详情',exact:true}).click()
- await expect(page.locator('.el-drawer').getByText('暂无可用记录；不能据此判断资产为空',{exact:true})).toHaveCount(5)
+ const accounts = page.locator('[data-block="accounts"]')
+ const account = phase.responses[base+'/accounts'].data[0]
+ assert.equal(account.name,'fresh-account')
+ await expect(accounts.getByRole('cell',{name:account.name,exact:true})).toBeVisible()
+ await accounts.getByText(/仅看高风险账户/).click()
+ await expect(accounts.getByRole('cell',{name:account.name,exact:true})).toHaveCount(0)
+ for(const section of ['containers','processes','ports','disks']) {
+  await expect(page.locator('[data-block="'+section+'"]').getByText('暂无可用记录；不能据此判断资产为空',{exact:true})).toBeVisible()
+ }
  checks.push('unknown-coverage-empty')
  delete phase.responses[base+'/disks']
  // This one read error is intentional; all other unexpected requests still fail.
  const expectedFailure=base+'/disks'
  await page.reload();await page.getByRole('button',{name:'详情',exact:true}).click()
- await expect(page.getByText('主机资产加载失败；当前空白不代表主机没有资产',{exact:true})).toBeVisible()
+ await expect(page.getByText('磁盘读取失败，其他资产仍可查看。请刷新资产重试。',{exact:true})).toBeVisible()
+ await expect(accounts.getByRole('cell',{name:account.name,exact:true})).toBeVisible()
  assert.deepEqual(unexpected.splice(0),['GET '+expectedFailure])
  checks.push('disk-read-failure')
  assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[])

@@ -58,6 +58,23 @@ class LibraryGovernanceIntegrationTest {
     String digest(String source) { return String.valueOf(catalog.declarations(cve).stream().filter(row->source.equals(row.get("source_id"))).findFirst().orElseThrow().get("documentDigest")); }
     SignaturePackage hashes(String hash) { return new SignaturePackage("",Map.of(hash,SignaturePackage.checkedHash(hash,"Fixture."+root.getFileName(),3)),List.of()); }
     Map<String,Object> latest() { return jdbc.queryForMap("SELECT * FROM t_virus_db ORDER BY id DESC LIMIT 1"); }
+    @Test void appendingPlainHashesPreservesReviewedManualNames() throws Exception {
+        String known = "af".repeat(32), added = "bf".repeat(32);
+        var existing = hashes(known);
+        var list = SignaturePackage.plainHashes(new ByteArrayInputStream((known + "\n" + added).getBytes()), props);
+        tx.executeWithoutResult(status -> {
+            try {
+                catalog.signatures("manual", existing, true, actor);
+                var result = catalog.appendManualHashes(list, actor);
+                assertEquals(true, result.get("changed"));
+                assertEquals(existing.hashes().get(known).name(), jdbc.queryForObject(
+                        "SELECT name FROM t_security_hash WHERE source_id='manual' AND sha256=?", String.class, known));
+                assertEquals(false, catalog.appendManualHashes(list, actor).get("changed"));
+                status.setRollbackOnly();
+            } catch (IOException e) { throw new UncheckedIOException(e); }
+        });
+    }
+
     @Test void selectedWithdrawalKeepsPriorityAndRequiresExplicitLocalReinstatementAfterRefresh() {
         String a=source("a"),z=source("z");
         catalog.cves(z,List.of(document("Lower priority")),actor); catalog.cves(a,List.of(document("Original declaration")),actor);

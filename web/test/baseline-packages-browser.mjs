@@ -79,6 +79,8 @@ try {
     if(path==='/api/baseline/packages'&&method==='GET')return ok(Object.values(details).map(summary))
     if(path==='/api/baseline/templates')return ok(fixtures.templates.map(template=>({...template,enabled:template.package_id?details[template.package_id]?.status==='published':template.enabled})))
     if(path==='/api/hosts')return ok(url.searchParams.get('page')==='2'?fixtures.hostsPage2:fixtures.hosts)
+    if(path==='/api/baseline/os-matrix')return ok({published_templates:1,covered_hosts:1,total_hosts:2,uncovered_hosts:1})
+    if(path==='/api/baseline/tasks/999/summary')return ok(fixtures.platforms.linux.errorLatest)
     if(path==='/api/baseline/latest')return ok(showErrors ? fixtures.platforms.linux.errorLatest : {list:[],total:0})
     const errorTask=fixtures.platforms.linux.errorLatest.taskId
     if(path===`/api/baseline/tasks/${errorTask}/category-stats`)return ok(fixtures.platforms.linux.errorCategories)

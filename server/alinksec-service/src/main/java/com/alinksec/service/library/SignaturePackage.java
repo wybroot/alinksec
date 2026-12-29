@@ -70,6 +70,27 @@ public record SignaturePackage(String version, Map<String, Hash> hashes, List<Js
         if (manifest.has("rule_count") && manifest.path("rule_count").asInt(-1) != rules.size()) throw new IllegalArgumentException("rule_count 与有效规则数不一致");
         return new SignaturePackage(version, hashes, rules);
     }
+    public static SignaturePackage plainHashes(InputStream input, LibraryProperties props) throws IOException {
+        byte[] data = readBounded(input, Math.min(4L << 20, props.getMaxDownloadBytes()));
+        Map<String, Hash> hashes = new TreeMap<>();
+        var pattern = java.util.regex.Pattern.compile("[0-9a-fA-F]{64}");
+        try (var reader = new BufferedReader(new InputStreamReader(new ByteArrayInputStream(data), StandardCharsets.UTF_8))) {
+            String line;
+            int number = 0;
+            while ((line = readLine(reader)) != null) {
+                number++;
+                line = line.strip();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                if (!pattern.matcher(line).matches()) throw new IllegalArgumentException("第 " + number + " 行应为一条 SHA256");
+                var hash = checkedHash(line, "Malware.KnownHash", 4);
+                hashes.put(hash.sha256(), hash);
+                if (hashes.size() > props.getMaxHashes()) throw new IllegalArgumentException("哈希库超过容量上限");
+            }
+        }
+        if (hashes.isEmpty()) throw new IllegalArgumentException("清单中没有 SHA256");
+        return new SignaturePackage("", hashes, List.of());
+    }
+
     public static Map<String, Hash> readHashes(InputStream input, int max) throws IOException {
         Map<String, Hash> hashes = new TreeMap<>();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {

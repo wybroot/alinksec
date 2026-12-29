@@ -214,11 +214,21 @@ public class BaselineQueryService {
     /** 最新任务按主机汇总（含严重度分布），供基线页首屏 */
     public Map<String, Object> latestTaskRows() {
         List<Map<String, Object>> tasks = jdbc.queryForList(
-                "SELECT id, task_no, name, template_ids FROM t_baseline_task ORDER BY id DESC LIMIT 1");
+                "SELECT id, task_no, name, status, progress FROM t_baseline_task ORDER BY id DESC LIMIT 1");
         if (tasks.isEmpty()) {
             return Map.of("list", List.of(), "total", 0);
         }
-        long taskId = ((Number) tasks.get(0).get("id")).longValue();
+        return taskRows(tasks.get(0));
+    }
+
+    public Map<String, Object> taskRows(long taskId) {
+        var tasks = jdbc.queryForList("SELECT id, task_no, name, status, progress FROM t_baseline_task WHERE id=?", taskId);
+        if (tasks.isEmpty()) throw new IllegalArgumentException("核查任务不存在");
+        return taskRows(tasks.get(0));
+    }
+
+    private Map<String, Object> taskRows(Map<String, Object> task) {
+        long taskId = ((Number) task.get("id")).longValue();
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT s.agent_id, a.hostname, t.name AS tpl, s.total, s.passed_count, s.failed_count,s.error_count,s.legacy_count,
                        s.score, s.checked_at,
@@ -238,6 +248,7 @@ public class BaselineQueryService {
                 """, taskId);
         Map<String, Object> result = new HashMap<>();
         result.put("taskId", taskId);
+        result.put("task", task);
         result.put("list", rows);
         result.put("total", rows.size());
         return result;

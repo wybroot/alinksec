@@ -99,6 +99,15 @@ public class VirusQueryService {
                 "SELECT count(*) FROM t_virus_finding WHERE status IN (1,2)", Long.class));
         result.put("todo",jdbc.queryForObject("SELECT count(*) FROM t_virus_finding WHERE status=0",Long.class));
         result.put("realtime",jdbc.queryForMap("SELECT realtime_enabled,realtime_action,revision FROM t_virus_state WHERE id=1"));
+        result.put("distribution", jdbc.queryForMap("""
+                SELECT count(*) AS total,
+                       count(CASE WHEN a.status=1 THEN 1 END) AS online,
+                       count(CASE WHEN a.status=1 AND d.db_version=a.virus_db_version
+                                       AND d.hash_count+d.rule_count>0 THEN 1 END) AS synced,
+                       count(CASE WHEN a.status=1 AND COALESCE(a.virus_db_version,'')='' THEN 1 END) AS missing
+                FROM t_agent a LEFT JOIN t_virus_db d ON d.id=(SELECT max(id) FROM t_virus_db)
+                WHERE a.deleted=FALSE AND a.status<>4
+                """));
         result.put("latestDb", jdbc.queryForList("""
                 SELECT db_version, hash_count, rule_count, imported_at
                 FROM t_virus_db ORDER BY id DESC LIMIT 1

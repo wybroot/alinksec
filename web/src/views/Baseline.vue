@@ -1,21 +1,51 @@
 <template>
   <div class="baseline-page">
-    <div class="grid-2">
-      <div class="panel"><h4>基线核查 · 自动检查得分</h4><div ref="scoreEl" class="chart"></div></div>
-      <div class="panel"><h4>各检查领域通过率</h4><div ref="catEl" class="chart"></div></div>
-    </div>
+    <header class="page-intro">
+      <div><h1>基线核查</h1><p>模板覆盖说明系统版本匹配，实际检查结论以主机回报为准。</p></div>
+      <div class="page-actions">
+        <el-button :loading="loading" @click="refresh">刷新</el-button>
+        <el-button @click="$router.push('/baseline-templates')">基线模板</el-button>
+        <el-button v-if="canWriteFix()" type="primary" @click="openCreate">+ 发起核查</el-button>
+      </div>
+    </header>
+    <el-alert v-if="matrixError" type="error" :closable="false" :title="matrixError" />
+    <section class="panel data-strip">
+      <div><span>已发布模板</span><b>{{ matrix?.published_templates ?? '—' }}</b></div>
+      <div><span>纳管主机</span><b>{{ matrix?.total_hosts ?? '—' }}</b></div>
+      <div><span>有适用模板</span><b style="color:#08796e">{{ matrix?.covered_hosts ?? '—' }}</b></div>
+      <div><span>未覆盖主机</span><b :style="matrix?.uncovered_hosts ? 'color:#b45309' : ''">{{ matrix?.uncovered_hosts ?? '—' }}</b></div>
+    </section>
+    <section v-if="matrix && (!matrix.published_templates || matrix.uncovered_hosts)" class="panel uncovered">
+      <h4>{{ matrix.published_templates ? '部分系统尚未覆盖' : '尚无可用的已发布模板' }}</h4>
+      <div class="page-actions">
+        <el-tag v-for="row in uncoveredSystems.slice(0, 8)" :key="row.os_type + ':' + row.os_version" type="warning" effect="plain">{{ row.os_version || '未知版本' }} · {{ row.uncovered_hosts }} 台</el-tag>
+        <span v-if="uncoveredSystems.length > 8">另有 {{ uncoveredSystems.length - 8 }} 种系统版本</span>
+      </div>
+      <p>管理员可在「基线模板」的随版目录选择对应系统，导入候选版本，审核并在测试主机上核查通过后发布。</p>
+    </section>
     <div class="panel">
       <div class="toolbar">
-        <el-button type="primary" @click="openCreate">+ 发起核查</el-button>
-        <el-button plain @click="$router.push('/baseline-templates')">基线模板</el-button>
-        <el-button plain @click="$router.push('/scap')">XCCDF / OVAL 核查</el-button>
-        <el-button plain @click="openPatchRepo">离线补丁仓库</el-button>
+        <strong>{{ selectedId ? '所选任务' : '最新任务' }}{{ task ? ' · ' + (task.name || task.task_no) : '' }}</strong>
+        <el-tag v-if="task" effect="plain">{{ statusText(task.status) }} · {{ task.progress ?? 0 }}%</el-tag>
         <div class="spacer"></div>
-        <span style="font-size:12px;color:#94a3b8">{{ lastSummary }}</span>
+        <el-button v-if="selectedId" @click="selectTask(null)">返回最新任务</el-button>
+        <el-button @click="showHistory">核查记录</el-button>
       </div>
-      <el-table :data="rows" stripe>
+      <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" />
+      <div v-else-if="rows.length">
+        <p>{{ lastSummary }}</p>
+        <div class="results">
+          <div>平均自动检查得分 <b>{{ avgScore ?? '—' }}</b></div>
+          <div v-for="c in catStats" :key="c.category">
+            {{ c.category }} <b>{{ c.total && !Number(c.legacy) ? Math.round(c.passed * 100 / c.total) + '%' : '—' }}</b>
+            <small>通过 {{ c.passed }}/{{ c.total }} · 异常 {{ c.errors ?? 0 }}</small>
+          </div>
+        </div>
+      </div>
+      <el-empty v-else :image-size="68" :description="loading ? '正在读取核查结果' : task ? '此任务尚无主机回报，可从核查记录查看其他任务' : '暂无核查记录，发布适用模板后即可发起核查'" />
+      <el-table v-if="rows.length" :data="rows" stripe>
         <el-table-column prop="host" label="主机" width="170" />
-        <el-table-column prop="tpl" label="模板" width="220" />
+        <el-table-column prop="tpl" label="核查任务" width="220" />
         <el-table-column label="自动检查通过率" width="200">
           <template #default="{ row }"><span v-if="row.legacy" style="color:#b45309">旧结果待重新核查</span><el-progress v-else :percentage="row.rate" :stroke-width="8" :color="row.rate > 80 ? '#16a34a' : row.rate > 60 ? '#f59e0b' : '#dc2626'" /></template>
         </el-table-column>
@@ -24,18 +54,32 @@
         </el-table-column>
         <el-table-column label="异常 / 旧结果" width="120"><template #default="{ row }">{{ row.errors }} / {{ row.legacy }}</template></el-table-column>
         <el-table-column prop="time" label="核查时间" width="150" />
-        <el-table-column label="操作" fixed="right">
+        <el-table-column label="操作" fixed="right" width="132">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="viewDetail(row)">明细</el-button>
-            <el-button link type="warning" size="small" @click="viewDetail(row, true)">修复不合规项</el-button>
+            <el-button v-if="canWriteFix()" link type="warning" size="small" @click="viewDetail(row, true)">修复不合规项</el-button>
           </template>
         </el-table-column>
       </el-table>
     </div>
 
-    <div class="toolbar" style="margin-top:0">
+    <div class="toolbar" style="margin-top:16px">
+      <el-button plain @click="$router.push('/scap')">XCCDF / OVAL 核查</el-button>
+      <el-button plain @click="openPatchRepo">离线补丁仓库</el-button>
       <el-button plain @click="openFixTasks">修复任务记录</el-button>
     </div>
+
+    <el-dialog v-model="history.visible" title="核查记录" width="min(880px, calc(100vw - 24px))">
+      <el-alert v-if="history.error" type="error" :title="history.error" :closable="false" />
+      <el-table v-loading="history.loading" :data="history.list" empty-text="暂无任务">
+        <el-table-column label="核查任务" min-width="210"><template #default="{row}">{{ row.name }}<p>{{ row.task_no }}</p></template></el-table-column>
+        <el-table-column label="状态" width="135"><template #default="{row}">{{ statusText(row.status) }} · {{ row.progress ?? 0 }}%</template></el-table-column>
+        <el-table-column prop="agent_count" label="已回报主机" width="112" />
+        <el-table-column label="发起时间" width="130"><template #default="{row}">{{ fmtTime(row.created_at) }}</template></el-table-column>
+        <el-table-column label="操作" width="96" fixed="right"><template #default="{row}"><el-button type="primary" link @click="selectTask(row.id)">查看结果</el-button></template></el-table-column>
+      </el-table>
+      <el-pagination v-if="history.total > 10" layout="prev,pager,next" :page-size="10" :total="history.total" :current-page="history.page" :disabled="history.loading" @current-change="loadHistory" />
+    </el-dialog>
 
     <!-- 发起核查 -->
     <el-dialog v-model="dlg.visible" title="发起基线核查" width="min(640px, calc(100vw - 32px))">
@@ -271,21 +315,22 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import * as echarts from 'echarts'
+import { parseTimestamp } from '../utils/hostTelemetry'
 import {
-  fetchPatchReviewContext, reviewPatch, revokePatchReview, createBaselineTask, createFixTask, fetchBaseline, fetchBaselineCategoryStats, approveFixTask, fetchPatches, importPatch,
+  fetchPatchReviewContext, reviewPatch, revokePatchReview, createBaselineTask, createFixTask, fetchBaselineSummary, fetchBaselineTasks, fetchBaselineOsMatrix, fetchBaselineCategoryStats, approveFixTask, fetchPatches, importPatch,
   fetchBaselineTaskDetail, fetchBaselineTemplates, fetchBaselineCoverage, fetchFixTaskRecords, fetchFixTasks, fetchAllHosts, cancelFixTask, getUser,
 } from '../api'
-import { useChart } from '../composables/useChart'
+
 import BaselineCompliance from '../components/BaselineCompliance.vue'
 import { fixTaskStatusDisplay, fixRecordStageDisplay } from '../utils/fixStatus'
 const complianceVisible = ref(false)
 
 const fmtTime = (iso) => {
   if (!iso) return '—'
-  const d = new Date(iso)
+  const d = parseTimestamp(iso)
+  if (!d) return '—'
   const p = (x) => String(x).padStart(2, '0')
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
@@ -302,6 +347,8 @@ const dlg = reactive({ visible: false, loading: false, name: '', automatic: true
 
 async function openCreate() {
   dlg.visible = true
+  templates.value = []
+  hosts.value = []
   dlg.name = ''
   dlg.automatic = true
   dlg.templateIds = []
@@ -324,10 +371,10 @@ async function submit() {
     const coverage = await fetchBaselineCoverage(dlg.agentIds, selected)
     const uncovered = coverage.filter((row) => !row.covered)
     if (uncovered.length) throw new Error(`以下主机没有适用模板：${uncovered.map((row) => row.agent_id).join('、')}。请先在基线模板页发布相应系统的模板。`)
-    await createBaselineTask(dlg.agentIds, selected, dlg.name || null)
+    const result = await createBaselineTask(dlg.agentIds, selected, dlg.name || null)
     dlg.visible = false
     msg(`核查任务已下发：${dlg.agentIds.length} 台主机`)
-    await load()
+    await selectTask(result.taskId)
   } catch (e) {
     msg(e.message || '任务创建失败', 'error')
   } finally {
@@ -540,63 +587,85 @@ const avgScore = computed(() => rows.value.length && !rows.value.some((r) => r.l
   ? Math.round(rows.value.reduce((s, r) => s + r.rate, 0) / rows.value.length)
   : null)
 
-const scoreEl = ref(null)
-const { render: renderScore } = useChart(scoreEl, () => ({
-  tooltip: { formatter: '{b}: {c} 分' },
-  series: [{
-    type: 'gauge', startAngle: 210, endAngle: -30, min: 0, max: 100,
-    progress: { show: true, width: 14, roundCap: true, itemStyle: { color: '#2563eb' } },
-    axisLine: { lineStyle: { width: 14, color: [[1, '#e4ecfd']] } },
-    pointer: { show: false }, axisTick: { show: false }, splitLine: { show: false }, axisLabel: { show: false },
-    title: { offsetCenter: [0, '30%'], fontSize: 13, color: '#64748b' },
-    detail: { valueAnimation: true, fontSize: 40, fontWeight: 700, offsetCenter: [0, '-5%'], color: '#0f172a', formatter: (v) => (avgScore.value == null ? '—' : v) },
-    data: [{ value: avgScore.value ?? 0, name: rows.value.some((r) => r.legacy) ? '旧结果待重新核查' : rows.value.length ? `平均自动检查得分（${rows.value.length} 台）` : '暂无核查数据' }],
-  }],
-}))
-
-const catEl = ref(null)
-const { render: renderCat } = useChart(catEl, () => ({
-  grid: { left: 40, right: 16, top: 30, bottom: 26 },
-  tooltip: { trigger: 'axis', formatter: (ps) => `${echarts.format.encodeHTML(ps[0].name)}：通过率 ${ps[0].value}%` },
-  xAxis: { type: 'category', data: catStats.value.map((c) => c.category), axisLabel: { color: '#64748b', fontSize: 11 }, axisLine: { lineStyle: { color: '#e2e8f0' } } },
-  yAxis: { type: 'value', max: 100, splitLine: { lineStyle: { color: '#eef2f7' } }, axisLabel: { color: '#64748b', fontSize: 11 } },
-  series: [{
-    type: 'bar', barWidth: 26,
-    data: catStats.value.map((c) => (c.total ? Math.round((c.passed / c.total) * 100) : 0)),
-    itemStyle: { color: '#2563eb', borderRadius: [4, 4, 0, 0] },
-    label: { show: true, position: 'top', color: '#475569', fontSize: 11, formatter: '{c}%' },
-  }],
-}))
-
 const lastSummary = computed(() => {
   if (!rows.value.length) return '暂无核查数据：点击「发起核查」创建首个任务'
   const failed = rows.value.reduce((s, r) => s + r.c + r.h + r.m + r.l, 0)
-  const time = rows.value.map((r) => r.time).sort().pop()
+  const time = rows.value.map(r => r.time).sort().pop()
   const errors = rows.value.reduce((s, r) => s + r.errors, 0)
   const legacy = rows.value.reduce((s, r) => s + r.legacy, 0)
-  return `最近核查：${time} · 覆盖 ${rows.value.length} 台 · 不合规项 ${failed} · 执行异常 ${errors} · 旧结果 ${legacy}`
+  return `最后回报 ${time} · 已回报 ${rows.value.length} 台 · 不合规项 ${failed} · 执行异常 ${errors} · 旧结果 ${legacy}`
 })
 
 /* ---------------- 加载 ---------------- */
 
-async function load() {
+const task = ref(null), selectedId = ref(null), matrix = ref(null)
+const loading = ref(false), loadError = ref(''), matrixError = ref('')
+const uncoveredSystems = computed(() => (matrix.value?.distro_matrix || []).filter(row => row.uncovered_hosts > 0))
+const statusText = value => ['待开始', '核查中', '已完成', '已超时', '已取消'][value] || '未知'
+const history = reactive({ visible: false, loading: false, page: 1, total: 0, list: [], error: '' })
+let serial = 0, timer, historySerial = 0
+function showHistory() {
+  history.visible = true
+  loadHistory(1)
+}
+async function loadHistory(page) {
+  const request = ++historySerial
+  Object.assign(history, { loading: true, page, list: [], error: '' })
   try {
-    rows.value = await fetchBaseline()
-    renderScore()
-    if (rows.value.length && rows.value[0].taskId) {
-      catStats.value = await fetchBaselineCategoryStats(rows.value[0].taskId)
-    } else {
-      catStats.value = []
-    }
-    renderCat()
+    const res = await fetchBaselineTasks(page)
+    if (request === historySerial) Object.assign(history, { list: res.list, total: Number(res.total) })
   } catch (e) {
-    msg(e.message || '基线数据加载失败', 'error')
+    if (request === historySerial) history.error = e.message || '核查记录读取失败'
+  } finally { if (request === historySerial) history.loading = false }
+}
+function selectTask(id) {
+  history.visible = false
+  selectedId.value = id
+  task.value = null
+  rows.value = []
+  return load()
+}
+async function load() {
+  const request = ++serial
+  clearTimeout(timer)
+  loading.value = true
+  loadError.value = ''
+  try {
+    const result = await fetchBaselineSummary(selectedId.value)
+    if (request !== serial) return
+    rows.value = result.rows
+    task.value = result.task
+    catStats.value = []
+    const id = result.rows[0]?.taskId
+    if (id) {
+      const stats = await fetchBaselineCategoryStats(id)
+      if (request === serial) catStats.value = stats
+    }
+  } catch (e) {
+    if (request === serial) loadError.value = e.message || '核查结果加载失败'
+  } finally {
+    if (request === serial) {
+      loading.value = false
+      if ([0, 1].includes(Number(task.value?.status))) timer = setTimeout(load, 5000)
+    }
   }
 }
-
-onMounted(load)
+async function refresh() {
+  load()
+  matrixError.value = ''
+  try { matrix.value = await fetchBaselineOsMatrix() }
+  catch (e) { matrix.value = null; matrixError.value = e.message || '模板覆盖读取失败' }
+}
+onMounted(refresh)
+onUnmounted(() => { ++serial; ++historySerial; clearTimeout(timer) })
 </script>
 
 <style scoped>
+.panel p,.el-table p,.results small { color:#60757d; font-size:13px; line-height:1.7; margin:6px 0; }
+.uncovered { margin-bottom:16px; border-left:3px solid #e6a337; }
+.results { display:flex; flex-wrap:wrap; gap:10px; margin:16px 0; }
+.results > div { background:#f2f8f7; border-radius:8px; font-size:13px; padding:12px 16px; }
+.results b { color:#08796e; font-size:19px; margin-left:8px; }
+.results small { display:block; margin:0; }
 .baseline-page,.baseline-page .panel{min-width:0}
 </style>

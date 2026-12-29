@@ -1,86 +1,118 @@
 <template>
-  <div class="panel">
-    <div class="toolbar">
-      <el-input v-model="query" placeholder="主机名 / IP 搜索" style="width:220px" clearable>
+  <header class="page-intro">
+    <div><h1>主机管理</h1><p>{{ refreshError ? '上次刷新失败，保留最近一次结果' : updated ? '更新于 ' + updated + '　·　每 3 秒自动刷新' : '正在读取主机状态' }}</p></div>
+    <div class="page-actions">
+      <el-button v-if="canManageProcess" @click="openGroupMgr"><el-icon><FolderOpened /></el-icon>管理分组</el-button>
+      <el-button @click="router.push('/system')">Agent 升级</el-button>
+      <AgentEnrollment v-if="getUser()?.role === 'admin'" :groups="groups" @refresh-groups="reloadGroups" />
+    </div>
+  </header>
+  <div class="panel data-strip">
+    <div><span><el-icon><Monitor /></el-icon>{{ query || groupFilter != null || statusFilter ? '筛选结果' : '纳管主机' }}</span><b>{{ summary.total ?? '—' }}</b></div>
+    <div><span><el-icon><CircleCheck /></el-icon>在线</span><b style="color:#087f76">{{ summary.online ?? '—' }}</b></div>
+    <div><span><el-icon><SwitchButton /></el-icon>离线</span><b>{{ summary.offline ?? '—' }} <small>待激活 {{ summary.pending ?? '—' }}</small></b></div>
+    <div><span><el-icon><Folder /></el-icon>未分组</span><b>{{ summary.ungrouped ?? '—' }}</b></div>
+  </div>
+  <div class="panel inventory">
+    <div class="toolbar filters">
+      <el-input v-model="query" placeholder="主机名 / IP 搜索" clearable>
         <template #prefix><el-icon><Search /></el-icon></template></el-input>
-      <el-select v-model="statusFilter" placeholder="状态" clearable style="width:130px">
+      <el-select v-model="statusFilter" placeholder="全部状态" clearable>
         <el-option label="在线" value="online" /><el-option label="离线" value="offline" />
         <el-option label="隔离中" value="isolating" /><el-option label="已隔离" value="isolated" />
         <el-option label="隔离状态待确认" value="isolation_unknown" /><el-option label="解除中" value="restoring" /><el-option label="隔离失败" value="isolate_failed" />
         <el-option label="解除失败" value="restore_failed" /><el-option label="待激活" value="pending" /></el-select>
-      <el-select v-model="groupFilter" placeholder="主机组" clearable style="width:150px">
+      <el-select v-model="groupFilter" placeholder="全部分组" clearable filterable>
         <el-option label="未分组" :value="0" />
         <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.id" /></el-select>
+      <el-button link @click="query = ''; statusFilter = ''; groupFilter = null">重置</el-button>
       <div class="spacer"></div>
-      <el-button v-if="canManageProcess" @click="openGroupMgr">管理分组</el-button>
-      <AgentEnrollment :groups="groups" @refresh-groups="reloadGroups" v-if="getUser()?.role === 'admin'" />
-      <el-button @click="router.push('/system')">Agent 升级</el-button>
+      <el-button :loading="loading" @click="loadHosts(); reloadGroups()"><el-icon><Refresh /></el-icon>刷新</el-button>
     </div>
+    <el-alert v-if="refreshError" type="warning" :title="refreshError" :closable="false" />
     <div v-if="canManageProcess && selectedHosts.length" class="toolbar">
       <span>已选 {{ selectedHosts.length }} 台主机</span>
       <el-button type="primary" plain @click="openMove('batch')">批量分组</el-button>
       <el-button link @click="selectedHosts = []">清空选择</el-button>
     </div>
-    <el-table v-loading="loading" :data="hosts" stripe>
+    <el-table v-loading="loading" :data="hosts" :empty-text="refreshError ? '未能读取主机' : query || groupFilter != null || statusFilter ? '没有符合条件的主机' : '暂无主机，请先安装 Agent'" stripe>
       <HostSelectionColumn v-if="canManageProcess" v-model="selectedHosts" :rows="hosts" />
-      <el-table-column label="主机" min-width="170">
-        <template #default="{ row }"><div><div class="host-name">{{ row.host }}</div><div class="host-ip mono">{{ row.ip }}</div></div></template>
-      </el-table-column>
-      <el-table-column prop="os" label="系统" width="160" />
-      <el-table-column label="分组" width="110" show-overflow-tooltip>
-        <template #default="{ row }">{{ row.groupId == null ? '未分组' : row.group }}</template>
-      </el-table-column>
-      <el-table-column prop="ver" label="Agent" width="80" />
-      <el-table-column label="特征库" width="110" show-overflow-tooltip>
-        <template #default="{ row }">{{ row.virusDbVersion || '未上报' }}</template>
-      </el-table-column>
-      <el-table-column label="容器" width="76">
-        <template #default="{ row }"><el-tag v-if="row.containerCount" size="small" type="info">{{ row.containerCount }}</el-tag><span v-else>—</span></template>
-      </el-table-column>
-      <el-table-column label="进程" width="76">
-        <template #default="{ row }"><el-tag v-if="row.processCount" size="small" type="info">{{ row.processCount }}</el-tag><span v-else>—</span></template>
-      </el-table-column>
-      <el-table-column label="端口" width="76">
-        <template #default="{ row }"><el-tag v-if="row.portCount" size="small" type="warning">{{ row.portCount }}</el-tag><span v-else>—</span></template>
-      </el-table-column>
-      <el-table-column label="风险账户" width="96">
-        <template #default="{ row }"><el-tag v-if="row.riskyAccountCount" size="small" type="danger">{{ row.riskyAccountCount }}</el-tag><span v-else>—</span></template>
-      </el-table-column>
-      <el-table-column label="连接 / 隔离" width="190">
+      <el-table-column label="主机 / 地址" min-width="170">
         <template #default="{ row }">
-          <div style="display:flex;align-items:center;gap:4px">
-            <el-tag size="small" :type="hostTagType(row.connectionStatus)">{{ hostStatusLabel(row.connectionStatus) }}</el-tag>
-            <el-tooltip v-if="row.isolationStatus !== 'normal' || row.isolationAutomatic" :disabled="!row.isolationError" :content="row.isolationError">
-              <el-tag size="small" :type="hostTagType(row.isolationStatus)">{{ row.isolationAutomatic && row.isolationStatus === 'normal' ? '已自动解除' : hostStatusLabel(row.isolationStatus) }}</el-tag>
-            </el-tooltip>
-          </div>
+          <button class="host-action" @click="openHost(row)">{{ row.host || row.agentId }}</button>
+          <div class="subline mono">{{ row.ip }}</div>
         </template>
       </el-table-column>
-      <el-table-column label="策略配置" width="94">
-        <template #default="{ row }"><el-tag size="small" effect="plain" :type="row.protect ? 'success' : 'info'">{{ row.protect ? '开启' : '关闭' }}</el-tag></template>
+      <el-table-column label="连接 / 心跳" width="122">
+        <template #default="{ row }">
+          <span class="connection" :class="row.connectionStatus">{{ hostStatusLabel(row.connectionStatus) }}</span>
+          <div class="subline">{{ row.hb }}</div>
+          <el-tooltip v-if="row.isolationStatus !== 'normal' || row.isolationAutomatic" :disabled="!row.isolationError" :content="row.isolationError">
+            <el-tag size="small" :type="hostTagType(row.isolationStatus)">{{ row.isolationAutomatic && row.isolationStatus === 'normal' ? '已自动解除' : hostStatusLabel(row.isolationStatus) }}</el-tag>
+          </el-tooltip>
+        </template>
       </el-table-column>
-      <el-table-column prop="hb" label="最近心跳" width="90" />
-      <el-table-column label="风险值" width="130">
-        <template #default="{ row }"><el-progress :percentage="row.risk" :stroke-width="8" :color="row.risk > 80 ? '#dc2626' : row.risk > 60 ? '#f59e0b' : '#16a34a'" /></template>
+      <el-table-column label="系统 / 分组" min-width="134">
+        <template #default="{row}">{{ row.os }}<div class="subline">{{ row.arch }} · {{ row.groupId == null ? '未分组' : row.group }}</div></template>
       </el-table-column>
-      <el-table-column label="操作" width="170" fixed="right">
+      <el-table-column label="CPU / 内存" width="144">
+        <template #default="{row}">
+          <div v-if="fresh(row)" class="usage">
+            <div v-for="[label, value] in [['CPU', row.sample.cpu_percent], ['内存', row.sample.mem_percent]]" :key="label">
+              {{ label }}<meter min="0" max="100" :value="value || 0" :class="{missing:value == null}" />{{ percent(value) }}
+            </div>
+          </div>
+          <span v-else class="subline">{{ row.sample ? '采样已过期' : '等待采样' }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="资产采集" width="138">
+        <template #default="{row}">
+          <button class="plain-link" @click="openHost(row, 'assets')">{{ row.completed ?? '—' }}/6 类完成</button>
+          <div class="subline">软件 {{ row.softwareCount ?? '—' }} · 端口 {{ row.portCount ?? '—' }}</div>
+        </template>
+      </el-table-column>
+      <el-table-column label="Agent / 特征库" min-width="126" show-overflow-tooltip>
+        <template #default="{row}">{{ row.ver }} <span class="inline-state">· 策略{{ row.protect ? '开启' : '关闭' }}</span>
+          <div class="subline">{{ row.virusDbVersion || '未上报版本' }}</div>
+        </template>
+      </el-table-column>
+      <el-table-column label="待处置" width="80">
+        <template #default="{row}"><el-button link :type="row.alertCount ? 'danger' : 'info'" @click="router.push({path:'/alerts',query:{agentId:row.agentId}})">{{ row.alertCount }} 条</el-button></template>
+      </el-table-column>
+      <el-table-column label="操作" :width="narrow ? 78 : 132" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" size="small" @click="openHost(row)">详情</el-button>
-          <el-button v-if="canIsolate(row)" link type="danger" size="small" :loading="busyIsolation === row.agentId" @click="isolate(row, true)">隔离</el-button>
-          <el-button v-if="canRestore(row)" link type="success" size="small" :loading="busyIsolation === row.agentId" @click="isolate(row, false)">解除</el-button>
-          <el-button link type="warning" size="small" @click="armUninstall(row)">卸载</el-button>
+          <el-button v-if="canManageProcess && !narrow && canIsolate(row)" link type="danger" size="small" :loading="busyIsolation === row.agentId" @click="isolate(row, true)">隔离</el-button>
+          <el-button v-if="canManageProcess && !narrow && canRestore(row)" link type="success" size="small" :loading="busyIsolation === row.agentId" @click="isolate(row, false)">解除</el-button>
+          <el-button v-if="!narrow && getUser()?.role === 'admin'" link type="warning" size="small" @click="armUninstall(row)">卸载</el-button>
         </template>
       </el-table-column>
     </el-table>
     <div style="display:flex;justify-content:flex-end;margin-top:12px">
-      <el-pagination v-model:current-page="page" background layout="total, prev, pager, next"
+      <el-pagination v-model:current-page="page" background layout="prev, pager, next" :pager-count="narrow ? 5 : 7"
         :total="total" :page-size="pageSize" @current-change="loadHosts" /></div>
   </div>
 
   <!-- 主机详情抽屉 -->
-  <el-drawer v-model="drawer" :title="curHost.host" size="min(480px, 100vw)">
-    <template v-if="curHost.host">
-      <el-descriptions :column="1" border size="small">
+  <el-drawer v-model="drawer" :title="curHost.host" class="host-drawer" size="min(930px, 100vw)" destroy-on-close @closed="disposeChart">
+    <div v-if="curHost.agentId" ref="profileRoot">
+      <div class="profile">
+        <div class="profile-id"><el-icon><Monitor /></el-icon><div><strong>{{ curHost.ip }}</strong><span>{{ curHost.os }}　{{ curHost.arch }}</span></div></div>
+        <div><span>系统运行时间</span><strong>{{ uptime(curHost.uptime) }}</strong></div>
+        <div><span>系统进程</span><strong>{{ curHost.liveProcesses ?? '—' }}</strong></div>
+        <div><span>CPU / 内存</span><strong>{{ percent(curHost.sample?.cpu_percent) }} / {{ percent(curHost.sample?.mem_percent) }}</strong></div>
+      </div>
+      <p class="snapshot-time">{{ curHost.sample ? '最近采样　' + localTime(curHost.sample.sampled_at) : '等待心跳采样' }}{{ curHost.sample && !fresh(curHost) ? '　·　历史快照' : '' }}</p>
+      <nav class="asset-links">
+        <button v-for="[key,label,n] in assetNav" :key="key" @click="jump(key)">{{ label }} <span>{{ n }}</span></button>
+      </nav>
+      <div data-block="overview" class="host-graph">
+        <h4>近 1 小时资源趋势 <span>{{ trendLabel }}</span></h4><div ref="miniEl" style="height:172px"></div>
+      </div>
+      <el-descriptions class="host-attributes" :column="narrow ? 1 : 2" :label-width="narrow ? 90 : 114" border size="small">
+        <el-descriptions-item label="系统内核">{{ curHost.kernel || '未上报' }}</el-descriptions-item>
+        <el-descriptions-item label="首次注册">{{ localTime(softwareInventory.created_at) }}</el-descriptions-item>
+        <el-descriptions-item label="Agent ID" :span="2"><span class="mono">{{ curHost.agentId }}</span></el-descriptions-item>
         <el-descriptions-item label="IP">{{ curHost.ip }}</el-descriptions-item>
         <el-descriptions-item label="所属分组">
           <el-select v-if="canManageProcess" v-model="curHostGroupId" clearable placeholder="未分组" size="small" style="width:190px" :disabled="savingHostGroup" @change="onAssignHostGroup">
@@ -121,9 +153,6 @@
         </el-descriptions-item>
       </el-descriptions>
       <div class="panel" style="margin-top:14px;box-shadow:none;border:1px solid #eef2f7">
-        <h4>近 1h CPU / 内存</h4><div ref="miniEl" style="height:180px"></div>
-      </div>
-      <div class="panel" style="margin-top:14px;box-shadow:none;border:1px solid #eef2f7">
         <h4>本机待处置
           <el-button v-if="curHost.agentId" link type="primary" size="small" style="float:right" @click="router.push({ path: '/alerts', query: { agentId: curHost.agentId } })">查看主机告警</el-button>
         </h4>
@@ -131,21 +160,23 @@
           待处置安全告警 {{ curHost.alertCount || 0 }} 条<br />
           最近事件：{{ curHost.lastEvt || '无' }}</p>
       </div>
-      <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:14px">
-        <el-button size="small" :loading="busyAction === 'collect'" @click="doCollect">立即采集</el-button>
-        <el-button size="small" :loading="busyAction === 'scan'" @click="doQuickScan">病毒快扫</el-button>
+      <div class="page-actions" style="margin-top:14px">
+        <el-button size="small" @click="openHost(curHost)">刷新资产</el-button>
+        <el-button size="small" v-if="narrow && getUser()?.role === 'admin'" @click="armUninstall(curHost)">卸载</el-button>
+        <el-button v-if="canManageProcess" size="small" :loading="busyAction === 'collect'" @click="doCollect">立即采集</el-button>
+        <el-button v-if="canManageProcess" size="small" :loading="busyAction === 'scan'" @click="doQuickScan">病毒快扫</el-button>
         <el-button v-if="canManageProcess" size="small" type="warning" plain @click="openIpAction('block_ip')">封禁 IP</el-button>
         <el-button v-if="canManageProcess" size="small" plain @click="openIpAction('unblock_ip')">解封 IP</el-button>
         <el-button v-if="getUser()?.role==='admin'" size="small" @click="maintenance(curHost)">计划维护</el-button>
         <el-button v-if="getUser()?.role==='admin' && canRotateHostCert(identityInfo)" size="small" type="primary" plain :loading="busyAction === 'rotate'" @click="doRotateCert(curHost)">轮换证书</el-button>
         <el-button v-if="getUser()?.role==='admin'" size="small" type="warning" plain :loading="busyAction === 'recovery'" @click="doRecoveryToken(curHost)">恢复注册码</el-button>
         <el-button v-if="getUser()?.role==='admin'" size="small" type="danger" plain :loading="busyAction === 'revoke'" @click="doRevokeHost(curHost)">吊销身份</el-button>
-        <el-button size="small" type="danger" v-if="canIsolate(curHost)" :loading="busyIsolation === curHost.agentId" @click="isolate(curHost, true)">隔离主机</el-button>
-        <el-button size="small" type="success" v-if="canRestore(curHost)" :loading="busyIsolation === curHost.agentId" @click="isolate(curHost, false)">解除隔离</el-button>
+        <el-button size="small" type="danger" v-if="canManageProcess && canIsolate(curHost)" :loading="busyIsolation === curHost.agentId" @click="isolate(curHost, true)">隔离主机</el-button>
+        <el-button size="small" type="success" v-if="canManageProcess && canRestore(curHost)" :loading="busyIsolation === curHost.agentId" @click="isolate(curHost, false)">解除隔离</el-button>
       </div>
       <el-alert v-if="assetError" type="error" :closable="false" :title="assetError" />
-      <AssetCollectionStatus :collections="softwareInventory.collections || []" />
-      <section class="container-assets">
+      <AssetCollectionStatus data-block="assets" :collections="softwareInventory.collections || []" />
+      <section class="container-assets" data-block="software">
         <h4>软件清单 <span v-if="softwareTotalDisplay != null">{{ softwareTotalDisplay }}</span></h4>
         <el-alert :type="softwareInventory.software_collection_status === 'complete' ? 'info' : 'warning'"
           :title="inventoryStatusLabel" :closable="false" />
@@ -184,7 +215,7 @@
         <el-empty v-if="!software.length && !softwareError" :image-size="48"
           :description="softwareInventory.software_collection_status === 'complete' ? '完整采集结果为空' : '暂无可用软件清单'" />
       </section>
-      <section class="container-assets">
+      <section class="container-assets" data-block="containers">
         <h4>本机容器与工作负载 <span>{{ containers.length }}</span></h4>
         <el-table v-if="containers.length" :data="containers" size="small" max-height="220">
           <el-table-column prop="name" label="容器" min-width="110" show-overflow-tooltip />
@@ -198,9 +229,11 @@
         </el-table>
         <el-empty v-else :image-size="48" :description="emptyAssets('containers', '完整采集结果中未发现本机容器或工作负载')" />
       </section>
-      <section class="container-assets">
-        <h4>本机进程 <span>{{ processes.length }}</span></h4>
-        <el-table v-if="processes.length" :data="processes" size="small" max-height="220">
+      <section class="container-assets" data-block="processes">
+        <h4>本机进程 <span>{{ visibleProcesses.length }} / {{ softwareInventory.process_count ?? processes.length }}</span></h4>
+        <p v-if="softwareInventory.process_count > processes.length && !failedAssets.includes('processes')" class="subline">按内存占用展示前 {{ processes.length }} 条，仅在已加载的进程中搜索。</p>
+        <el-input v-model="processFilter" placeholder="搜索进程名、PID、用户或路径" clearable style="max-width:360px;margin-bottom:12px" />
+        <el-table v-if="processes.length" :data="visibleProcesses" size="small" max-height="370" empty-text="没有匹配的进程">
           <el-table-column prop="pid" label="PID" width="76" />
           <el-table-column prop="name" label="进程" min-width="110" show-overflow-tooltip />
           <el-table-column prop="username" label="用户" min-width="90" show-overflow-tooltip />
@@ -256,7 +289,7 @@
           <p v-else style="font-size:12px;color:#64748b">暂无安全处置指令记录。</p>
         </div>
       </section>
-      <section class="container-assets">
+      <section class="container-assets" data-block="ports">
         <h4>监听端口 <span>{{ ports.length }}</span></h4>
         <el-table v-if="ports.length" :data="ports" size="small" max-height="180">
           <el-table-column prop="protocol" label="协议" width="76" />
@@ -266,29 +299,33 @@
         </el-table>
         <el-empty v-else :image-size="48" :description="emptyAssets('ports', '完整采集结果中未发现监听端口')" />
       </section>
-      <section class="container-assets">
+      <section class="container-assets" data-block="disks">
         <h4>磁盘与挂载 <span>{{ disks.length }}</span></h4>
         <el-table v-if="disks.length" :data="disks" size="small" max-height="220">
           <el-table-column prop="mount" label="挂载点" min-width="130" show-overflow-tooltip />
+          <el-table-column label="使用率" min-width="150">
+            <template #default="{row}"><el-progress v-if="row.total_bytes > 0 && row.used_bytes != null"
+              :percentage="Math.min(100, Math.round(100 * row.used_bytes / row.total_bytes))" :color="row.used_bytes > row.total_bytes * .9 ? '#d78120' : '#108978'" /><span v-else>未知</span></template>
+          </el-table-column>
           <el-table-column prop="fs_type" label="文件系统" width="100" />
           <el-table-column label="总容量" width="100"><template #default="{ row }">{{ formatAssetBytes(row.total_bytes) }}</template></el-table-column>
           <el-table-column label="已用" width="100"><template #default="{ row }">{{ formatAssetBytes(row.used_bytes) }}</template></el-table-column>
         </el-table>
         <el-empty v-else :image-size="48" :description="emptyAssets('disks', '完整采集结果中未发现磁盘挂载')" />
       </section>
-      <section class="container-assets">
-        <h4>高风险账户 <span>{{ riskyAccounts.length }}</span></h4>
-        <el-table v-if="riskyAccounts.length" :data="riskyAccounts" size="small" max-height="180">
+      <section class="container-assets" data-block="accounts">
+        <h4>本机账户 · {{ accounts.length }} 个 <el-checkbox v-model="riskyOnly">仅看高风险账户（{{ riskyAccounts.length }}）</el-checkbox></h4>
+        <el-table v-if="accounts.length" :data="riskyOnly ? riskyAccounts : accounts" size="small" max-height="320" empty-text="当前记录中未发现高风险账户">
           <el-table-column prop="name" label="账户" min-width="110" show-overflow-tooltip />
           <el-table-column prop="uid" label="UID" width="76" />
           <el-table-column prop="shell" label="Shell" min-width="120" show-overflow-tooltip />
           <el-table-column prop="risky_reason" label="风险原因" min-width="180" show-overflow-tooltip>
-            <template #default="{ row }"><el-tag type="danger" size="small">{{ row.risky_reason || '风险账户' }}</el-tag></template>
+            <template #default="{ row }"><el-tag v-if="row.risky" type="danger" size="small">{{ row.risky_reason || '风险账户' }}</el-tag><span v-else>—</span></template>
           </el-table-column>
         </el-table>
-        <el-empty v-else :image-size="48" :description="emptyAssets('accounts', '完整采集结果中未发现高风险账户')" />
+        <el-empty v-else :image-size="48" :description="emptyAssets('accounts', '完整采集结果中未发现本机账户')" />
       </section>
-    </template>
+    </div>
   </el-drawer>
 
   <el-dialog v-model="ipActionDlg.visible" :title="ipActionDlg.action === 'block_ip' ? '人工封禁来源 IP' : '人工解封来源 IP'" width="min(460px, calc(100vw - 24px))">
@@ -337,15 +374,16 @@
 import { computed, onMounted, onBeforeUnmount, reactive, ref, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { parseTimestamp, heartbeatSeries, percent, uptime } from '../utils/hostTelemetry'
 import * as echarts from 'echarts'
 import HostGroupMove from '../components/HostGroupMove.vue'
 import HostSelectionColumn from '../components/HostSelectionColumn.vue'
 import AgentEnrollment from '../components/AgentEnrollment.vue'
 import AssetCollectionStatus from '../components/AssetCollectionStatus.vue'
-import { collectionEmptyLabel, formatAssetBytes } from '../utils/asset-collection'
+import { assetCategories, collectionEmptyLabel, formatAssetBytes } from '../utils/asset-collection'
 import { canRotateHostCert, formatCertExpiry } from '../utils/hostIdentity'
 import { commandStatusMeta, formatAgentResourceSummary, formatConfigIntegritySummary, formatProtectActionLabel, formatSignatureUpdateStatus, processKillEligibility, validateManualBlockIpInput } from '../utils/hostOperations'
-import { getUser, setHostMaintenance, fetchHosts, fetchHostState, fetchGroups, createHostGroup, deleteHostGroup, assignHostGroup, fetchHostDetail, fetchHostSoftware, fetchHostIdentity, rotateHostCert, revokeHostIdentity, createRecoveryEnrollToken, fetchHostMetrics, armUninstallToken, collectNow, isolateHost, createVirusTask, protectAction, fetchProtectActions } from '../api'
+import { getUser, setHostMaintenance, fetchHosts, fetchHostState, fetchGroups, createHostGroup, deleteHostGroup, assignHostGroup, fetchHostOverview, fetchVirusVersions, hasVirusSignatures, fetchHostDetail, fetchHostSoftware, fetchHostIdentity, rotateHostCert, revokeHostIdentity, createRecoveryEnrollToken, fetchHostMetrics, armUninstallToken, collectNow, isolateHost, createVirusTask, protectAction, fetchProtectActions } from '../api'
 async function maintenance(host){
  try{const {value}=await ElMessageBox.prompt('维护期间抑制离线告警，最长86400秒；输入0结束维护。','计划维护',{inputValue:'3600',inputPattern:/^\d{1,5}$/,inputErrorMessage:'请输入0到86400秒'});await setHostMaintenance(host.agentId,Number(value));ElMessage.success('维护窗口已更新')}catch(e){if(e?.message)ElMessage.error(e.message)}
 }
@@ -451,7 +489,25 @@ const processes = ref([])
 const ports = ref([])
 const disks = ref([])
 const assetError = ref('')
-const riskyAccounts = ref([])
+const failedAssets = ref([])
+const accounts = ref([]), riskyOnly = ref(false), processFilter = ref('')
+const riskyAccounts = computed(() => accounts.value.filter(a => a.risky))
+const visibleProcesses = computed(() => {
+  const key = processFilter.value.trim().toLowerCase()
+  return key ? processes.value.filter(p => [p.name, p.pid, p.username, p.exe].some(x => String(x ?? '').toLowerCase().includes(key))) : processes.value
+})
+const narrow = ref(window.innerWidth < 740)
+const summary = ref({}), updated = ref(''), refreshError = ref('')
+const localTime = value => parseTimestamp(value)?.toLocaleString('zh-CN', { hour12: false }) || '—'
+const fresh = row => row.connectionStatus === 'online' && row.sample && Date.now() - row.sample.sampled_at < 90000
+const profileRoot = ref(null)
+const assetNav = computed(() => [
+  ['overview', '概览'], ['assets', '采集状态'], ['software', '软件', softwareTotalDisplay.value], ['processes', '进程', softwareInventory.value.process_count ?? processes.value.length],
+  ['ports', '端口', ports.value.length], ['accounts', '账户', accounts.value.length], ['disks', '磁盘', disks.value.length], ['containers', '容器', containers.value.length],
+])
+function jump(key) {
+  profileRoot.value?.querySelector('[data-block="' + key + '"]')?.scrollIntoView({ block: 'start' })
+}
 const software = ref([])
 const softwarePage = ref(1)
 const softwareSize = 100
@@ -562,7 +618,9 @@ const identityInfo = computed(() => hostIdentity.value || {
   revoke_reason: softwareInventory.value.revoke_reason || '',
   status: softwareInventory.value.status ?? curHost.rawStatus ?? 0,
 })
-const emptyAssets = (category, label) => collectionEmptyLabel((softwareInventory.value.collections || []).find(state => state.category === category), label)
+const emptyAssets = (category, label) => failedAssets.value.includes(category)
+  ? '此类资产读取失败，请刷新资产重试'
+  : collectionEmptyLabel((softwareInventory.value.collections || []).find(state => state.category === category), label)
 const inventoryStatusLabel = computed(() => {
   const inventory = softwareInventory.value
   if (inventory.software_collection_status === 'complete') {
@@ -578,10 +636,36 @@ const riskReasons = row => {
   try { return JSON.parse(value || '[]').join(', ') || '风险' } catch { return '风险' }
 }
 const miniEl = ref(null)
-let miniChart = null
+let miniChart = null, chartObserver
+const trendLabel = ref('')
+let history = [], external = null
+function disposeChart() {
+  chartObserver?.disconnect()
+  miniChart?.dispose()
+  miniChart = null
+}
+function resizeHost() {
+  narrow.value = window.innerWidth < 740
+}
+function renderTrend() {
+  if (!drawer.value) return
+  const sample = curHost.sample
+  if (sample) {
+    history = history.filter(p => p.sampled_at > Date.now() - 3600000)
+    if (!history.length || history.at(-1).sampled_at < sample.sampled_at) {
+      if (history.length && Math.floor(history.at(-1).sampled_at / 60000) === Math.floor(sample.sampled_at / 60000)) history.pop()
+      history.push(sample)
+    }
+  }
+  const local = heartbeatSeries(history)
+  trendLabel.value = external ? 'VictoriaMetrics' : local.cpu.some(n => n != null) || local.mem.some(n => n != null) ? '心跳采样 · 每分钟最近值' : '暂无采样，等待上报'
+  renderMiniChart(external || local)
+}
 
 const metricPoints = (metrics = {}) => {
-  const values = result => new Map((result?.[0]?.values || []).map(([ts, value]) => [Number(ts), Number(value)]))
+  const values = result => new Map((result?.[0]?.values || [])
+    .filter(([, v]) => v != null && Number.isFinite(Number(v)))
+    .map(([ts, value]) => [Number(ts), Number(value)]))
   const cpu = values(metrics.cpu)
   const mem = values(metrics.mem)
   const timestamps = [...new Set([...cpu.keys(), ...mem.keys()])].sort((a, b) => a - b)
@@ -592,20 +676,24 @@ const metricPoints = (metrics = {}) => {
   }
 }
 
-const renderMiniChart = (metrics) => {
-  const points = metricPoints(metrics)
+const renderMiniChart = (points) => {
   nextTick(() => {
-    if (!miniEl.value) return
-    if (!miniChart) miniChart = echarts.init(miniEl.value)
+    if (!miniEl.value || !drawer.value) return
+    if (!miniChart) {
+      miniChart = echarts.init(miniEl.value)
+      chartObserver = new ResizeObserver(() => miniChart?.resize())
+      chartObserver.observe(miniEl.value)
+    }
     miniChart.setOption({
+      color: ['#2563eb', '#06b6d4'],
       grid: { left: 34, right: 10, top: 24, bottom: 22 },
       tooltip: { trigger: 'axis' },
       legend: { data: ['CPU %', '内存 %'], textStyle: { color: '#64748b' }, top: 0, itemWidth: 14 },
       xAxis: { type: 'category', data: points.labels, ...AX },
       yAxis: { type: 'value', max: 100, ...AX },
       series: [
-        { name: 'CPU %', type: 'line', smooth: true, showSymbol: false, data: points.cpu, lineStyle: { color: '#2563eb' }, areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: 'rgba(37,99,235,.18)' }, { offset: 1, color: 'rgba(37,99,235,0)' }] } } },
-        { name: '内存 %', type: 'line', smooth: true, showSymbol: false, data: points.mem, lineStyle: { color: '#06b6d4' } },
+        { name: 'CPU %', type: 'line', showSymbol: true, symbolSize: 4, data: points.cpu, lineStyle: { color: '#2563eb' }, areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: 'rgba(37,99,235,.18)' }, { offset: 1, color: 'rgba(37,99,235,0)' }] } } },
+        { name: '内存 %', type: 'line', showSymbol: true, symbolSize: 4, data: points.mem, lineStyle: { color: '#06b6d4' } },
       ]
     }, true)
   })
@@ -632,9 +720,15 @@ const loadHosts = async (silent = false) => {
       page.value = lastPage
       return loadHosts(silent)
     }
+    summary.value = result.summary || { total: result.total }
+    updated.value = new Date().toLocaleTimeString('zh-CN', {hour12:false})
+    refreshError.value = ''
     hosts.splice(0, hosts.length, ...result.list)
     const current = result.list.find(row => row.agentId === curHost.agentId)
-    if (current) Object.assign(curHost, current)
+    if (current) {
+      Object.assign(curHost, current)
+      if (drawer.value) renderTrend()
+    }
     else if (drawer.value && curHost.agentId) {
       const agentId = curHost.agentId
       const state = await fetchHostState(agentId)
@@ -642,7 +736,7 @@ const loadHosts = async (silent = false) => {
     }
     total.value = result.total
   } catch (e) {
-    if (version === loadVersion && !silent) ElMessage({ message: e?.message || '主机列表加载失败', type: 'error' })
+    if (version === loadVersion) refreshError.value = e?.message || '主机列表加载失败'
   } finally {
     if (version === loadVersion) { loading.value = false; hostRequestPending = false }
   }
@@ -714,9 +808,9 @@ const loadSoftwarePage = async (nextPage = softwarePage.value) => {
 }
 const searchSoftware = () => loadSoftwarePage(1)
 
-const openHost = async row => {
+const openHost = async (row, anchor = 'overview') => {
   const version = ++detailVersion
-  ++softwareVersion
+  const currentSoftware = ++softwareVersion
   Object.assign(curHost, row)
   curHostGroupId.value = row.groupId ?? null
   containers.value = []
@@ -724,7 +818,10 @@ const openHost = async row => {
   ports.value = []
   disks.value = []
   assetError.value = ''
-  riskyAccounts.value = []
+  failedAssets.value = []
+  accounts.value = []
+  riskyOnly.value = false
+  processFilter.value = ''
   software.value = []
   softwarePage.value = 1
   softwareTotal.value = null
@@ -735,17 +832,30 @@ const openHost = async row => {
   protectActions.value = []
   hostIdentity.value = null
   drawer.value = true
-  renderMiniChart()
+  history = []
+  external = null
+  renderTrend()
   try {
-    const data = await fetchHostDetail(row.agentId)
+    const data = await fetchHostDetail(row.agentId, { partial:true })
     if (version !== detailVersion || curHost.agentId !== row.agentId) return
+    failedAssets.value = data.failed
+    if (data.failed.length) {
+      const labels = assetCategories.filter(([key]) => data.failed.includes(key)).map(([, name]) => name)
+      assetError.value = labels.join('、') + '读取失败，其他资产仍可查看。请刷新资产重试。'
+    }
     containers.value = data.containers || []
     processes.value = data.processes || []
     ports.value = data.ports || []
     disks.value = data.disks || []
-    riskyAccounts.value = (data.accounts || []).filter(account => account.risky)
-    software.value = data.software || []
-    softwareTotal.value = data.softwareTotal
+    accounts.value = data.accounts || []
+    history = data.detail?.samples || []
+    renderTrend()
+    if (anchor !== 'overview') nextTick(() => jump(anchor))
+    if (currentSoftware === softwareVersion) {
+      software.value = data.software || []
+      softwareTotal.value = data.softwareTotal
+      if (data.failed.includes('software')) softwareError.value = '软件读取失败，请重新筛选'
+    }
     softwareInventory.value = data.detail || {}
     if (data.detail && 'group_id' in data.detail) {
       curHost.groupId = data.detail.group_id ?? null
@@ -758,11 +868,19 @@ const openHost = async row => {
     assetError.value = '主机资产加载失败；当前空白不代表主机没有资产'
     ElMessage({ message: e?.message || '主机资产加载失败', type: 'error' })
   }
+  if (version === detailVersion) await refreshMetrics(row.agentId, version)
+}
+
+async function refreshMetrics(agentId, version) {
   try {
-    const metrics = await fetchHostMetrics(row.agentId)
-    if (version === detailVersion && curHost.agentId === row.agentId) renderMiniChart(metrics)
+    const metrics = await fetchHostMetrics(agentId)
+    if (version === detailVersion && curHost.agentId === agentId) {
+      const points = metricPoints(metrics)
+      external = points.labels.length && points.cpu.some(Number.isFinite) && points.mem.some(Number.isFinite) ? points : null
+      renderTrend()
+    }
   } catch (e) {
-    console.warn('主机指标加载失败', e)
+    if (version === detailVersion) { external = null; renderTrend() }
   }
 }
 
@@ -796,8 +914,21 @@ const busyAction = ref('')
 const doCollect = async () => {
   busyAction.value = 'collect'
   try {
-    await collectNow(curHost.agentId)
-    msg('采集指令已下发，结果稍后在资产明细中更新')
+    const id = curHost.agentId, version = detailVersion
+    const previous = new Map((softwareInventory.value.collections || []).map(c => [c.category, c.received_at]))
+    await collectNow(id)
+    msg('采集指令已下发，正在等待新的资产报告')
+    for (let attempt = 0; attempt < 10; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 3000))
+      if (!drawer.value || version !== detailVersion) return
+      const data = await fetchHostOverview(id).catch(() => null)
+      if (!drawer.value || version !== detailVersion) return
+      if (data?.collections?.some(c => c.received_at > (previous.get(c.category) || 0))) {
+        await openHost(curHost, 'assets')
+        return
+      }
+    }
+    ElMessage.info('暂未收到新的资产报告，请稍后刷新资产')
   } catch (e) {
     ElMessage({ message: e?.message || '下发失败', type: 'error' })
   } finally {
@@ -862,7 +993,11 @@ const doRecoveryToken = async row => {
 const doQuickScan = async () => {
   busyAction.value = 'scan'
   try {
-    await createVirusTask([curHost.agentId], 1, [], `快扫-${curHost.host}`)
+    const id = curHost.agentId, name = curHost.host
+    const versions = await fetchVirusVersions()
+    if (!hasVirusSignatures(versions?.[0])) return ElMessage.warning('内置特征为空，请在病毒查杀页导入特征或改用其他引擎')
+    if (id !== curHost.agentId || !drawer.value) return
+    await createVirusTask([id], 1, [], `快扫-${name}`)
     msg('快速扫描任务已下发（结果见病毒查杀页）')
   } catch (e) {
     ElMessage({ message: e?.message || '下发失败', type: 'error' })
@@ -871,15 +1006,74 @@ const doQuickScan = async () => {
   }
 }
 
-let isolationRefreshTimer
+let isolationRefreshTimer, metricsTimer
 onMounted(async () => {
+  window.addEventListener('resize', resizeHost)
+  metricsTimer = setInterval(() => {
+    if (drawer.value && document.visibilityState === 'visible') refreshMetrics(curHost.agentId, detailVersion)
+  }, 60000)
   isolationRefreshTimer = setInterval(() => {
     if (!hostRequestPending && !busyIsolation.value && document.visibilityState === 'visible') loadHosts(true)
   }, 3000)
   await Promise.all([
     loadHosts(),
-    fetchGroups().then(value => { groups.value = value }),
+    reloadGroups(),
   ])
 })
-onBeforeUnmount(() => { clearInterval(isolationRefreshTimer); clearTimeout(queryTimer); loadVersion++ })
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', resizeHost)
+  disposeChart()
+  clearInterval(isolationRefreshTimer)
+  clearInterval(metricsTimer)
+  clearTimeout(queryTimer)
+  loadVersion++
+  detailVersion++
+})
 </script>
+
+<style scoped>
+.page-actions .el-icon,.filters .el-icon { margin-right:5px; }
+.filters .el-input { width:260px; }
+.filters .el-select { width:156px; }
+.host-action,.plain-link,.asset-links button { cursor:pointer; border:none; background:none; text-align:left; color:#08796e; font:inherit; }
+.host-action { font-size:14px; font-weight:650; overflow-wrap:anywhere; }
+.subline,.inline-state { color:#637782; font-size:12px; }
+.subline { line-height:19px; margin-top:3px; }
+.connection { font-weight:550; color:#687c84; }
+.connection::before { display:inline-block; content:''; width:7px; height:7px; background:currentColor; border-radius:50%; margin-right:7px; vertical-align:2px; }
+.connection.online { color:#078365; }
+.connection.pending { color:#b66b12; }
+.usage > div { display:grid; align-items:center; grid-template-columns:28px 1fr 44px; gap:5px; font-variant-numeric:tabular-nums; font-size:12px; }
+.usage meter { width:100%; height:11px; border:none; }
+meter::-webkit-meter-bar { background:#e9eff0; border:0; }
+meter::-webkit-meter-optimum-value { background:#139b8d; }
+.usage div+div meter::-webkit-meter-optimum-value { background:#537bb8; }
+.usage .missing { visibility:hidden; }
+.host-attributes :deep(table) { table-layout:fixed; }
+.host-attributes :deep(.el-descriptions__content) { overflow-wrap:anywhere; word-break:break-word; }
+.host-attributes :deep(.el-select) { max-width:100%; }
+.profile { display:grid; grid-template-columns:1.4fr repeat(3,1fr); background:#15383d; border-radius:12px; color:white; padding:22px; gap:16px; align-items:center; }
+.profile-id { display:flex; align-items:center; gap:12px; }
+.profile-id .el-icon { font-size:26px; color:#52dbc3; }
+.profile span,.profile strong { display:block; font-size:12px; color:#c4dfdf; line-height:1.9; overflow-wrap:anywhere; }
+.profile strong { font-size:16px; color:white; }
+.snapshot-time,.host-graph h4 span { font-weight:400; font-size:12px; color:#637782; }
+.snapshot-time { margin-top:8px; }
+.asset-links { position:sticky; top:-1px; z-index:5; background:white; margin:10px 0; display:flex; gap:18px; overflow:auto; border-bottom:1px solid #e6ecee; }
+.asset-links button { flex-shrink:0; font-weight:550; padding:13px 0; border-bottom:2px solid transparent; }
+.asset-links button:hover { border-color:#087f76; }
+.asset-links button span { color:#647780; font-size:12px; }
+[data-block] { scroll-margin-top:60px; }
+.container-assets,.host-graph { margin-top:16px; border:1px solid #e2e9eb; border-radius:10px; padding:16px; min-width:0; overflow-wrap:anywhere; }
+[data-block] h4 { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; color:#223941; font-size:15px; flex-wrap:wrap; }
+.host-graph { margin-bottom:14px; }
+@media(max-width:740px) {
+  .filters .el-input { width:100%; }
+  .filters .el-select { width:calc(50% - 5px); }
+  .profile { grid-template-columns:repeat(2,1fr); padding:14px; }
+  .profile strong { font-size:14px; }
+  .profile-id .el-icon { display:none; }
+  .container-assets,.host-graph { padding:10px; }
+  .inventory :deep(.el-pagination) { overflow:auto; }
+}
+</style>
