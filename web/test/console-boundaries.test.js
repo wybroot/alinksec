@@ -16,7 +16,6 @@ import {
   upstreamSourceTrustMismatch,
 } from '../src/utils/baselineUpstream.js'
 import {
-  matchesOsVersionPattern,
   evaluateScapTarget,
   partitionScapTargets,
   scapTargetSummary,
@@ -90,17 +89,12 @@ test('REV-025 baseline upstream status stays aligned across upstreams page and p
   assert.equal(provenanceVue.includes('upstreamReleaseStatus'), true)
 })
 
-test('REV-026 SCAP targets apply full-string os_version_pattern matching and explain exclusions', () => {
-  assert.equal(matchesOsVersionPattern('(?i)^ubuntu 24\\.04.*$', 'Ubuntu 24.04.1 LTS'), true)
-  assert.equal(matchesOsVersionPattern('(?i)^ubuntu 24\\.04.*$', 'Ubuntu 22.04.5 LTS'), false)
-  assert.equal(matchesOsVersionPattern('ubuntu.*', 'ubuntu 24.04'), true)
-  assert.equal(matchesOsVersionPattern('ubuntu 24\\.04', 'ubuntu 24.04 extra'), false)
-
-  const pkg = { id: 'pkg-1', os_type: 1, os_version_pattern: '(?i)^ubuntu 24\\.04.*$' }
+test('REV-026 SCAP targets require a matching package decision and explain exclusions', () => {
+  const pkg = { id: 'pkg-1', os_type: 1, os_version_pattern: '(?i:ubuntu) 24[.]04.*' }
   const hosts = [
-    { agent_id: 'u24', hostname: 'SCAP ready', os_type: 1, os_version: 'Ubuntu 24.04 LTS', state: 'ready' },
-    { agent_id: 'u22', hostname: 'SCAP 22', os_type: 1, os_version: 'Ubuntu 22.04 LTS', state: 'ready' },
-    { agent_id: 'unk', hostname: 'SCAP unknown', os_type: 1, os_version: '', state: 'ready' },
+    { package_id: pkg.id, applicable: true, agent_id: 'u24', hostname: 'SCAP ready', os_type: 1, os_version: 'Ubuntu 24.04 LTS', state: 'ready' },
+    { package_id: pkg.id, applicable: false, inapplicable_reason: 'os_version_mismatch', agent_id: 'u22', hostname: 'SCAP 22', os_type: 1, os_version: 'Ubuntu 22.04 LTS', state: 'ready' },
+    { package_id: pkg.id, applicable: false, inapplicable_reason: 'os_version_unknown', agent_id: 'unk', hostname: 'SCAP unknown', os_type: 1, os_version: '', state: 'ready' },
     { agent_id: 'stale', hostname: 'SCAP stale', os_type: 1, os_version: 'Ubuntu 24.04 LTS', state: 'stale' },
     { agent_id: 'win', hostname: 'SCAP windows', os_type: 2, os_version: 'Windows Server 2022', state: 'ready' },
   ]
@@ -121,9 +115,9 @@ test('REV-026 SCAP targets apply full-string os_version_pattern matching and exp
   assert.match(summary, /版本未知 1 台/)
   assert.match(summary, /引擎状态已过期 1 台/)
 
-  const scapVue = readFileSync(resolve(webRoot, 'src/views/Scap.vue'), 'utf8')
-  assert.equal(scapVue.includes('partitionScapTargets'), true)
-  assert.equal(scapVue.includes(':disabled="!host.applicable"'), true)
+  assert.equal(evaluateScapTarget(hosts[0], { ...pkg, id: 'other' }).code, 'unverified')
+  assert.equal(evaluateScapTarget({ ...hosts[0], applicable: undefined }, pkg).applicable, false)
+  assert.equal(evaluateScapTarget({ ...hosts[0], applicable: false }, pkg).applicable, false)
 })
 
 test('REV-027 weak-password coverage keeps page aligned on pagination failure and marks stale retained rows', async () => {

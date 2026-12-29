@@ -58,16 +58,19 @@
         </div>
         <template v-if="admin && ['candidate', 'approved', 'published'].includes(selected.status)">
           <el-input v-model="note" type="textarea" maxlength="2000" show-word-limit placeholder="填写审核、测试或发布说明" />
-          <el-select v-if="selected.status === 'approved'" v-model="testTargets" multiple filterable placeholder="选择适用且就绪的测试主机（最多 10 台）" style="width:100%;margin-top:12px">
-            <el-option v-for="host in testPartition.selectOptions" :key="host.agent_id" :label="host.optionLabel" :value="host.agent_id" :disabled="!host.applicable" />
-          </el-select>
-          <p v-if="selected.status === 'approved'" class="hint">{{ scapTargetSummary(selected, testPartition, 10) }}</p>
+          <template v-if="selected.status === 'approved'">
+            <el-select v-model="testPicker.ids" multiple filterable :multiple-limit="10" :disabled="saving || testPicker.loading || !!testPicker.error" placeholder="选择适用且就绪的测试主机（最多 10 台）" style="width:100%;margin-top:12px">
+              <el-option v-for="host in testPicker.options" :key="host.agent_id" :label="host.optionLabel" :value="host.agent_id" :disabled="!host.applicable" />
+            </el-select>
+            <p v-if="testPicker.error" role="alert">{{ testPicker.error }} <el-button link type="primary" @click="testPicker.reload">重试加载主机</el-button></p>
+            <p v-else class="hint">{{ testPicker.loading ? '正在核对主机适用性…' : testPicker.summary }}</p>
+          </template>
           <div class="toolbar">
             <template v-if="selected.status === 'candidate'">
               <el-button type="primary" :loading="saving" @click="decide('approve')">批准测试</el-button><el-button type="danger" :loading="saving" @click="decide('reject')">拒绝内容</el-button>
             </template>
             <template v-if="selected.status === 'approved'">
-              <el-button :loading="saving" @click="decide('test')">下发内容测试</el-button>
+              <el-button :loading="saving" :disabled="!testPicker.canSubmit" @click="decide('test')">下发内容测试</el-button>
               <el-button type="primary" :disabled="!selected.testReady" :loading="saving" @click="decide('publish')">发布内容</el-button>
               <span class="hint">发布需要完整测试结果，且无 error／unknown。</span>
             </template>
@@ -84,10 +87,16 @@
     <el-dialog v-model="createVisible" title="发起标准核查" width="min(640px, calc(100vw - 32px))">
       <el-form label-width="90px">
         <el-form-item label="任务名称"><el-input v-model="form.name" maxlength="128" aria-label="任务名称" /></el-form-item>
-        <el-form-item label="已发布内容"><el-select v-model="form.packageId" style="width:100%" @change="form.agentIds = []"><el-option v-for="item in packages.filter(p => p.status === 'published')" :key="item.id" :label="`${item.name} · ${item.version}`" :value="item.id" /></el-select></el-form-item>
-        <el-form-item label="目标主机"><el-select v-model="form.agentIds" multiple filterable style="width:100%"><el-option v-for="host in formalPartition.selectOptions" :key="host.agent_id" :label="host.optionLabel" :value="host.agent_id" :disabled="!host.applicable" /></el-select><span class="hint">{{ scapTargetSummary(selectedFormalPackage, formalPartition, 20) }}</span></el-form-item>
+        <el-form-item label="已发布内容"><el-select v-model="form.packageId" placeholder="选择已发布内容" :disabled="saving" style="width:100%"><el-option v-for="item in packages.filter(p => p.status === 'published')" :key="item.id" :label="`${item.name} · ${item.version}`" :value="item.id" /></el-select></el-form-item>
+        <el-form-item label="目标主机">
+          <el-select v-model="formalPicker.ids" multiple filterable :placeholder="form.packageId ? '选择适用且就绪的主机（最多 20 台）' : '请先选择已发布内容'" :multiple-limit="20" :disabled="!form.packageId || saving || formalPicker.loading || !!formalPicker.error" style="width:100%">
+            <el-option v-for="host in formalPicker.options" :key="host.agent_id" :label="host.optionLabel" :value="host.agent_id" :disabled="!host.applicable" />
+          </el-select>
+          <span v-if="formalPicker.error" role="alert">{{ formalPicker.error }} <el-button link type="primary" @click="formalPicker.reload">重试加载主机</el-button></span>
+          <span v-else class="hint">{{ formalPicker.loading ? '正在核对主机适用性…' : formalPicker.summary }}</span>
+        </el-form-item>
       </el-form>
-      <template #footer><el-button @click="createVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="create">下发核查</el-button></template>
+      <template #footer><el-button @click="createVisible = false">取消</el-button><el-button type="primary" :loading="saving" :disabled="!formalPicker.canSubmit" @click="create">下发核查</el-button></template>
     </el-dialog>
 
     <el-dialog v-model="taskVisible" title="标准核查结果" width="min(1080px, calc(100vw - 32px))">
@@ -122,33 +131,39 @@ import BaselineUpstreamProvenance from '../components/BaselineUpstreamProvenance
 const route = useRoute()
 import { ElMessage } from 'element-plus'
 import { getUser, fetchScapPackages, fetchScapPackage, importScapPackage, decideScapPackage, fetchScapTargets, fetchScapTasks, fetchScapTask, createScapTask, downloadScap } from '../api'
-import { partitionScapTargets, scapTargetSummary } from '../utils/scapTargets'
+import { useScapTargets } from '../composables/useScapTargets'
 
 const admin = computed(() => getUser()?.role === 'admin')
 const canRun = computed(() => ['admin', 'operator'].includes(getUser()?.role))
 const loading = ref(false), saving = ref(false), packages = ref([]), targets = ref([]), tasks = ref({ items: [], total: 0 }), page = ref(1), tab = ref('packages')
 const fileInput = ref(), selected = ref(null), task = ref(null), packageVisible = ref(false), taskVisible = ref(false), createVisible = ref(false)
-const note = ref(''), testTargets = ref([]), expandedHosts = ref([]), form = ref({ name: '', packageId: '', agentIds: [] })
+const note = ref(''), expandedHosts = ref([]), form = ref({ name: '', packageId: '' })
 const labels = { candidate: '待审核', approved: '已审核待测试发布', rejected: '已拒绝', published: '已发布', withdrawn: '已撤回', starting: '引擎检查中', disabled: '未启用', ready: '就绪', running: '执行中', unavailable: '不可用', offline: '离线', unsupported: 'Agent 不支持', stale: '状态已过期', pending: '等待结果', complete: '执行完成', partial: '部分执行失败', failed: '执行失败', timeout: '已超时' }
 const names = { pass: '通过', fail: '失败', error: '执行异常', unknown: '未知', notapplicable: '不适用', notchecked: '未检查', notselected: '未选择', informational: '信息项', fixed: '已修复' }
 const label = value => labels[value] || value
 const outcome = value => `${names[value] || value} (${value})`
-const selectedFormalPackage = computed(() => packages.value.find(p => p.id === form.value.packageId) || null)
-const testPartition = computed(() => partitionScapTargets(targets.value, selected.value))
-const formalPartition = computed(() => partitionScapTargets(targets.value, selectedFormalPackage.value))
-const applicable = content => partitionScapTargets(targets.value, content).applicableHosts
-async function refreshTargetsAndPrune(content, targetIdsRef) {
-  try {
-    targets.value = await fetchScapTargets()
-    const valid = new Set(applicable(content).map(h => h.agent_id))
-    targetIdsRef.value = targetIdsRef.value.filter(id => valid.has(id))
-  } catch { /* preserve primary submission error */ }
-}
+const testPackage = computed(() => packageVisible.value && admin.value && selected.value?.status === 'approved' ? selected.value : null)
+const formalPackage = computed(() => createVisible.value ? packages.value.find(p => p.id === form.value.packageId && p.status === 'published') : null)
+const testPicker = useScapTargets(testPackage, 10)
+const formalPicker = useScapTargets(formalPackage, 20)
 async function refresh() {
   loading.value = true
   try { packages.value = await fetchScapPackages(); targets.value = await fetchScapTargets(); tasks.value = await fetchScapTasks(page.value) } catch (e) { packages.value = []; targets.value = []; tasks.value = { items: [], total: 0 }; ElMessage.error(e.message) } finally { loading.value = false }
 }
-async function viewPackage(row) { selected.value = null; try { selected.value = await fetchScapPackage(row.id); note.value = ''; testTargets.value = []; packageVisible.value = true } catch (e) { ElMessage.error(e.message) } }
+let packageRequest = 0
+async function viewPackage(row) {
+  const current = ++packageRequest
+  selected.value = null
+  try {
+    const detail = await fetchScapPackage(row.id)
+    if (current !== packageRequest) return
+    selected.value = detail
+    note.value = ''
+    packageVisible.value = true
+  } catch (e) {
+    if (current === packageRequest) ElMessage.error(e.message)
+  }
+}
 async function viewTask(row) { task.value = null; try { task.value = await fetchScapTask(row.id); expandedHosts.value = task.value.hosts.map(h => h.agent_id); taskVisible.value = true } catch (e) { ElMessage.error(e.message) } }
 async function upload(event) {
   const file = event.target.files?.[0]; event.target.value = ''
@@ -159,15 +174,35 @@ async function upload(event) {
 }
 async function decide(action) {
   if (!note.value.trim()) return ElMessage.error('请填写操作说明')
-  if (action === 'test' && (!testTargets.value.length || testTargets.value.length > 10)) return ElMessage.error('请选择 1 至 10 台测试主机')
+  if (action === 'test' && !testPicker.canSubmit) return ElMessage.error('请选择 1 至 10 台适用的测试主机')
   saving.value = true
-  try { selected.value = await decideScapPackage(selected.value.id, { revision: selected.value.revision, action, note: note.value, agentIds: testTargets.value }); note.value = ''; await refresh(); ElMessage.success('内容状态已更新') } catch (e) { if (action === 'test') await refreshTargetsAndPrune(selected.value, testTargets); ElMessage.error(e.message) } finally { saving.value = false }
+  try {
+    selected.value = await decideScapPackage(selected.value.id, {
+      revision: selected.value.revision, action, note: note.value, agentIds: action === 'test' ? testPicker.ids : [],
+    })
+    note.value = ''
+    if (action === 'test') await testPicker.reload()
+    await refresh()
+    ElMessage.success('内容状态已更新')
+  } catch (e) {
+    ElMessage.error(e.message)
+    if (action === 'test') await testPicker.reload()
+  } finally { saving.value = false }
 }
-function openCreate() { form.value = { name: '', packageId: '', agentIds: [] }; createVisible.value = true }
+function openCreate() { form.value = { name: '', packageId: '' }; createVisible.value = true }
 async function create() {
-  if (!form.value.packageId || !form.value.agentIds.length || form.value.agentIds.length > 20) return ElMessage.error('请选择已发布内容和 1 至 20 台主机')
+  if (!formalPicker.canSubmit) return ElMessage.error('请选择已发布内容和 1 至 20 台适用主机')
   saving.value = true
-  try { const value = await createScapTask(form.value); createVisible.value = false; tab.value = 'tasks'; await refresh(); await viewTask({ id: value.taskId }) } catch (e) { await refreshTargetsAndPrune(selectedFormalPackage.value, computed({ get: () => form.value.agentIds, set: v => { form.value.agentIds = v } })); ElMessage.error(e.message) } finally { saving.value = false }
+  try {
+    const value = await createScapTask({ ...form.value, agentIds: formalPicker.ids })
+    createVisible.value = false
+    tab.value = 'tasks'
+    await refresh()
+    await viewTask({ id: value.taskId })
+  } catch (e) {
+    ElMessage.error(e.message)
+    await formalPicker.reload()
+  } finally { saving.value = false }
 }
 async function changePage(value) { page.value = value; await refresh() }
 async function download(path, name) { try { await downloadScap(path, name) } catch (e) { ElMessage.error(e.message) } }
@@ -179,7 +214,7 @@ watch(() => route.query.package, value => { if (typeof value === 'string') viewP
 .scap-page { display:flex; flex-direction:column; gap:16px; min-width:0; }
 .toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:12px 0; }
 .hash { overflow-wrap:anywhere; font-family:monospace; font-size:12px; }
-.hint { color:#64748b; font-size:12px; line-height:1.7; }
+.hint { color:#64748b; font-size:12px; line-height:1.7; overflow-wrap:anywhere; }
 .outcomes { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
 :deep(.el-descriptions__content) { overflow-wrap:anywhere; }
 </style>

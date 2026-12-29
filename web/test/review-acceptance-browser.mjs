@@ -45,6 +45,16 @@ const errors = []
 const unexpected = []
 
 let failWeakPwdPage2 = false
+let failScapTargets = true
+let scapHostStale = false
+const scapPackage = {
+  id: 'scap-pkg-1', name: 'Ubuntu 24.04 CIS', code: 'CIS-UBUNTU2404', version: '1.0',
+  os_type: 1, status: 'published', os_version_pattern: '^(?i:ubuntu) 24[.]04.*$',
+}
+const scapCandidate = {
+  ...scapPackage, id: 'scap-pkg-2', version: '2.0', status: 'approved', revision: 2,
+  metadata: { manifest: {}, rules: [] }, reviews: [],
+}
 const protectActions = [
   {
     cmd_id: 'cmd-kill-100',
@@ -491,23 +501,32 @@ try {
 
     // SCAP routes (REV-026)
     if (method === 'GET' && path === '/api/baseline/scap/packages') {
-      return ok([
-        {
-          id: 'scap-pkg-1',
-          name: 'Ubuntu 24.04 CIS',
-          code: 'CIS-UBUNTU2404',
-          version: '1.0',
-          os_type: 1,
-          status: 'published',
-          os_version_pattern: '(?i)^ubuntu 24\\.04.*$',
-        },
-      ])
+      return ok([scapPackage, scapCandidate])
+    }
+    if (method === 'GET' && path === '/api/baseline/scap/packages/' + scapCandidate.id) return ok(scapCandidate)
+    if (method === 'POST' && path === `/api/baseline/scap/packages/${scapCandidate.id}/decision`) {
+      posts.push({ path, body: req.postDataJSON() })
+      return ok({ ...scapCandidate, revision: 3, last_test_task: 'scap-test-1' })
     }
     if (method === 'GET' && path === '/api/baseline/scap/targets') {
-      return ok([
-        { agent_id: 'agent-u24', hostname: 'scap-u24-ready', os_type: 1, os_version: 'Ubuntu 24.04.1 LTS', state: 'ready', coverage: { version: '5.9' } },
-        { agent_id: 'agent-el9', hostname: 'scap-rocky9-mismatch', os_type: 1, os_version: 'Rocky Linux 9.4', state: 'ready', coverage: { version: '5.9' } },
-      ])
+      const packageId = url.searchParams.get('packageId')
+      const hosts = [
+        { agent_id: 'agent-u24', hostname: 'scap-u24-ready', os_type: 1, os_version: 'Ubuntu 24.04.1 LTS', state: scapHostStale ? 'stale' : 'ready' },
+        { agent_id: 'agent-el9', hostname: 'scap-rocky9-mismatch', os_type: 1, os_version: 'Rocky Linux 9.4', state: 'ready' },
+      ]
+      if (packageId === null) return ok(hosts)
+      if (packageId === scapPackage.id && failScapTargets) {
+        return route.fulfill({ status: 503, json: { code: 50300, msg: '适用性查询暂不可用' } })
+      }
+      return ok(hosts.map(host => {
+        const reason = host.state === 'stale' ? 'not_ready' : host.agent_id === 'agent-el9' ? 'os_version_mismatch' : ''
+        return { ...host, package_id: packageId, applicable: !reason, inapplicable_reason: reason }
+      }))
+    }
+    if (method === 'POST' && path === '/api/baseline/scap/tasks') {
+      posts.push({ path, body: req.postDataJSON() })
+      scapHostStale = true
+      return route.fulfill({ status: 400, json: { code: 40000, msg: '目标主机的 SCAP 原生引擎尚未就绪' } })
     }
     if (method === 'GET' && path === '/api/baseline/scap/tasks') return ok({ items: [], total: 0 })
 
@@ -948,12 +967,29 @@ try {
   await shot('baseline-upstreams-trust-rotated.png')
   checks.push('rev-025-baseline-upstream-rotated-trust-config-status')
 
-  // 8. REV-026: SCAP formal task target picker disables OS-version-mismatched ready host
+  // 8. REV-026: Both pickers use package decisions, including retry and a host going stale.
   await page.goto(`${base}/scap`)
+  await page.getByRole('row').filter({ hasText: '已审核待测试发布' }).getByRole('button', { name: '查看' }).click()
+  const reviewScap = page.getByRole('dialog', { name: 'SCAP 内容审核' })
+  await expect(reviewScap).toContainText('可选适用主机 1 台')
+  await reviewScap.locator('.el-select').click()
+  await expect(page.getByRole('option', { name: /scap-rocky9-mismatch/ })).toHaveAttribute('aria-disabled', 'true')
+  await page.getByRole('option', { name: /scap-u24-ready/ }).click()
+  await page.keyboard.press('Escape')
+  await reviewScap.getByPlaceholder('填写审核、测试或发布说明').fill('验证候选内容')
+  await reviewScap.getByRole('button', { name: '下发内容测试' }).click()
+  await expect(reviewScap.getByRole('button', { name: '查看最近测试' })).toBeVisible()
+  assert.deepEqual(posts.at(-1).body, { action: 'test', revision: 2, note: '验证候选内容', agentIds: ['agent-u24'] })
+  await reviewScap.locator('.el-dialog__headerbtn').click()
   await page.getByRole('button', { name: '发起标准核查', exact: true }).click()
   const scapDlg = page.getByRole('dialog', { name: '发起标准核查' })
   await scapDlg.locator('.el-select').nth(0).click()
   await page.getByRole('option', { name: /Ubuntu 24\.04 CIS/ }).click()
+  const submitScap = scapDlg.getByRole('button', { name: '下发核查' })
+  await expect(scapDlg).toContainText('适用性查询暂不可用')
+  await expect(submitScap).toBeDisabled()
+  failScapTargets = false
+  await scapDlg.getByRole('button', { name: '重试加载主机' }).click()
   await expect(scapDlg).toContainText('可选适用主机 1 台')
   await expect(scapDlg).toContainText('已禁选 版本不匹配 1 台')
   await scapDlg.locator('.el-select').nth(1).click()
@@ -963,7 +999,15 @@ try {
   await expect(matchedHostOpt).not.toHaveAttribute('aria-disabled', 'true')
   await expect(mismatchHostOpt).toHaveAttribute('aria-disabled', 'true')
   await expect(mismatchHostOpt).toContainText('系统版本不匹配')
+  await shot('scap-package-targets.png')
+  await matchedHostOpt.click()
   await page.keyboard.press('Escape')
+  await scapDlg.getByLabel('任务名称').fill('按内容核查')
+  await submitScap.click()
+  await expect(scapDlg).toContainText('引擎状态已过期 1 台')
+  await expect(submitScap).toBeDisabled()
+  await expect(scapDlg.locator('.el-select').nth(1)).not.toContainText('scap-u24-ready')
+  assert.deepEqual(posts.at(-1).body, { name: '按内容核查', packageId: scapPackage.id, agentIds: ['agent-u24'] })
   await scapDlg.locator('.el-dialog__headerbtn').click()
   checks.push('rev-026-scap-os-version-mismatch-host-disabled')
 

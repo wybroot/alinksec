@@ -1,6 +1,7 @@
 package com.alinksec.bootstrap;
 
 import com.alinksec.common.util.JsonUtils;
+import com.alinksec.gateway.rest.ScapController;
 import com.alinksec.proto.*;
 import com.alinksec.service.baseline.*;
 import com.alinksec.service.command.CommandService;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.*;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
 import java.io.ByteArrayOutputStream;
@@ -21,6 +23,8 @@ import java.util.*;
 import java.util.zip.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /** Real SQLite migration and transaction boundaries. Reports here are protocol
  * fixtures; native SCC evidence is required by the separate platform jobs. */
@@ -127,7 +131,7 @@ class ScapIntegrationTest {
     @Test void targetsReportExactOsVersionApplicabilityAndRejectMixedCreationAtomically()throws Exception{
         String xml="<Benchmark xmlns='http://checklists.nist.gov/xccdf/1.2' id='"+BENCHMARK+"'><Profile id='"+PROFILE+"'/>"
                 +"<Rule id='xccdf_org.alinksec_rule_pass'><title>pass</title></Rule></Benchmark>";
-        String manifest=JsonUtils.write(Map.of("schemaVersion",1,"code","UBUNTU24","version","1","name","Ubuntu 24.04 SCAP","osType",1,"osVersionPattern","(?i)^ubuntu 24\\.04.*$","benchmarkFile","fixture.xml","benchmarkId",BENCHMARK,"profileId",PROFILE));
+        String manifest=JsonUtils.write(Map.of("schemaVersion",1,"code","UBUNTU24","version","1","name","Ubuntu 24.04 SCAP","osType",1,"osVersionPattern","^(?i:Ubuntu) 24\\.04.*$","benchmarkFile","fixture.xml","benchmarkId",BENCHMARK,"profileId",PROFILE));
         byte[] zipBytes;
         try(var out=new ByteArrayOutputStream();var zip=new ZipOutputStream(out)){
             for(var file:Map.of("alinksec-scap.json",manifest,"fixture.xml",xml).entrySet()){zip.putNextEntry(new ZipEntry(file.getKey()));zip.write(file.getValue().getBytes(StandardCharsets.UTF_8));zip.closeEntry();}
@@ -142,9 +146,21 @@ class ScapIntegrationTest {
             ScapReadiness.heartbeat(jdbc,id,RptHeartbeat.newBuilder().setScapContract(1).setScapStatus(JsonUtils.write(Map.of("state","ready","version","5.15","runtime_sha256",PIN,"observed_at",System.currentTimeMillis()/1000,"last_issue",""))).build());
         }
         jdbc.update("UPDATE t_scap_status SET observed_at=observed_at-100000 WHERE agent_id='linux-stale'");
-        var targets=ScapReadiness.targets(jdbc,approved.get("id").toString());
+        String packageId=approved.get("id").toString();
+        var mvc=MockMvcBuilders.standaloneSetup(new ScapController(packages,tasks,jdbc)).build();
+        mvc.perform(get("/api/baseline/scap/targets"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].package_id").doesNotExist());
+        mvc.perform(get("/api/baseline/scap/targets").param("packageId",packageId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].package_id").value(packageId))
+                .andExpect(jsonPath("$.data[0].applicable").isBoolean());
+        var targets=ScapReadiness.targets(jdbc,packageId);
         Map<String,Map<String,Object>> byId=new LinkedHashMap<>();
-        for(var row:targets)byId.put(row.get("agent_id").toString(),row);
+        for(var row:targets) {
+            assertEquals(approved.get("id"),row.get("package_id"));
+            byId.put(row.get("agent_id").toString(),row);
+        }
         assertEquals(true,byId.get("linux").get("applicable"));assertEquals("",byId.get("linux").get("inapplicable_reason"));
         assertEquals(false,byId.get("linux-22").get("applicable"));assertEquals("os_version_mismatch",byId.get("linux-22").get("inapplicable_reason"));
         assertEquals(false,byId.get("linux-unknown").get("applicable"));assertEquals("os_version_unknown",byId.get("linux-unknown").get("inapplicable_reason"));

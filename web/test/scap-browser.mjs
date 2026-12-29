@@ -38,7 +38,12 @@ try {
     const ok = data => route.fulfill({ json: { code: 0, data } })
     const binary = bytes => route.fulfill({ body: bytes, headers: { 'Content-Type': 'application/octet-stream', 'X-Content-SHA256': tamper ? '0'.repeat(64) : hash(bytes) } })
     if (path === prefix + '/packages' && method === 'GET') return ok([fixtures[stage]])
-    if (path === prefix + '/targets') return ok(fixtures.targets)
+    if (path === prefix + '/targets') {
+      const packageId = new URL(req.url()).searchParams.get('packageId')
+      if (packageId === null) return ok(fixtures.targets)
+      assert.equal(packageId, id)
+      return ok(fixtures.packageTargets)
+    }
     if (path === prefix + '/tasks' && method === 'GET') return ok(fixtures.tasks)
     if (path === prefix + '/packages/import') {
       assert.ok(req.postDataBuffer().includes(source), 'upload must contain exact original reviewed archive')
@@ -88,6 +93,7 @@ try {
   await review.getByPlaceholder('填写审核、测试或发布说明').fill('已核对标准来源、继承解析和适用系统范围')
   await review.getByRole('button', { name: '批准测试', exact: true }).click()
   await expect(review.getByRole('button', { name: '发布内容', exact: true })).toBeDisabled()
+  await expect(review).toContainText('可选适用主机 1 台')
   await review.locator('.el-select__wrapper').click()
   await expect(page.getByRole('option', { name: /SCAP windows/ })).toHaveCount(0)
   await expect(page.getByRole('option', { name: /SCAP stale|SCAP unavailable/ })).toHaveCount(0)
@@ -144,6 +150,7 @@ try {
   await create.getByLabel('任务名称').fill('页面标准核查')
   await create.locator('.el-select').nth(0).click()
   await page.getByRole('option', { name: /离线标准核查内容/ }).click()
+  await expect(create).toContainText('可选适用主机 1 台')
   await create.locator('.el-select').nth(1).click()
   await page.getByRole('option', { name: /SCAP ready/ }).click(); await page.keyboard.press('Escape')
   await create.getByRole('button', { name: '下发核查', exact: true }).click()

@@ -59,6 +59,11 @@ export async function captureScap({ mode, sql, ok, request, tokens }) {
   const agent = 'ci-smoke-scap-ready'
   captured.targets = await ok(base + '/targets', { token: tokens.viewer })
   assert.equal(captured.targets.find(t => t.agent_id === 'ci-smoke-scap-stale').state, 'stale')
+  captured.packageTargets = await ok(base + '/targets?packageId=' + encodeURIComponent(id), { token: tokens.operator })
+  assert.ok(captured.packageTargets.every(t => t.package_id === id && typeof t.applicable === 'boolean'))
+  assert.equal(captured.packageTargets.find(t => t.agent_id === agent).applicable, true)
+  assert.equal(captured.packageTargets.find(t => t.agent_id === 'ci-smoke-scap-windows').inapplicable_reason, 'os_mismatch')
+  assert.equal(captured.packageTargets.find(t => t.agent_id === 'ci-smoke-scap-stale').inapplicable_reason, 'not_ready')
   for (const suffix of ['windows', 'stale', 'unavailable']) assert.equal((await request(prefix + '/decision', decide(captured.approved, 'test', tokens.admin, ['ci-smoke-scap-' + suffix]))).status, 400)
   assert.equal((await request(prefix + '/decision', decide(captured.approved, 'test', tokens.admin, [agent, agent]))).status, 400)
   captured.testing = await ok(prefix + '/decision', decide(captured.approved, 'test', tokens.admin, [agent]))
