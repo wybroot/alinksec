@@ -84,7 +84,12 @@ public class SqliteDatabaseConfiguration {
                 "db/common/V042__agent_identity_lifecycle.sql",
                 "db/common/V043__webhook_receipt_visibility.sql",
                 "db/common/V044__command_dispatch_scheduler.sql",
-                "db/common/V045__data_retention_lifecycle.sql"
+                "db/common/V045__data_retention_lifecycle.sql",
+                "db/common/V046__agent_install_ticket.sql",
+                "db/common/V047__enrollment_host_group.sql",
+                "db/common/V048__host_samples.sql",
+                "db/common/V049__host_profile.sql",
+                "db/sqlite/V050__upgrade_package_platform.sql"
         );
 
         private final AtomicBoolean initialized = new AtomicBoolean();
@@ -119,7 +124,7 @@ public class SqliteDatabaseConfiguration {
                 statement.execute("PRAGMA foreign_keys = ON");
                 statement.execute("PRAGMA journal_mode = WAL");
                 statement.execute("PRAGMA synchronous = NORMAL");
-                statement.execute("PRAGMA busy_timeout = 5000");
+                // Keep the pool-configured busy timeout on the migration connection as well.
             }
         }
 

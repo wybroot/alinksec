@@ -24,3 +24,19 @@ export function formatUpgradeDispatchMessage(resp, fallbackCount = 0) {
   }
   return `已创建${batchId}（共 ${total} 台入队），可在下方按批次查看逐主机结果`
 }
+
+export function hostPlatform(host) {
+  const os = { 1: 'linux', 2: 'windows' }[host.osType]
+  const arch = String(host.arch || '').toLowerCase()
+  if (os && ['amd64', 'x64', 'x86_64'].includes(arch)) return os + '-amd64'
+  if (os === 'linux' && ['arm64', 'aarch64'].includes(arch)) return 'linux-arm64'
+  return ''
+}
+
+export function upgradeBlocker(host, pkg) {
+  if (!hostPlatform(host) || hostPlatform(host) !== pkg.platform) return '平台不匹配'
+  if (host.upgradePending) return '已有升级任务'
+  if (host.ver === pkg.version) return '已是目标版本'
+  if (host.upgradeContract !== 1) return '未上报升级看护能力'
+  return ''
+}

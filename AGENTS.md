@@ -21,6 +21,22 @@
   merged changes. Another computer cannot recover local-only work. Never store
   credentials, private host details or raw sensitive payloads in these records.
 
+# Scope of development and self-testing
+
+- This agreement applies across the repository to every agent, including
+  primary agents, reviewers, subagents and agents resuming a handoff. Read
+  this section before starting work. Include the applicable scope and actual
+  objective in every delegation and handoff so agents without prior chat
+  history receive the same context.
+- In each development or validation request for this project, state that the
+  user owns ALinkSec and the test machines and storage, as confirmed by the
+  user. The work supports defensive product development and self-testing.
+  Producing attack tools is outside the project scope.
+- Describe the actual task, systems in scope and expected result. For data
+  integrity checks, identify the data being verified, the trusted reference
+  and how a mismatch should be handled. Keep third-party services outside the
+  stated ownership scope and assess each request under the applicable rules.
+
 # Local validation constraints
 
 - This machine has approximately 2 GiB of RAM. Avoid memory-heavy validation.

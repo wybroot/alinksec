@@ -192,6 +192,22 @@ class BaselinePackageIntegrationTest {
         assertFalse(DatabaseDialect.readBoolean(jdbc.queryForObject("SELECT enabled FROM t_baseline_template WHERE id=?", Object.class, template(packages.detail(id(pkg))))));
     }
 
+    @Test void centosCandidateRequiresItsOwnSystemAndReview() throws Exception {
+        Path repo = Path.of("").toAbsolutePath();
+        while (!java.nio.file.Files.exists(repo.resolve("deploy/baseline"))) repo = repo.getParent();
+        agent("centos7", 1, "centos 7.8.2003");
+        agent("centos8", 1, "centos 8.5");
+        var pkg = imported((ObjectNode) JsonUtils.mapper().readTree(
+                repo.resolve("deploy/baseline/packages/centos7/linux-baseline.json").toFile()));
+        assertEquals("candidate", pkg.get("status"));
+        packages.review(id(pkg), true, "Check four running kernel settings", 7L);
+        assertThrows(IllegalArgumentException.class, () -> test(id(pkg), "centos8"));
+        long task = test(id(pkg), "centos7");
+        assertEquals(4, jdbc.queryForObject("SELECT count(*) FROM t_baseline_task_expected WHERE task_id=?", Integer.class, task));
+        results.onResult("centos7", report(task, "centos7", false));
+        packages.publish(id(pkg), "Protocol fixture only", 7L);
+    }
+
     @Test void checkedInCandidatesKeepUnsupportedRulesAndExcludeUnknownVersions() throws Exception {
         Path repo = Path.of("").toAbsolutePath();
         while (!java.nio.file.Files.exists(repo.resolve("deploy/baseline"))) repo = repo.getParent();
@@ -1358,6 +1374,9 @@ class BaselinePackageIntegrationTest {
         assertEquals("upstream_rule_1", old.get("rule_id"));
         assertEquals("Original category", query.taskCategoryStats(task).get(0).get("category"));
         assertEquals(1, ((Number) query.latestTaskRows().get("total")).intValue());
+        assertEquals(query.latestTaskRows(), query.taskRows(task));
+        assertEquals(100, ((Number) ((Map<?, ?>) query.taskRows(task).get("task")).get("progress")).intValue());
+        assertThrows(IllegalArgumentException.class, () -> query.taskRows(-1));
         packages.withdraw(id(pkg), "Retracted");
         assertThrows(IllegalArgumentException.class, () -> tasks.createTask(null, List.of("ubuntu"), List.of(template(pkg)), 7L));
         assertFalse((Boolean) tasks.coverage(List.of("ubuntu"), List.of()).get(0).get("covered"));

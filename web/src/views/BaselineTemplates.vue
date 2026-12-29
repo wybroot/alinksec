@@ -1,12 +1,20 @@
 <template>
   <div class="template-page">
-    <div class="page-header"><div><h2>基线模板</h2><p>依据 Agent 上报的系统选择已发布模板；候选版本需经审核和测试。</p></div><el-button :loading="loading" @click="load">刷新</el-button></div>
+    <header class="page-intro">
+      <div><h1>基线模板</h1><p>选择适用系统，依次完成导入、审核、测试和发布。</p></div>
+      <div class="page-actions">
+        <el-button :loading="loading" @click="load">刷新</el-button>
+        <el-button @click="$router.push('/baseline')">返回核查</el-button>
+        <el-button type="primary" :disabled="busy || loading" @click="catalog = true">随版模板目录</el-button>
+      </div>
+    </header>
+    <BaselineCatalog v-if="catalog" v-model="catalog" :packages="packages" :admin="admin" :busy="busy" @open="open" @import="importFile" />
     <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" />
     <el-alert v-if="legacyRetired" title="旧 Linux 参考模板已停用。历史核查保留；新核查请导入适用候选包，确认检查范围并完成审核、测试和发布。" type="info" :closable="false" />
     <div v-if="admin" class="panel import-panel">
-      <label>候选模板包 <input type="file" accept=".json,application/json" @change="file = $event.target.files[0]" /></label>
-      <el-button type="primary" :disabled="!file" :loading="busy" @click="importFile">导入候选版本</el-button>
-      <p>导入只保存检查定义。审核、测试核查与发布分别执行。</p>
+      <label>自定义候选模板包 <input type="file" accept=".json,application/json" @change="file = $event.target.files[0]" /></label>
+      <el-button type="primary" :disabled="!file" :loading="busy" @click="importFile(file)">导入候选版本</el-button>
+      <p>也可从随版模板目录选择。CentOS 7 基础包只观察 4 项内核参数，不能作为完整等保结论。</p>
     </div>
     <div class="panel"><h3>已发布模板 · 系统覆盖</h3>
       <el-table :data="templates" stripe empty-text="尚无已发布模板，请导入并审核相应系统的模板包">
@@ -36,7 +44,7 @@
       </template>
     </div>
     <div class="panel"><h3>候选与历史版本</h3>
-      <el-table :data="packages" stripe>
+      <el-table :data="packages" empty-text="暂无候选或历史版本" stripe>
         <el-table-column prop="name" label="模板" min-width="220" />
         <el-table-column label="系统" width="100"><template #default="{ row }">{{ os(row.os_type) }}</template></el-table-column>
         <el-table-column prop="version" label="版本" width="100" />
@@ -102,6 +110,9 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
+import { defineAsyncComponent } from 'vue'
+const catalog = ref(false)
+const BaselineCatalog = defineAsyncComponent(() => import('../components/BaselineCatalog.vue'))
 import { useRoute } from 'vue-router'
 import BaselineUpstreamProvenance from '../components/BaselineUpstreamProvenance.vue'
 const route = useRoute()
@@ -135,10 +146,10 @@ async function open(id) {
   catch (e) { detailError.value = e.message }
   finally { detailLoading.value = false }
 }
-async function importFile() {
-  if (!file.value || busy.value) return
+async function importFile(candidate) {
+  if (!candidate || busy.value) return
   busy.value = true
-  try { const result = await importBaselinePackage(file.value); await load(); await open(result.id); ElMessage.success('候选模板已导入，等待审核') }
+  try { const result = await importBaselinePackage(candidate); await load(); await open(result.id); ElMessage.success('候选模板已导入，等待审核') }
   catch (e) { ElMessage.error(e.message) }
   finally { busy.value = false }
 }
@@ -149,7 +160,7 @@ async function act(action) {
   try {
     const id = detail.value.id
     const actions = { approve: () => reviewBaselinePackage(id, true, note.value), reject: () => reviewBaselinePackage(id, false, note.value), test: () => testBaselinePackage(id, testAgents.value), publish: () => publishBaselinePackage(id, note.value), withdraw: () => withdrawBaselinePackage(id, note.value) }
-    detail.value = await actions[action](); note.value = ''; testAgents.value = []; await load(); ElMessage.success('版本状态已更新')
+    detail.value = await actions[action](); note.value = ''; testAgents.value = []; await load(); if (osMatrix.value) await loadOsMatrix(); ElMessage.success('版本状态已更新')
   } catch (e) { ElMessage.error(e.message) }
   finally { busy.value = false }
 }

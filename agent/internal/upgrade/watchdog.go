@@ -98,7 +98,7 @@ func watchStep(workDir string, m serviceManager, now time.Time) (bool, error) {
 	// The outcome is committed before phase=finished. A crash between those
 	// writes must never turn an already confirmed success into a later rollback.
 	var committed Outcome
-	if err := readJSON(resultPath(workDir, tx.ID), &committed); err == nil && committed.ID == tx.ID && committed.CommandID == tx.CommandID && committed.Complete {
+	if err := readJSON(tx.outcomePath(workDir), &committed); err == nil && committed.ID == tx.ID && committed.CommandID == tx.CommandID && committed.Complete {
 		tx.Phase = "finished"
 		return true, writeJSON(statePath(workDir), tx)
 	} else if err != nil && !os.IsNotExist(err) {
@@ -133,7 +133,7 @@ func watchStep(workDir string, m serviceManager, now time.Time) (bool, error) {
 		if committed.Message == r.Message && !committed.Complete {
 			return false, err
 		}
-		if e := writeJSON(resultPath(workDir, tx.ID), r); e != nil {
+		if e := writeJSON(tx.outcomePath(workDir), r); e != nil {
 			return false, errors.Join(err, e)
 		}
 		return false, err
@@ -151,7 +151,7 @@ func finish(workDir string, tx *transaction, r Outcome, now time.Time) (bool, er
 	}
 	r.ID, r.CommandID, r.Version, r.Time = tx.ID, tx.CommandID, tx.Version, now
 	r.Complete = true
-	if err := writeJSON(resultPath(workDir, tx.ID), r); err != nil {
+	if err := writeJSON(tx.outcomePath(workDir), r); err != nil {
 		return false, err
 	}
 	tx.Phase = "finished"

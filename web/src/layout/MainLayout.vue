@@ -3,18 +3,24 @@
     <!-- 侧边栏 -->
     <aside class="sidebar">
       <div class="logo">
-        <div class="mark">AS</div>
-        <div><b>ALinkSec</b><small>主机安全监测管理平台</small></div>
+        <div class="mark"><svg viewBox="0 0 36 38" width="32" height="34" fill="none" aria-hidden="true">
+          <path d="M18 2 33 8v10q0 11-15 18Q3 29 3 18V8Z" fill="#27c6ac"/>
+          <path d="m10 25 8-15 8 15M15 21h6" stroke="#102e32" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg></div>
+        <div><b>ALinkSec</b><small>主机安全平台</small></div>
       </div>
       <nav class="nav">
-        <div v-for="m in menus" :key="m.path" class="nav-item"
+        <template v-for="group in sections" :key="group.label">
+          <div class="nav-heading">{{ group.label }}</div>
+          <div v-for="m in group.items" :key="m.path" class="nav-item"
              :class="{ active: route.path === m.path }" :title="m.title" :aria-label="m.title"
-             role="button" tabindex="0" @click="router.push(m.path)"
+             role="link" tabindex="0" @click="router.push(m.path)"
              @keydown.enter="router.push(m.path)" @keydown.space.prevent="router.push(m.path)">
           <el-icon><component :is="m.icon" /></el-icon><span>{{ m.title }}</span>
         </div>
+        </template>
       </nav>
-      <div class="sidebar-foot">v1.0.0 · M5<br/>数据源：Agent 实采</div>
+      <div class="sidebar-foot">ALinkSec　·　控制台 v{{ version }}</div>
     </aside>
 
     <!-- 主区域 -->
@@ -65,6 +71,7 @@
 import { computed, onUnmounted, ref } from 'vue'
 import PasswordDialog from '../components/PasswordDialog.vue'
 const passwordOpen=ref(false)
+import { version } from '../../package.json'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { getUser, logout as apiLogout } from '../api'
@@ -83,6 +90,16 @@ onUnmounted(unsubscribeBadge)
 const menus = router.getRoutes()
   .filter(r => r.path !== '/' && r.meta?.title && r.meta?.icon)
   .map(r => ({ path: r.path, title: r.meta.title, icon: r.meta.icon }))
+
+const sections = [
+  ['工作台', ['/dashboard', '/hosts', '/alerts']],
+  ['检测与防护', ['/protect', '/virus', '/vuln', '/libraries']],
+  ['基线与合规', ['/baseline', '/baseline-templates', '/baseline-upstreams', '/scap']],
+  ['平台管理', ['/logs', '/system']],
+].map(([label, paths]) => ({ label, items: paths.map(path => menus.find(m => m.path === path)).filter(Boolean) }))
+for (const menu of menus) {
+  if (!sections.some(group => group.items.includes(menu))) sections.at(-1).items.push(menu)
+}
 
 const logout = async () => {
   try { await ElMessageBox.confirm('确定退出登录？', '提示', { type: 'warning' }) } catch { return }

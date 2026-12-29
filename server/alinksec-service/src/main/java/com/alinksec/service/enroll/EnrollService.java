@@ -104,7 +104,7 @@ public class EnrollService {
         agentRepository.insert(new AgentEntity(
                 null, agentId, host.getHostname(), primaryIp, (short) host.getOsType().getNumber(),
                 host.getOsVersion(), host.getKernel(), host.getArch(), host.getAgentVersion(),
-                machineId, null, AgentEntity.STATUS_PENDING, true, null,
+                machineId, token.groupId(), AgentEntity.STATUS_PENDING, true, null,
                 cert.serial(), null, null, null));
         agentRepository.updateCertificateMetadata(agentId, cert.serial(),
                 cert.expiresAtMs() > 0 ? cert.expiresAtMs() : null);
@@ -365,7 +365,7 @@ public class EnrollService {
                 .build();
     }
 
-    private static String sha256Hex(String input) {
+    static String sha256Hex(String input) {
         try {
             return HexFormat.of().formatHex(
                     MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8)));

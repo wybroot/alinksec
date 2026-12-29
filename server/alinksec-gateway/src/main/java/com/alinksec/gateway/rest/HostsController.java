@@ -12,6 +12,7 @@ import com.alinksec.service.command.CommandService;
 import com.alinksec.service.enroll.EnrollTokenService;
 import com.alinksec.service.protect.ProtectRuleService;
 import com.alinksec.service.query.HostQueryService;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -111,6 +112,32 @@ public class HostsController {
     public ApiResult<Map<String, Object>> deleteGroup(@PathVariable long groupId, HttpServletRequest request) {
         AuditContext.setAction(request, "host_group_delete", "host_group", String.valueOf(groupId), false);
         return ApiResult.ok(query.deleteGroup(groupId));
+    }
+
+    private static Long groupValue(JsonNode node) {
+        if (node != null && node.isNull()) return null;
+        if (node == null || !node.isIntegralNumber() || !node.canConvertToLong() || node.longValue() <= 0) {
+            throw new IllegalArgumentException("请指定有效的主机组 ID，未分组请传 null");
+        }
+        return node.longValue();
+    }
+
+    @PutMapping("/groups/members")
+    public ApiResult<Integer> moveMembers(@RequestBody JsonNode body, HttpServletRequest request) {
+        Long target = groupValue(body.get("groupId"));
+        JsonNode rows = body.path("members");
+        if (!rows.isArray() || rows.isEmpty() || rows.size() > 100) {
+            throw new IllegalArgumentException("每次请选择 1 至 100 台主机");
+        }
+        var members = new java.util.ArrayList<HostQueryService.Member>();
+        for (JsonNode row : rows) {
+            String id = row.path("agentId").textValue();
+            if (id == null || id.isBlank()) throw new IllegalArgumentException("主机 ID 无效");
+            members.add(new HostQueryService.Member(id, groupValue(row.get("groupId"))));
+        }
+        AuditContext.setAction(request, "host_group_move", "host_group", target == null ? "none" : target.toString(), false);
+        AuditContext.setDetailSummary(request, "count=" + members.size() + ",groupId=" + target);
+        return ApiResult.ok(query.moveMembers(target, members));
     }
 
     @PutMapping("/{agentId}/group")
@@ -218,25 +245,75 @@ public class HostsController {
                 "usage", "alinksec-agent uninstall --token=" + armed.token()));
     }
 
-    /**
-     * 生成 Agent 安装注册码（一次性，默认 10 次/7 天）。
-     * 返回 token + 目标主机可用的安装命令模板。
-     */
+    public record EnrollmentOptions(String name, JsonNode groupId) {
+        Long targetGroup() { return groupId == null ? null : groupValue(groupId); }
+    }
+
     @PostMapping("/enroll-token")
-    public ApiResult<Map<String, Object>> createEnrollToken(@RequestParam(defaultValue = "10") int maxUses,
-                                                            @RequestParam(defaultValue = "7") int validDays,
-                                                            jakarta.servlet.http.HttpServletRequest request) {
+    public ApiResult<Map<String, Object>> createEnrollToken(@RequestParam(defaultValue = "1") int maxUses,
+                                                            @RequestParam(defaultValue = "1") int validDays,
+                                                            @RequestBody(required = false) EnrollmentOptions options,
+                                                            HttpServletRequest request,
+                                                            jakarta.servlet.http.HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
         Long uid = AuditContext.actorUid(request);
-        String summary = "maxUses=" + maxUses + ",validDays=" + validDays;
-        String token = AuditContext.runCritical(auditService, request,
+        Long groupId = options == null ? null : options.targetGroup();
+        String summary = "maxUses=" + maxUses + ",validDays=" + validDays + (groupId == null ? "" : ",groupId=" + groupId);
+        var created = AuditContext.runCritical(auditService, request,
                 "enroll_token_create", "enroll_token", null, summary,
-                () -> enrollTokenService.create(uid, maxUses, validDays),
-                null, null, null);
+                () -> {
+                    String raw = enrollTokenService.create(uid, maxUses, validDays, options == null ? null : options.name(), groupId);
+                    return enrollTokenService.findByToken(raw).orElseThrow();
+                }, row -> Long.toString(row.id()), null, null);
         return ApiResult.ok(Map.of(
-                "token", token,
-                "maxUses", maxUses,
-                "validDays", validDays,
-                "usage", "alinksec-agent install --server <服务端地址> --token " + token));
+                "id", created.id(), "token", created.token(), "maxUses", maxUses,
+                "validDays", validDays, "expireAt", created.expireAt().toInstant().toEpochMilli(),
+                "usage", "alinksec-agent install --server <服务端地址>:9443 --ca-file ./alinksec-ca.crt --token-stdin"));
+    }
+
+    @GetMapping("/enroll-tokens/page")
+    public ApiResult<List<Map<String, Object>>> enrollTokenPage(@RequestParam(required = false) Long before,
+                                                               @RequestParam(defaultValue = "false") boolean availableOnly) {
+        return ApiResult.ok(enrollTokenService.listTokens(before, availableOnly, 50));
+    }
+
+    @PostMapping("/enroll-tokens/quick-install")
+    public ApiResult<Map<String, Object>> quickInstall(@RequestBody(required = false) EnrollmentOptions options,
+                                                      HttpServletRequest request,
+                                                      jakarta.servlet.http.HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        Long groupId = options == null ? null : options.targetGroup();
+        var ticket = AuditContext.runCritical(auditService, request, "enroll_quick_install",
+                "enroll_token", null, "maxUses=1,validMinutes=10" + (groupId == null ? "" : ",groupId=" + groupId),
+                () -> enrollTokenService.quickInstall(AuditContext.actorUid(request), groupId),
+                result -> result.get("id").toString(), null, null);
+        return ApiResult.ok(ticket);
+    }
+
+    @PostMapping("/enroll-tokens/{id}/install-ticket")
+    public ApiResult<Map<String, Object>> installTicket(@PathVariable long id, HttpServletRequest request,
+                                                       jakarta.servlet.http.HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        var ticket = AuditContext.runCritical(auditService, request, "enroll_install_ticket",
+                "enroll_token", Long.toString(id), "tokenId=" + id,
+                () -> enrollTokenService.createInstallTicket(id), null, null, null);
+        return ApiResult.ok(ticket);
+    }
+
+    @PostMapping("/enroll-tokens/{id}/reveal")
+    public ApiResult<Map<String, Object>> revealEnrollToken(@PathVariable long id, HttpServletRequest request,
+                                                           jakarta.servlet.http.HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        String token = AuditContext.runCritical(auditService, request, "enroll_token_reveal",
+                "enroll_token", Long.toString(id), "tokenId=" + id,
+                () -> enrollTokenService.reveal(id), null, null, null);
+        return ApiResult.ok(Map.of("token", token));
+    }
+
+    @GetMapping("/enroll-tokens/{id}/agents")
+    public ApiResult<List<Map<String, Object>>> registeredHosts(@PathVariable long id,
+                                                              @RequestParam(defaultValue = "1") int page) {
+        return ApiResult.ok(enrollTokenService.registeredHosts(id, page));
     }
 
     @GetMapping("/enroll-tokens")

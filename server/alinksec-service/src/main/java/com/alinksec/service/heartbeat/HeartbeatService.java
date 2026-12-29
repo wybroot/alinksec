@@ -1,6 +1,8 @@
 package com.alinksec.service.heartbeat;
 
 import com.alinksec.proto.RptHeartbeat;
+import com.alinksec.proto.RptMetricsBatch;
+import com.alinksec.service.metrics.HostResources;
 import com.alinksec.service.agent.AgentEntity;
 import com.alinksec.service.agent.AgentRepository;
 import com.alinksec.service.command.CommandService;
@@ -39,6 +41,11 @@ public class HeartbeatService {
     private final com.alinksec.service.virus.ClamavService clamav;
     private final com.alinksec.service.virus.YaraService yara;
     private final JdbcTemplate jdbc;
+    private final HostResources resources = new HostResources();
+
+    public void onMetrics(String agentId, RptMetricsBatch metrics, long reportedAt) {
+        resources.accept(agentId, metrics, reportedAt, System.currentTimeMillis());
+    }
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.alinksec.service.protect.ProtectionStatusService protectionStatus;
     @org.springframework.beans.factory.annotation.Autowired
@@ -62,9 +69,16 @@ public class HeartbeatService {
 
     @org.springframework.transaction.annotation.Transactional
     public void onHeartbeat(String agentId, RptHeartbeat hb) {
+        onHeartbeat(agentId, hb, System.currentTimeMillis());
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public void onHeartbeat(String agentId, RptHeartbeat hb, long reportedAt) {
         var previous=agentRepository.findByAgentId(agentId);
         if(agentRepository.heartbeat(agentId, hb.getAgentVersion(), hb.getPolicyVersion())!=1)
             throw new SecurityException("agent_disabled_or_deleted");
+        saveSample(jdbc, agentId, hb, System.currentTimeMillis());
+        resources.persist(jdbc, agentId, reportedAt, System.currentTimeMillis());
         if(previous.isPresent() && previous.get().status()==2)
             jdbc.update("UPDATE t_alert SET status=2,handle_remark='主机已恢复在线',handled_at=CURRENT_TIMESTAMP WHERE agent_id=? AND event_type='host_offline' AND status IN (0,1)",agentId);
         agentRepository.virusContract(agentId,hb.getVirusExecutionContract(),hb.getDbVersion());
@@ -94,6 +108,27 @@ public class HeartbeatService {
         }
         // 特征库版本比对（未装/落后均触发；Agent 幂等，版本一致 ACK DONE）
         virusDbService.pushIfOutdated(agentId, hb.getDbVersion());
+    }
+
+    private static Float percent(float value) {
+        return Float.isFinite(value) && value >= 0 && value <= 100 ? value : null;
+    }
+
+    // Timestamp on receipt. The wire format predates optional scalars, so an entirely
+    // absent sample is indistinguishable from four zeroes. Do not chart it as idle.
+    static void saveSample(JdbcTemplate jdbc, String agentId, RptHeartbeat hb, long now) {
+        Float cpu = percent(hb.getCpuUsage()), mem = percent(hb.getMemUsage());
+        if (hb.getUptimeSec() <= 0 && hb.getProcessCount() <= 0
+                && (cpu == null || cpu == 0) && (mem == null || mem == 0)) return;
+        jdbc.update("""
+                INSERT INTO t_host_sample(agent_id, slot, sampled_at, cpu_percent, mem_percent, process_count, uptime_sec)
+                VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT(agent_id,slot) DO UPDATE SET sampled_at=excluded.sampled_at,
+                    cpu_percent=excluded.cpu_percent, mem_percent=excluded.mem_percent,
+                    process_count=excluded.process_count, uptime_sec=excluded.uptime_sec
+                WHERE excluded.sampled_at >= t_host_sample.sampled_at
+                """, agentId, (int) ((now / 60000) % 60), now, cpu, mem,
+                hb.getProcessCount() > 0 ? hb.getProcessCount() : null, hb.getUptimeSec() > 0 ? hb.getUptimeSec() : null);
     }
 
     /** 离线扫描：在线但心跳超时的主机置离线（M2 补平台级 offline 告警） */

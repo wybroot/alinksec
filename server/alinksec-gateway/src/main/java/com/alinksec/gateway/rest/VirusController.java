@@ -121,6 +121,11 @@ public class VirusController {
     public ApiResult<Map<String, Object>> importDb(@RequestParam("file") MultipartFile file,
                                                    HttpServletRequest request) throws Exception {
         Long uid = request.getAttribute("uid") instanceof Number n ? n.longValue() : null;
+        String format = request.getParameter("format");
+        if ("sha256".equals(format)) {
+            return ApiResult.ok(dbService.appendHashes(file.getInputStream(), uid));
+        }
+        if (format != null && !"zip".equals(format)) throw new IllegalArgumentException("未知特征库文件格式");
         return ApiResult.ok(dbService.importPackage(file.getInputStream(), uid));
     }
 

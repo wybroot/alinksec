@@ -102,13 +102,50 @@ try{
  phase=structuredClone(fixture.phases.at(-1))
  phase.responses[base].data.collections=[]
  await page.reload();await page.getByRole('button',{name:'详情',exact:true}).click()
- await expect(page.locator('.el-drawer').getByText('暂无可用记录；不能据此判断资产为空',{exact:true})).toHaveCount(5)
+ const accounts = page.locator('[data-block="accounts"]')
+ const account = phase.responses[base+'/accounts'].data[0]
+ assert.equal(account.name,'fresh-account')
+ await expect(accounts.getByRole('cell',{name:account.name,exact:true})).toBeVisible()
+ await accounts.getByText(/仅看高风险账户/).click()
+ await expect(accounts.getByRole('cell',{name:account.name,exact:true})).toHaveCount(0)
+ for(const section of ['containers','processes','ports','disks']) {
+  await expect(page.locator('[data-block="'+section+'"]').getByText('暂无可用记录；不能据此判断资产为空',{exact:true})).toBeVisible()
+ }
  checks.push('unknown-coverage-empty')
+ // Simulate a pre-extension client and an upgraded client with the same traffic labels.
+ const panel=page.locator('[data-block="hardware"]')
+ const detail=phase.responses[base].data
+ delete detail.hardware
+ detail.resources={sampledAt:Date.now()-720000, receivedAt:Date.now()-180000, memoryUsed:2**30, memoryTotal:4*2**30,
+   traffic:{eth0:{rxRate:0,txRate:null,rx:123,tx:0}}}
+ await page.reload();await page.getByRole('button',{name:'详情',exact:true}).click()
+ await expect(panel).toContainText('历史采样')
+ await expect(panel).toContainText('相差约 9 分钟')
+ await expect(panel).toContainText('尚无硬件快照')
+ await expect(panel).toContainText('1.0 GiB / 4.0 GiB')
+ await expect(panel.locator('.rates b')).toHaveText(['0 B/s','—'])
+ detail.hardware={cpuModel:'fixture processor',logicalCpus:8,physicalCores:4,swapBytes:0,partial:true,
+   collectedAt:Date.now(),interfaces:['eth0','eth1','eth2','eth3'].map((name,i)=>({
+     name,up:i===0,addresses:['2001:db8::'+(i+1)+'/64'],mac:'02:00:00:00:00:0'+i,mtu:1500}))}
+ await page.setViewportSize({width:390,height:844})
+ await page.reload();await page.getByRole('button',{name:'详情',exact:true}).click()
+ await page.locator('.asset-links').getByText('硬件与网络').click()
+ await expect(panel).toContainText('4 核 · 8 逻辑处理器')
+ await expect(panel).toContainText('部分信息缺失或已截断')
+ await expect(panel.locator('.adapter')).toHaveCount(3)
+ await panel.getByRole('button',{name:/查看全部 4/}).click()
+ await expect(panel.locator('.adapter')).toHaveCount(4)
+ await expect(panel.locator('.adapter').last()).toContainText('2001:db8::4/64')
+ await expect(panel.locator('.adapter').last()).toContainText('已停用')
+ assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth))
+ await page.setViewportSize({width:1440,height:1050})
+ checks.push('legacy-traffic-and-mobile-hardware')
  delete phase.responses[base+'/disks']
  // This one read error is intentional; all other unexpected requests still fail.
  const expectedFailure=base+'/disks'
  await page.reload();await page.getByRole('button',{name:'详情',exact:true}).click()
- await expect(page.getByText('主机资产加载失败；当前空白不代表主机没有资产',{exact:true})).toBeVisible()
+ await expect(page.getByText('磁盘读取失败，其他资产仍可查看。请刷新资产重试。',{exact:true})).toBeVisible()
+ await expect(accounts.getByRole('cell',{name:account.name,exact:true})).toBeVisible()
  assert.deepEqual(unexpected.splice(0),['GET '+expectedFailure])
  checks.push('disk-read-failure')
  assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[])

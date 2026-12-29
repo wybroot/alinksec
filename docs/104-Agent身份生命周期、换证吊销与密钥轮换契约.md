@@ -13,6 +13,24 @@
 - **重放与克隆主机拦截**：一旦 Agent 使用签发证书连接主通道，[`AgentIdentityService.authorizeChannelCertificate`](../server/alinksec-service/src/main/java/com/alinksec/service/agent/AgentIdentityService.java) 立即将该主机未完成 nonce 标记为 `finalized = TRUE`，阻止任何后续重放。具有相同 `machine_id` 的克隆/重复主机（不同 nonce）在事务内抛出 `MACHINE_ALREADY_ENROLLED`（`20003`）并回滚，既拒绝重复接入也不浪费注册码名额。
 - **注册码治理（脱敏查询与吊销）**：[`EnrollTokenService`](../server/alinksec-service/src/main/java/com/alinksec/service/enroll/EnrollTokenService.java) 与 [`HostsController`](../server/alinksec-gateway/src/main/java/com/alinksec/gateway/rest/HostsController.java) 提供 `GET /api/hosts/enroll-tokens`（仅返回 `tokenPrefix` 脱敏前缀，绝不暴露完整口令）和 `POST /api/hosts/enroll-tokens/{id}/revoke`（管理员关键审计）。
 
+### 2.1 源码版新增注册码管理接口（REV-028）
+
+仅管理员可操作。保留原列表接口，最近 200 条脱敏返回。沿用原 gRPC 协议的注册字段。V046 迁移新增安装凭证表和注册摘要索引。[V047](../deploy/migrations/V047__enrollment_host_group.sql) 增加可空的 `t_enroll_token.group_id` 外键，存量码保持未分组。普通码和临时单机安装创建接口均接受可选 JSON 字段 `groupId`，取现有主机组的正整数 ID。脱敏列表返回 `group_id` 与 `group_name`。安装凭证继承原码分组，仅首次新建主机时写入。重试、恢复和重连保留当前归属。
+
+- `POST /api/hosts/enroll-token?maxUses=1&validDays=1` 可选 JSON 字段 `name` 最长 80 字符。默认 1 次、1 天，最大 10000 次、365 天。创建响应返回完整码。数据库仍使用原有的注册码字段，按敏感数据保护数据库和备份。
+- `GET /api/hosts/enroll-tokens/page` 按编号倒序每次 50 条，以末行编号作为下一次的 `before`。传 `availableOnly=true` 仅返回可用普通码，排除恢复码、已吊销、过期和已用尽记录。
+- `GET /api/hosts/enroll-tokens/{id}/agents?page=1` 以注册摘要关联已保存的注册记录，每页 20 条。返回注册时间及当前主机信息，缺少历史明细不推断归属。
+- `POST /api/hosts/enroll-tokens/{id}/reveal` 仅允许管理员查看或复制当前有效的普通码。列表和历史接口保持脱敏，查看、签发和创建的响应均要求禁止缓存。
+- `POST /api/hosts/enroll-tokens/{id}/install-ticket` 签发与原码同时到期的安装凭证。总次数为 1 时命令只能用一次，大于 1 时同一条命令可多次使用，即使剩余次数为 1 也保持可复用类型。安装命令不含原注册码，服务端只保存命令凭证摘要。注册时在同一事务内校验凭证、更新已使用标记、核销原码额度并写入主机身份。相同主机使用原命令和原 nonce 重试仍受凭证有效期、批次状态及原重试窗口限制。已使用的摘要用于关联主机，过期未使用的记录在下次签发时清理。
+- `POST /api/hosts/enroll-tokens/quick-install` 在一个事务中创建 10 分钟、1 次的临时码和配套安装命令凭证，操作审计为 `enroll_quick_install`。
+- 「系统管理 → 操作审计」按 `enroll_token_create`、`enroll_token_reveal`、`enroll_install_ticket` 或 `enroll_token_revoke` 查看创建、查看或复制、签发命令及吊销，目标编号为注册码记录 ID。吊销不会撤销主机证书。启动种子仅在注册码表为空时初始化。
+
+### 2.2 主机分组接口
+
+- `GET /api/hosts` 省略 `groupId` 查询全部，传 `0` 只看未分组，正整数按组查询。
+- 管理员和操作员可调用 `PUT /api/hosts/groups/members`。请求体示例为 `{"groupId":3,"members":[{"agentId":"example-a","groupId":null},{"agentId":"example-b","groupId":2}]}`。顶层指定目标，成员逐一指定选中时的原组。未分组须显式传 `null`。一次 1 至 100 台，拒绝重复 ID。目标不存在、成员被禁用或删除、原归属不符时整批失败。成功返回处理数量，审计动作为 `host_group_move`。
+- 主机详情保留 `PUT /api/hosts/{agentId}/group`。可用注册码或定时报表引用会阻止删除主机组，删除时解除失效码的绑定并移出组内主机。
+
 ## 3. 证书序列号绑定与主通道强校验
 
 - **证书台账与迁移**：[`V042__agent_identity_lifecycle.sql`](../deploy/migrations/V042__agent_identity_lifecycle.sql) 新增 `t_enroll_nonce` 与 `t_agent_cert` 两张基础表，并为 `t_agent` 增加 `identity_contract`、`pending_cert_serial`、`cert_expires_at`、`cert_rotated_at`、`revoked_at`、`revoke_reason`。

@@ -6,6 +6,7 @@
  * 适配层把服务端字段映射为页面组件所需结构（页面无需感知后端模型）。
  * ===================================================================== */
 
+import { parseTimestamp } from '../utils/hostTelemetry.js'
 import { readRuleEvidence } from '../utils/vulnerabilityEvidence.js'
 import {
   setOpenAlertCount,
@@ -98,7 +99,7 @@ export const fetchScapPackages = () => get('/api/baseline/scap/packages')
 export const fetchScapPackage = id => get(`/api/baseline/scap/packages/${encodeURIComponent(id)}`)
 export const importScapPackage = file => upload('/api/baseline/scap/packages/import', file)
 export const decideScapPackage = (id, data) => post(`/api/baseline/scap/packages/${encodeURIComponent(id)}/decision`, data)
-export const fetchScapTargets = () => get('/api/baseline/scap/targets')
+export const fetchScapTargets = packageId => get('/api/baseline/scap/targets' + (packageId ? `?packageId=${encodeURIComponent(packageId)}` : ''))
 export const fetchScapTasks = (page = 1) => get(`/api/baseline/scap/tasks?page=${page}&size=20`)
 export const fetchScapTask = id => get(`/api/baseline/scap/tasks/${encodeURIComponent(id)}`)
 export const createScapTask = data => post('/api/baseline/scap/tasks', data)
@@ -150,7 +151,8 @@ export const fetchSelectionCandidate = (kind, key, source) => get(`/api/librarie
 export const fetchSelectionHistory = (kind, key, page = 1) => get(`/api/libraries/selection/history?${new URLSearchParams({ kind, key, page, size: 20 })}`)
 export const decideSourceSelection = body => post('/api/libraries/selection/decision', body)
 export const fetchLibraryGovernance = (id, page = 1) => get(`/api/libraries/sources/${encodeURIComponent(id)}/governance?${new URLSearchParams({ page, size: 20 })}`)
-export const synchronizeLibrary = (id) => post(`/api/libraries/sources/${encodeURIComponent(id)}/sync`, {})
+export const previewLibrary = id => post(`/api/libraries/sources/${encodeURIComponent(id)}/preview`, {})
+export const synchronizeLibrary = (id, request = {}) => post(`/api/libraries/sources/${encodeURIComponent(id)}/sync`, request)
 export const updateLibrarySchedule = (id, plan) => put(`/api/libraries/sources/${encodeURIComponent(id)}/schedule`, plan)
 export const resetLibrarySchedule = (id) => del(`/api/libraries/sources/${encodeURIComponent(id)}/schedule`)
 export const fetchVendorAdvisories = (id, page = 1) => get(`/api/libraries/sources/${encodeURIComponent(id)}/advisories?page=${page}&size=20`)
@@ -215,14 +217,17 @@ const OS = { 1: (v) => v || 'Linux', 2: (v) => v || 'Windows' }
 
 function fmtTime(iso) {
   if (!iso) return '—'
-  const d = new Date(iso)
+  const d = parseTimestamp(iso)
+  if (!d) return '—'
   const p = (x) => String(x).padStart(2, '0')
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
 function fmtAgo(iso) {
   if (!iso) return '—'
-  const s = Math.floor((Date.now() - new Date(iso).getTime()) / 1000)
+  const date = parseTimestamp(iso)
+  if (!date) return '—'
+  const s = Math.floor((Date.now() - date.getTime()) / 1000)
   if (s < 60) return `${Math.max(s, 0)}s 前`
   if (s < 3600) return `${Math.floor(s / 60)}m 前`
   if (s < 86400) return `${Math.floor(s / 3600)}h 前`
@@ -256,6 +261,7 @@ export async function fetchDashboard() {
   const critical = (sevMap[4] ?? 0) + (sevMap[5] ?? 0)
   const top = (topHosts || [])[0]
   return {
+    samples: s.samples || [],
     stats: {
       hosts: s.hosts?.online ?? 0,
       hostsTotal: s.hosts?.total ?? 0,
@@ -418,13 +424,30 @@ export async function armUninstallToken(agentId) {
   return post(`/api/hosts/${agentId}/uninstall-token`, {})
 }
 
-/** 生成 Agent 安装注册码（默认 10 次/7 天） */
-export async function createEnrollToken(maxUses = 10, validDays = 7) {
-  return post(`/api/hosts/enroll-token?maxUses=${maxUses}&validDays=${validDays}`, {})
+export function createEnrollToken(maxUses = 1, validDays = 1, name = '', groupId = null) {
+  return post(`/api/hosts/enroll-token?maxUses=${maxUses}&validDays=${validDays}`, { name, groupId })
 }
 
-export async function fetchEnrollTokens() {
-  return get('/api/hosts/enroll-tokens')
+export function fetchEnrollTokens(availableOnly, before) {
+  const params = new URLSearchParams({ availableOnly: String(availableOnly) })
+  if (before) params.set('before', before)
+  return get(`/api/hosts/enroll-tokens/page?${params}`, { cache: 'no-store' })
+}
+
+export function fetchEnrolledHosts(id, page) {
+  return get(`/api/hosts/enroll-tokens/${encodeURIComponent(id)}/agents?page=${page}`, { cache: 'no-store' })
+}
+
+export function quickInstall(groupId = null) {
+  return post('/api/hosts/enroll-tokens/quick-install', { groupId })
+}
+
+export function createInstallTicket(id) {
+  return post(`/api/hosts/enroll-tokens/${encodeURIComponent(id)}/install-ticket`, {})
+}
+
+export function revealEnrollToken(id) {
+  return post(`/api/hosts/enroll-tokens/${encodeURIComponent(id)}/reveal`, {})
 }
 
 export async function revokeEnrollToken(id) {
@@ -472,6 +495,9 @@ export async function fetchHosts({ keyword = '', status = '', groupId = null, pa
     const state = hostConnectionAndIsolation(h)
     return {
       agentId: h.agent_id,
+      osType: Number(h.os_type),
+      upgradeContract: Number(h.upgrade_contract ?? 0),
+      upgradePending: h.upgrade_pending === true || Number(h.upgrade_pending) === 1,
       virusExecutionContract: Number(h.virus_execution_contract || 0),
       virusDbVersion: h.virus_db_version || '',
       policyVersion: h.policy_version || '',
@@ -479,6 +505,12 @@ export async function fetchHosts({ keyword = '', status = '', groupId = null, pa
       identityContract: Number(h.identity_contract || 0),
       certSerial: h.cert_serial || '',
       rawStatus: Number(h.status ?? 0),
+      kernel: h.kernel,
+      sample: h.sampled_at ? { sampled_at: h.sampled_at, cpu_percent: h.cpu_percent, mem_percent: h.mem_percent } : null,
+      uptime: h.uptime_sec,
+      liveProcesses: h.live_process_count,
+      completed: h.completed_collections,
+      lastHeartbeat: h.last_heartbeat,
       host: h.hostname,
       ip: h.ip || '—',
       os: OS[h.os_type]?.(h.os_version) || h.os_version || '—',
@@ -490,7 +522,6 @@ export async function fetchHosts({ keyword = '', status = '', groupId = null, pa
       maintenanceUntil:Number(h.maintenance_until || 0),
       protect: !!h.protect_enabled,
       hb: fmtAgo(h.last_heartbeat),
-      risk: Number(h.alert_count || 0),
       alertCount: Number(h.alert_count || 0),
       lastEvt: h.last_event || '',
       softwareCount: h.software_count,
@@ -501,7 +532,7 @@ export async function fetchHosts({ keyword = '', status = '', groupId = null, pa
       containerCount: Number(h.container_count || 0),
     }
   })
-  return { list, total: Number(data?.total || 0), page, size }
+  return { list, total: Number(data?.total || 0), page, size, summary: data?.summary }
 }
 
 function hostConnectionAndIsolation(h) {
@@ -554,6 +585,11 @@ export async function deleteHostGroup(id) {
   return del(`/api/hosts/groups/${encodeURIComponent(id)}`)
 }
 
+export function moveGroupMembers(groupId, rows) {
+  const members = rows.map(({ agentId, groupId }) => ({ agentId, groupId }))
+  return put('/api/hosts/groups/members', { groupId, members })
+}
+
 export async function assignHostGroup(agentId, groupId) {
   return put(`/api/hosts/${encodeURIComponent(agentId)}/group`, { groupId: groupId ?? null })
 }
@@ -585,37 +621,40 @@ export async function fetchHostSoftware(agentId, { keyword = '', page = 1, size 
   return { list, total }
 }
 
-export async function fetchHostDetail(agentId) {
-  const [detail, sw, ports, processes, accounts, containers, disks] = await Promise.all([
-    get(`/api/hosts/${agentId}`),
-    fetchHostSoftware(agentId, { page: 1, size: 100 }),
-    get(`/api/hosts/${agentId}/ports`),
-    get(`/api/hosts/${agentId}/processes`),
-    get(`/api/hosts/${agentId}/accounts`),
-    get(`/api/hosts/${agentId}/containers`),
-    get(`/api/hosts/${agentId}/disks`),
-  ])
+export const fetchHostOverview = agentId => get(`/api/hosts/${agentId}`)
+
+export async function fetchHostDetail(agentId, { partial = false } = {}) {
+  const requests = {
+    detail: fetchHostOverview(agentId),
+    software: fetchHostSoftware(agentId, { page: 1, size: 100 }),
+    ...Object.fromEntries(['ports', 'processes', 'accounts', 'containers', 'disks']
+      .map(key => [key, get(`/api/hosts/${agentId}/${key}`)])),
+  }
+  const results = await Promise.allSettled(Object.values(requests))
+  const data = {}, failed = []
+  Object.keys(requests).forEach((key, i) => {
+    if (results[i].status === 'fulfilled') data[key] = results[i].value
+    else if (!partial || key === 'detail') throw results[i].reason
+    else failed.push(key)
+  })
+  const sw = data.software
   return {
-    detail,
-    software: sw.list,
-    softwareTotal: sw.total ?? (detail?.software_count != null ? Number(detail.software_count) : null),
-    ports,
-    processes,
-    accounts,
-    containers,
-    disks,
+    ...data, failed, software: sw?.list,
+    softwareTotal: sw?.total ?? (data.detail?.software_count != null ? Number(data.detail.software_count) : null),
   }
 }
 
 /* ---------------- 基线 ---------------- */
 
-export async function fetchBaseline() {
-  const data = await get('/api/baseline/latest')
-  return (data?.list || []).map((r) => ({
+export const fetchBaselineTasks = page => get(`/api/baseline/tasks?page=${page}&size=10`)
+
+export async function fetchBaselineSummary(taskId) {
+  const data = await get(taskId ? `/api/baseline/tasks/${encodeURIComponent(taskId)}/summary` : '/api/baseline/latest')
+  const rows = (data?.list || []).map((r) => ({
     taskId: data.taskId,
     agentId: r.agent_id,
     host: r.hostname,
-    tpl: r.tpl || '等保 2.0 基线',
+    tpl: r.tpl || '未命名核查',
     rate: Math.round(Number(r.score) || 0),
     errors: Number(r.error_count || 0),
     legacy: Number(r.legacy_count || 0),
@@ -625,6 +664,11 @@ export async function fetchBaseline() {
     l: Number(r.l || 0),
     time: fmtTime(r.checked_at),
   }))
+  return { task: data?.task, rows }
+}
+
+export async function fetchBaseline(taskId) {
+  return (await fetchBaselineSummary(taskId)).rows
 }
 
 export const fetchBaselinePackages = () => get('/api/baseline/packages')
@@ -847,6 +891,10 @@ export async function fetchAgentsForSelect() {
 
 const VIRUS_STATUS = { 0: 'todo', 1: 'quarantined', 2: 'deleted', 3: 'restored', 4: 'whitelisted' }
 
+export const hasVirusSignatures = db => !!db?.db_version && Number(db.hash_count || 0) + Number(db.rule_count || 0) > 0
+export const fetchVirusStats = () => get('/api/virus/stats')
+export const fetchVirusVersions = () => get('/api/virus/db')
+
 export async function fetchVirus(status, { page = 1, size = 20 } = {}) {
   const params = new URLSearchParams({
     page: String(Math.max(1, Number(page) || 1)),
@@ -856,14 +904,16 @@ export async function fetchVirus(status, { page = 1, size = 20 } = {}) {
     params.set('status', String(status))
   }
   const [stats, findings, dbVersions] = await Promise.all([
-    get('/api/virus/stats'),
+    fetchVirusStats(),
     get(`/api/virus/findings?${params.toString()}`),
-    get('/api/virus/db'),
+    fetchVirusVersions(),
   ])
   const db = (dbVersions || [])[0]
   const list = findings?.list || []
   return {
     db: {
+      usable: hasVirusSignatures(db),
+      distribution: stats?.distribution,
       version: db?.db_version || '未导入',
       updated: fmtTime(db?.imported_at),
       hashCount: Number(db?.hash_count || 0).toLocaleString(),
@@ -911,7 +961,7 @@ export async function virusAct(findingIds, action) {
 
 /** 导入特征库包（zip：manifest.json + hashes.txt），成功后自动推送全部 Agent */
 export async function importVirusDb(file) {
-  return upload('/api/virus/db/import', file)
+  return upload(/\.txt$/i.test(file.name) ? '/api/virus/db/import?format=sha256' : '/api/virus/db/import', file)
 }
 
 /** 手动触发特征库推送（新装 Agent 补拉） */

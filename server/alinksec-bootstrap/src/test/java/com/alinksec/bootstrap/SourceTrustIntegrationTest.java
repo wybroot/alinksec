@@ -157,6 +157,21 @@ class SourceTrustIntegrationTest {
         assertEquals(z,detail("hash",hash).get("selectedSource"));assertNotEquals(before,f.latest().get("db_version"));
         assertEquals("Two",((Map<?,?>)f.catalog.selectionCandidate("hash",hash,z).get("declaration")).get("name"));
     }
+    @Test void hashPublicationHonorsManualChoicesSuppressionAndStaleDecisions() throws Exception {
+        f.catalog.signatures(a,signature("One",2),true,f.actor);
+        f.catalog.signatures(z,signature("Two",4),true,f.actor);
+        String initial=f.latest().get("db_version").toString();
+        decide("hash",hash,"select",z);
+        assertNotEquals(initial,f.latest().get("db_version"));
+        assertEquals(1,((Number)f.latest().get("hash_count")).intValue());
+        f.catalog.signatures(z,signature("Updated",4),true,f.actor);
+        assertEquals("stale_decision",detail("hash",hash).get("reason"));
+        assertEquals(0,((Number)f.latest().get("hash_count")).intValue());
+        decide("hash",hash,"automatic","");
+        assertEquals(1,((Number)f.latest().get("hash_count")).intValue());
+        decide("hash",hash,"suppress","");
+        assertEquals(0,((Number)f.latest().get("hash_count")).intValue());
+    }
     @Test void conflictingBuiltinRulesAreHeldAndCanBeReviewedWithoutDroppingRawRows() throws Exception {
         var one=JsonUtils.read(JsonUtils.write(Map.of("name",rule,"type","path","pattern","/tmp/first","severity",2)));
         var two=one.deepCopy();((com.fasterxml.jackson.databind.node.ObjectNode)two).put("pattern","/tmp/second");

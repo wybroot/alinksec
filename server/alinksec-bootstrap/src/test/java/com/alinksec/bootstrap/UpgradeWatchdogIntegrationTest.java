@@ -29,6 +29,28 @@ class UpgradeWatchdogIntegrationTest {
         pkg=jdbc.queryForObject("INSERT INTO t_agent_upgrade_package(version,platform,package_key,sha256,size) VALUES(?,'linux-amd64',?, ?,1) RETURNING id",Long.class,agent,agent+".bin","a".repeat(64));
     }
     @AfterEach void close() { if(jdbc!=null) { jdbc.update("DELETE FROM t_agent_upgrade_package WHERE id=?",pkg);jdbc.update("DELETE FROM t_agent WHERE agent_id=?",agent); } if(pool!=null) pool.close(); }
+    @Test void sameVersionDifferentPlatformsAndBusyTargets() {
+        var service=new UpgradeService(jdbc,mock(CommandService.class),new AlinkSecProperties(),mock(AgentDownloadTokenService.class));
+        String cmd=UUID.randomUUID().toString();
+        try {
+            jdbc.update("INSERT INTO t_agent_upgrade_package(version,platform,package_key,sha256,size) VALUES(?,'linux-arm64',?,?,1)",agent,agent+"-arm.bin","b".repeat(64));
+            assertThrows(org.springframework.dao.DataAccessException.class, () ->
+                jdbc.update("INSERT INTO t_agent_upgrade_package(version,platform,package_key,sha256,size) VALUES(?,'linux-arm64',?,?,1)",agent,agent+"-duplicate.bin","b".repeat(64)));
+            jdbc.update("UPDATE t_agent SET upgrade_contract=1, agent_version=? WHERE agent_id=?","v-local",agent);
+            jdbc.update("INSERT INTO t_command(cmd_id,agent_id,type,status,payload) VALUES(?,?,'agent_upgrade',0,'{}')",cmd,agent);
+            var page=new com.alinksec.service.query.HostQueryService(jdbc).list(agent,null,null,1,10);
+            var item=(Map<?,?>)((List<?>)page.get("list")).get(0);
+            assertTrue(com.alinksec.service.config.DatabaseDialect.readBoolean(item.get("upgrade_pending")));
+            assertEquals(1, ((Number)item.get("upgrade_contract")).intValue());
+            var error=assertThrows(IllegalArgumentException.class,()->service.dispatch(pkg,List.of(agent),null));
+            assertTrue(error.getMessage().contains("未结束"));
+            assertTrue(service.versionDistribution().stream().anyMatch(r->"v-local".equals(r.get("version")) && ((Number)r.get("capable_count")).intValue()>=1));
+        } finally {
+            jdbc.update("DELETE FROM t_command WHERE cmd_id=?",cmd);
+            jdbc.update("DELETE FROM t_agent_upgrade_package WHERE version=? AND platform='linux-arm64'",agent);
+        }
+    }
+
     @Test void upgradeRequiresCurrentDeclaredCapabilityAndRechecksOfflineDelivery() {
         var commands=mock(CommandService.class);var props=new AlinkSecProperties();
         var tokens=mock(AgentDownloadTokenService.class);

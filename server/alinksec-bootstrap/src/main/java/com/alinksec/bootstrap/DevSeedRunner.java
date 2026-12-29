@@ -67,6 +67,7 @@ public class DevSeedRunner implements CommandLineRunner {
     }
 
     private void seedEnrollToken() {
+        // Only seed an empty table. Revoking or expiring the last code must survive a restart.
         if (enrollTokenService.anyExists()) {
             return;
         }

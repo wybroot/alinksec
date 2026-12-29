@@ -99,13 +99,14 @@ public final class SignatureDelta {
     }
 
     private static final class SortedHashes implements AutoCloseable {
+        static final java.util.regex.Pattern KEY = java.util.regex.Pattern.compile("[a-f0-9]{64}");
         final BufferedReader reader; final int max; int count; String previous="";
         SortedHashes(Path file,int max) throws IOException { reader=Files.newBufferedReader(file,StandardCharsets.UTF_8); this.max=max; }
         String next() throws IOException {
             String line=SignaturePackage.readLine(reader);
             if (line==null) return null;
             String[] parts=line.split(" ",-1);
-            if (++count>max || parts.length!=3 || !parts[0].matches("[a-f0-9]{64}") || parts[0].compareTo(previous)<=0) throw new IOException("Base is not a canonical sorted release");
+            if (++count>max || parts.length!=3 || !KEY.matcher(parts[0]).matches() || parts[0].compareTo(previous)<=0) throw new IOException("Base is not a canonical sorted release");
             try { SignaturePackage.checkedHash(parts[0],parts[1],Integer.parseInt(parts[2])); }
             catch (IllegalArgumentException e) { throw new IOException("Invalid canonical signature entry"); }
             previous=parts[0]; return line;

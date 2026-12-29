@@ -32,13 +32,16 @@ public class LibraryCatalog {
         selection = new LibrarySelection(jdbc);
     }
     public synchronized Map<String, Object> signatures(String source, SignaturePackage pkg, boolean replace, Long actor) throws IOException {
-        return storeSignatures(source,pkg,replace,actor,false);
+        return storeSignatures(source,pkg,replace,actor,false,false);
+    }
+    public synchronized Map<String,Object> appendManualHashes(SignaturePackage pkg, Long actor) throws IOException {
+        return storeSignatures("manual",pkg,false,actor,false,true);
     }
     /** Only the native complete-collection/known-expiry path may publish an empty effective snapshot. */
     synchronized Map<String,Object> nativeSignatures(String source,SignaturePackage pkg)throws IOException {
-        return storeSignatures(source,pkg,true,null,true);
+        return storeSignatures(source,pkg,true,null,true,false);
     }
-    private Map<String,Object> storeSignatures(String source,SignaturePackage pkg,boolean replace,Long actor,boolean allowEmpty)throws IOException {
+    private Map<String,Object> storeSignatures(String source,SignaturePackage pkg,boolean replace,Long actor,boolean allowEmpty,boolean preserveExisting)throws IOException {
         if(!allowEmpty && pkg.hashes().isEmpty() && pkg.rules().isEmpty())throw new IllegalArgumentException("拒绝导入空特征库");
         try {
             return transaction.execute(status -> {
@@ -50,10 +53,10 @@ public class LibraryCatalog {
                         jdbc.update("DELETE FROM t_security_hash WHERE source_id = ?", source);
                         jdbc.update("DELETE FROM t_security_rule WHERE source_id = ?", source);
                     }
-                    jdbc.batchUpdate("""
-                            INSERT INTO t_security_hash(source_id,sha256,name,severity) VALUES (?,?,?,?)
-                            ON CONFLICT(source_id,sha256) DO UPDATE SET name=EXCLUDED.name,severity=EXCLUDED.severity
-                            """, pkg.hashes().values(), 500, (stmt, hash) -> {
+                    String conflict = preserveExisting
+                            ? "DO NOTHING" : "DO UPDATE SET name=EXCLUDED.name,severity=EXCLUDED.severity";
+                    jdbc.batchUpdate("INSERT INTO t_security_hash(source_id,sha256,name,severity) VALUES (?,?,?,?) "
+                            + "ON CONFLICT(source_id,sha256) " + conflict, pkg.hashes().values(), 500, (stmt, hash) -> {
                         stmt.setString(1, source); stmt.setString(2, hash.sha256()); stmt.setString(3, hash.name()); stmt.setInt(4, hash.severity());
                     });
                     for (JsonNode rule : pkg.rules()) jdbc.update("""
@@ -89,7 +92,7 @@ public class LibraryCatalog {
         try {
             int[] selectedHashes={0},candidateGroups={0};
             try (BufferedWriter writer = Files.newBufferedWriter(hashes, StandardCharsets.UTF_8)) {
-                selection.each("hash",choice -> {
+                selection.eachForRelease("hash",choice -> {
                     if(rejectExcessCandidates && !choice.contextComplete())throw new IllegalArgumentException("单条情报当前来源超过128个，请先退役多余来源");
                     candidateGroups[0]++;
                     if(!choice.effective())return;
@@ -101,7 +104,7 @@ public class LibraryCatalog {
             }
             int hashCount=selectedHashes[0];
             var ruleRows=new ArrayList<JsonNode>();long[] ruleBytes={0};
-            selection.each("rule",choice -> {
+            selection.eachForRelease("rule",choice -> {
                 if(rejectExcessCandidates && !choice.contextComplete())throw new IllegalArgumentException("单条情报当前来源超过128个，请先退役多余来源");
                 candidateGroups[0]++;
                 if(!choice.effective())return;
@@ -123,7 +126,8 @@ public class LibraryCatalog {
             if (version.isBlank() || jdbc.queryForObject("SELECT count(*) FROM t_virus_db WHERE db_version=?", Integer.class, version) > 0) {
                 version = "lib-" + Long.toString(System.currentTimeMillis(), 36) + "-" + UUID.randomUUID().toString().substring(0, 8);
             }
-            try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(zip))) {
+            try (ZipOutputStream out = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(zip)))) {
+                out.setLevel(Deflater.BEST_SPEED);
                 out.putNextEntry(new ZipEntry("manifest.json"));
                 out.write(JsonUtils.write(Map.of("db_version", version, "hash_count", hashCount, "rule_count", ruleRows.size())).getBytes(StandardCharsets.UTF_8));
                 out.closeEntry();

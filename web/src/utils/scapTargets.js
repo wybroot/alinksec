@@ -9,30 +9,6 @@ const SCAP_STATE_LABELS = {
   stale: '状态已过期',
 }
 
-/**
- * Match RE2 full-string osVersionPattern against host os_version.
- * Supports leading RE2 inline flags such as (?i), (?m), (?s).
- */
-export function matchesOsVersionPattern(pattern, osVersion) {
-  if (typeof pattern !== 'string' || !pattern) return false
-  let body = pattern
-  let flags = ''
-  const inlineFlags = body.match(/^\(\?([ims-]+)\)/)
-  if (inlineFlags) {
-    const enabled = inlineFlags[1].split('-')[0]
-    for (const ch of enabled) {
-      if ((ch === 'i' || ch === 'm' || ch === 's') && !flags.includes(ch)) flags += ch
-    }
-    body = body.slice(inlineFlags[0].length)
-  }
-  try {
-    const regex = new RegExp(`^(?:${body})$`, flags)
-    return regex.test(osVersion == null ? '' : String(osVersion))
-  } catch {
-    return false
-  }
-}
-
 export function evaluateScapTarget(host, content) {
   if (!content) return { applicable: false, code: 'no_content', reason: '未选择内容' }
   if (!host) return { applicable: false, code: 'missing', reason: '主机不可用' }
@@ -56,15 +32,7 @@ export function evaluateScapTarget(host, content) {
     }
     return { applicable: false, code: host.inapplicable_reason || 'inapplicable', reason: '不适用该内容' }
   }
-  const pattern = content.os_version_pattern || content.metadata?.manifest?.osVersionPattern || ''
-  const rawVersion = host.os_version == null ? '' : String(host.os_version)
-  if (matchesOsVersionPattern(pattern, rawVersion)) {
-    return { applicable: true, code: 'applicable', reason: '' }
-  }
-  if (!rawVersion.trim()) {
-    return { applicable: false, code: 'os_version_unknown', reason: '系统版本未知' }
-  }
-  return { applicable: false, code: 'os_version_mismatch', reason: '系统版本不匹配' }
+  return { applicable: false, code: 'unverified', reason: '未确认当前内容的适用性' }
 }
 
 /**
@@ -89,7 +57,7 @@ export function partitionScapTargets(targets, content) {
     }
     const versionText = host.os_version && String(host.os_version).trim() ? host.os_version : '版本未知'
     const optionLabel = evaluation.applicable
-      ? `${host.hostname} · ${host.os_version}`
+      ? `${host.hostname} · ${versionText}`
       : `${host.hostname} · ${versionText}（${evaluation.reason}）`
     const entry = { ...host, ...evaluation, optionLabel }
     selectOptions.push(entry)

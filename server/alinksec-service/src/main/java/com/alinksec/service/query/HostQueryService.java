@@ -1,6 +1,7 @@
 package com.alinksec.service.query;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import com.alinksec.common.util.JsonUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,7 +29,7 @@ public class HostQueryService {
 
     public Map<String, Object> list(String keyword, Integer status, Integer isolationStatus, Long groupId,
                                     int page, int size) {
-        StringBuilder where = new StringBuilder(" WHERE a.status <> 4");
+        StringBuilder where = new StringBuilder(" WHERE a.deleted = FALSE AND a.status <> 4");
         List<Object> args = new ArrayList<>();
         if (keyword != null && !keyword.isBlank()) {
             where.append(" AND (LOWER(a.hostname) LIKE LOWER(?) OR LOWER(a.ip) LIKE LOWER(?) OR LOWER(a.agent_id) LIKE LOWER(?))");
@@ -45,14 +46,20 @@ public class HostQueryService {
             where.append(" AND a.isolation_status = ?");
             args.add(isolationStatus);
         }
-        if (groupId != null) {
+        if (Long.valueOf(0).equals(groupId)) {
+            where.append(" AND a.group_id IS NULL");
+        } else if (groupId != null) {
             where.append(" AND a.group_id = ?");
             args.add(groupId);
         }
         String cond = where.toString();
-        Long total = jdbc.queryForObject(
-                "SELECT count(*) FROM t_agent a" + cond, Long.class,
-                args.toArray());
+        var counts = jdbc.queryForMap("""
+                SELECT count(*) AS total, count(CASE WHEN a.status=1 THEN 1 END) AS online,
+                       count(CASE WHEN a.status IN (2,3) THEN 1 END) AS offline,
+                       count(CASE WHEN a.status=0 THEN 1 END) AS pending,
+                       count(CASE WHEN a.group_id IS NULL THEN 1 END) AS ungrouped
+                FROM t_agent a
+                """ + cond, args.toArray());
 
         List<Object> pageArgs = new ArrayList<>(args);
         pageArgs.add(size);
@@ -60,9 +67,14 @@ public class HostQueryService {
         List<Map<String, Object>> list = jdbc.queryForList("""
                 SELECT a.agent_id, a.hostname, a.ip, a.os_type, a.os_version, a.kernel, a.arch,
                        a.group_id, g.name AS group_name,
+                       hs.sampled_at, hs.cpu_percent, hs.mem_percent, hs.uptime_sec, hs.process_count AS live_process_count,
+                       (SELECT count(*) FROM t_asset_collection_state cs WHERE cs.agent_id=a.agent_id
+                         AND cs.status='complete') AS completed_collections,
                        a.agent_version, a.policy_version, a.maintenance_until, a.status, a.protect_enabled, a.last_heartbeat,
                        a.virus_execution_contract, a.virus_db_version, a.process_action_contract,
-                       a.identity_contract, a.cert_serial,
+                       a.identity_contract, a.cert_serial, a.upgrade_contract,
+                       EXISTS(SELECT 1 FROM t_command u WHERE u.agent_id=a.agent_id
+                           AND u.type='agent_upgrade' AND u.status BETWEEN 0 AND 3) AS upgrade_pending,
                        a.isolation_status, a.isolation_command_id, a.isolation_error, a.isolation_updated_at, a.isolation_contract, a.isolation_automatic, a.isolation_lease_deadline,
                        (SELECT count(*) FROM t_asset_software s WHERE s.agent_id = a.agent_id) AS software_count,
                        (SELECT count(*) FROM t_asset_port p WHERE p.agent_id = a.agent_id) AS port_count,
@@ -75,14 +87,17 @@ public class HostQueryService {
                         ORDER BY t2.last_time DESC LIMIT 1) AS last_event
                 FROM t_agent a
                 LEFT JOIN t_host_group g ON g.id = a.group_id
+                LEFT JOIN t_host_sample hs ON hs.agent_id=a.agent_id AND hs.slot=(
+                    SELECT x.slot FROM t_host_sample x WHERE x.agent_id=a.agent_id ORDER BY x.sampled_at DESC LIMIT 1)
                 """ + cond + "\n" + """
-                ORDER BY a.status, a.hostname
+                ORDER BY a.status, a.hostname, a.agent_id
                 LIMIT ? OFFSET ?
                 """, pageArgs.toArray());
 
         Map<String, Object> result = new HashMap<>();
         result.put("list", list);
-        result.put("total", total == null ? 0 : total);
+        result.put("total", counts.get("total"));
+        result.put("summary", counts);
         return result;
     }
 
@@ -94,7 +109,7 @@ public class HostQueryService {
                        t_agent.identity_contract, t_agent.cert_serial, t_agent.pending_cert_serial, t_agent.cert_expires_at, t_agent.cert_rotated_at, t_agent.revoked_at, t_agent.revoke_reason,
                        t_agent.isolation_status, t_agent.isolation_command_id, t_agent.isolation_error, t_agent.isolation_updated_at, t_agent.isolation_contract, t_agent.isolation_automatic, t_agent.isolation_lease_deadline,
                        t_agent.distro_id, t_agent.distro_version, t_agent.software_inventory_source, t_agent.software_identity_error, t_agent.package_repair_contract, t_agent.virus_execution_contract, t_agent.virus_db_version,
-                       t_agent.process_action_contract,
+                       t_agent.process_action_contract, t_agent.hardware_json, t_agent.resources_json,
                        t_agent.software_collection_status, t_agent.software_collection_error, t_agent.software_attempted_at, t_agent.software_succeeded_at,
                        (SELECT count(*) FROM t_asset_software s WHERE s.agent_id = t_agent.agent_id) AS software_count,
                        (SELECT count(*) FROM t_asset_process p WHERE p.agent_id = t_agent.agent_id) AS process_count
@@ -106,6 +121,14 @@ public class HostQueryService {
             return null;
         }
         var result=rows.get(0);
+        for (String field : List.of("hardware", "resources")) {
+            Object json = result.remove(field + "_json");
+            if (json instanceof String value) result.put(field, JsonUtils.read(value));
+        }
+        result.put("samples", jdbc.queryForList("""
+                SELECT sampled_at, cpu_percent, mem_percent FROM t_host_sample
+                WHERE agent_id=? AND sampled_at>=? ORDER BY sampled_at
+                """, agentId, System.currentTimeMillis() - 3600000));
         result.put("collections",jdbc.queryForList("SELECT category,sequence,status,error,collected_at,received_at,succeeded_sequence,succeeded_collected_at,succeeded_received_at FROM t_asset_collection_state WHERE agent_id=? ORDER BY category",agentId));
         result.put("latest_signature_update", latestSignatureUpdate(agentId));
         result.put("agent_resource", latestAgentResource(agentId));
@@ -395,6 +418,14 @@ public class HostQueryService {
         if (scheduleRefs != null && scheduleRefs > 0) {
             throw new IllegalArgumentException("该主机组正被定时报表任务引用，请先调整报表范围后再删除");
         }
+        // Only detach inactive codes. The foreign key also protects a concurrent new binding.
+        jdbc.update("""
+                UPDATE t_enroll_token SET group_id = NULL WHERE group_id = ?
+                  AND (status <> 1 OR expire_at <= CURRENT_TIMESTAMP OR used_count >= max_uses)
+                """, groupId);
+        if (!jdbc.queryForList("SELECT id FROM t_enroll_token WHERE group_id = ? LIMIT 1", groupId).isEmpty()) {
+            throw new IllegalArgumentException("该主机组仍绑定可用注册码，请联系管理员吊销或等待失效后再删除");
+        }
         int unassigned = jdbc.update("UPDATE t_agent SET group_id = NULL WHERE group_id = ?", groupId);
         jdbc.update("DELETE FROM t_host_group WHERE id = ?", groupId);
         Map<String, Object> out = new HashMap<>();
@@ -403,6 +434,32 @@ public class HostQueryService {
         out.put("name", rows.get(0).get("name"));
         out.put("unassigned_hosts", unassigned);
         return out;
+    }
+
+    public record Member(String agentId, Long groupId) {}
+
+    @Transactional
+    public int moveMembers(Long target, List<Member> members) {
+        if (members.isEmpty() || members.size() > 100) {
+            throw new IllegalArgumentException("每次请选择 1 至 100 台主机");
+        }
+        if (target != null && jdbc.queryForList("SELECT id FROM t_host_group WHERE id=?", target).isEmpty()) {
+            throw new IllegalArgumentException("目标主机组不存在，请刷新后重新选择");
+        }
+        if (members.stream().map(Member::agentId).distinct().count() != members.size()) {
+            throw new IllegalArgumentException("不能重复选择同一台主机");
+        }
+        // Lock in a stable order. A stale selection must roll back the entire move.
+        String update = "UPDATE t_agent SET group_id=? WHERE agent_id=? AND deleted=FALSE AND status<>4 AND ";
+        for (Member member : members.stream().sorted(java.util.Comparator.comparing(Member::agentId)).toList()) {
+            int rows = member.groupId() == null
+                    ? jdbc.update(update + "group_id IS NULL", target, member.agentId())
+                    : jdbc.update(update + "group_id=?", target, member.agentId(), member.groupId());
+            if (rows != 1) {
+                throw new IllegalArgumentException("主机状态或分组已变更，本次未移动任何主机，请重新选择");
+            }
+        }
+        return members.size();
     }
 
     @Transactional

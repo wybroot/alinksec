@@ -58,8 +58,8 @@ public class UpgradeService {
             throw new IllegalArgumentException("version 与 platform 必填（如 1.2.0 / linux-amd64）");
         }
         requirePlatform(platform);
-        if (!version.matches("[A-Za-z0-9][A-Za-z0-9._+\\-]{0,127}")) {
-            throw new IllegalArgumentException("version 必须是最多128字符的安全版本标识");
+        if (!version.matches("[A-Za-z0-9][A-Za-z0-9._+\\-]{0,31}")) {
+            throw new IllegalArgumentException("version 必须是最多32字符的安全版本标识");
         }
         Path dir = Path.of(props.getUpgrade().getStorageDir());
         Files.createDirectories(dir);
@@ -80,6 +80,7 @@ public class UpgradeService {
             if (exists != null && exists > 0) {
                 throw new IllegalArgumentException("该版本已存在: " + version + "/" + platform);
             }
+            checkExecutable(tmp, platform);
             String sha256 = sha256(tmp);
             String packageKey = version + "-" + platform + ".bin";
             // CREATE_NEW performs the existence check and creation atomically;
@@ -136,11 +137,19 @@ public class UpgradeService {
         int onlineCount = 0;
         for (String agentId : agentIds) {
             List<Map<String, Object>> hosts = jdbc.queryForList(
-                    "SELECT os_type, arch, upgrade_contract, status FROM t_agent WHERE agent_id = ? AND status <> 4 AND deleted=false", agentId);
+                    """
+                    SELECT a.os_type, a.arch, a.upgrade_contract, a.status,
+                           EXISTS(SELECT 1 FROM t_command c WHERE c.agent_id=a.agent_id
+                             AND c.type='agent_upgrade' AND c.status BETWEEN 0 AND 3) AS upgrade_pending
+                    FROM t_agent a WHERE a.agent_id=? AND a.status<>4 AND a.deleted=false
+                    """, agentId);
             if (hosts.isEmpty()) {
                 throw new IllegalArgumentException("升级目标主机不存在: " + agentId);
             }
             Map<String, Object> host = hosts.get(0);
+            if (com.alinksec.service.config.DatabaseDialect.readBoolean(host.get("upgrade_pending"))) {
+                throw new IllegalArgumentException("主机已有未结束的升级指令，请先核对升级批次: " + agentId);
+            }
             if (!(host.get("upgrade_contract") instanceof Number capability) || capability.intValue()!=1) {
                 throw new IllegalArgumentException("主机未声明原生升级看护能力，请先人工更新 Agent 并作为 systemd/SCM 服务启动: " + agentId);
             }
@@ -154,7 +163,7 @@ public class UpgradeService {
             }
         }
         int offlineCount = agentIds.size() - onlineCount;
-        try (var batch = commandService.openBatch(agentIds.size())) {
+        try (var batch = commandService.openBatch(agentIds.size(), true)) {
             for (String agentId : agentIds) {
                 CmdAgentUpgrade cmd = CmdAgentUpgrade.newBuilder()
                         .setVersion((String) pkg.get("version"))
@@ -179,6 +188,33 @@ public class UpgradeService {
             }
             return result;
         }
+    }
+
+    // Reject archives and platform mistakes before publication. The Agent still
+    // verifies the digest, Go build information and the running version itself.
+    static void checkExecutable(Path path, String platform) throws IOException {
+        try (var file = new java.io.RandomAccessFile(path.toFile(), "r")) {
+            if (file.length() >= 64) {
+                if (platform.startsWith("linux-")) {
+                    if (file.readInt() == 0x7f454c46 && file.readUnsignedByte() == 2 && file.readUnsignedByte() == 1) {
+                        file.seek(18);
+                        int machine = Short.toUnsignedInt(Short.reverseBytes(file.readShort()));
+                        if (machine == (platform.equals("linux-arm64") ? 183 : 62)) return;
+                    }
+                } else if (file.readUnsignedShort() == 0x4d5a) {
+                    file.seek(60);
+                    long position = Integer.toUnsignedLong(Integer.reverseBytes(file.readInt()));
+                    if (position >= 64 && position <= file.length() - 26) {
+                        file.seek(position);
+                        if (file.readInt() == 0x50450000 && file.readUnsignedShort() == 0x6486) {
+                            file.seek(position + 24);
+                            if (file.readUnsignedShort() == 0x0b02) return;
+                        }
+                    }
+                }
+            }
+        }
+        throw new IllegalArgumentException("文件与所选平台不符，请上传对应的 Agent 可执行文件，勿上传压缩包");
     }
 
     private static void requirePlatform(String platform) {
@@ -212,8 +248,10 @@ public class UpgradeService {
     public List<Map<String, Object>> versionDistribution() {
         return jdbc.queryForList("""
                 SELECT agent_version AS version, count(*) AS count,
+                        SUM(CASE WHEN status=1 THEN 1 ELSE 0 END) AS online_count,
+                        SUM(CASE WHEN upgrade_contract=1 THEN 1 ELSE 0 END) AS capable_count,
                         CASE WHEN SUM(CASE WHEN status <> 1 THEN 1 ELSE 0 END) = 0 THEN true ELSE false END AS all_online
-                FROM t_agent WHERE deleted = false
+                FROM t_agent WHERE deleted = false AND status<>4
                 GROUP BY agent_version ORDER BY count DESC
                 """);
     }

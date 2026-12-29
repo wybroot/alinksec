@@ -23,5 +23,9 @@ test('host detail includes the disk inventory and surfaces a failed disk read', 
     assert.deepEqual((await fetchHostDetail('host')).disks,[{mount:'/data',total_bytes:1000,used_bytes:400}])
     fail=true
     await assert.rejects(fetchHostDetail('host'))
+    const partial = await fetchHostDetail('host', { partial: true })
+    assert.deepEqual(partial.failed, ['disks'])
+    assert.deepEqual(partial.accounts, [])
+    assert.equal(partial.disks, undefined)
   } finally {globalThis.fetch=oldFetch;globalThis.localStorage=oldStorage}
 })

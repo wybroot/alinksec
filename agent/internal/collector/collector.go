@@ -91,6 +91,9 @@ func SnapshotWithKubernetesNode(names []string, log *slog.Logger, kubernetesNode
 			"containers", len(snap.GetContainers()),
 			"duration", time.Since(start).Round(time.Millisecond))
 	}
+	if len(snap.Collected) == len(tasks) {
+		snap.Hardware = hardwareSnapshot()
+	}
 	return snap
 }
 

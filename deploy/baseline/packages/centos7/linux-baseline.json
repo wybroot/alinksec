@@ -1,0 +1,84 @@
+{
+  "code": "ALINKSEC-CENTOS7-BASE",
+  "name": "CentOS 7 内核参数参考核查",
+  "standard": "ALinkSec 基础核查（非完整合规基线）",
+  "product": "CentOS 7 · 需 procps-ng sysctl，仅核查 4 项当前内核参数",
+  "osType": 1,
+  "osVersionPattern": "^[Cc][Ee][Nn][Tt][Oo][Ss] 7(\\.[0-9]+){0,2}$",
+  "version": "1",
+  "items": [
+    {
+      "code": "ALINKSEC-CENTOS7-001",
+      "ruleId": "ALINKSEC-CENTOS7-001",
+      "name": "ICMP 广播回显忽略参数当前值为 1",
+      "category": "基础防护",
+      "severity": 3,
+      "check": {
+        "type": "cmd_output",
+        "cmd": "sysctl -n net.ipv4.icmp_echo_ignore_broadcasts",
+        "operator": "eq",
+        "expected": "1",
+        "timeout_ms": 5000
+      },
+      "remediation": "仅观察当前内核参数；不证明完整 ICMP 或网络防护策略。 由管理员按业务和发行版人工处置；本包不提供自动修复。"
+    },
+    {
+      "code": "ALINKSEC-CENTOS7-002",
+      "ruleId": "ALINKSEC-CENTOS7-002",
+      "name": "net.ipv4.tcp_syncookies 当前值为 1",
+      "category": "基础防护",
+      "severity": 3,
+      "check": {
+        "type": "cmd_output",
+        "cmd": "sysctl -n net.ipv4.tcp_syncookies",
+        "operator": "eq",
+        "expected": "1",
+        "timeout_ms": 5000
+      },
+      "remediation": "仅观察当前内核参数；不证明完整 SYN Flood 防护或重启后的持久配置。 由管理员按业务和发行版人工处置；本包不提供自动修复。"
+    },
+    {
+      "code": "ALINKSEC-CENTOS7-003",
+      "ruleId": "ALINKSEC-CENTOS7-003",
+      "name": "IPv4 all.accept_redirects 当前值为 0",
+      "category": "基础防护",
+      "severity": 3,
+      "check": {
+        "type": "cmd_output",
+        "cmd": "sysctl -n net.ipv4.conf.all.accept_redirects",
+        "operator": "eq",
+        "expected": "0",
+        "timeout_ms": 5000
+      },
+      "remediation": "仅观察 all 参数；各接口、default 参数及转发状态仍需人工核对，不宣称全部接口已拒绝重定向。 由管理员按业务和发行版人工处置；本包不提供自动修复。"
+    },
+    {
+      "code": "ALINKSEC-CENTOS7-004",
+      "ruleId": "ALINKSEC-CENTOS7-004",
+      "name": "IPv4 all.accept_source_route 当前值为 0",
+      "category": "基础防护",
+      "severity": 3,
+      "check": {
+        "type": "cmd_output",
+        "cmd": "sysctl -n net.ipv4.conf.all.accept_source_route",
+        "operator": "eq",
+        "expected": "0",
+        "timeout_ms": 5000
+      },
+      "remediation": "仅观察 all 参数；仍需核对实际接口、default 参数和主机网络角色。 由管理员按业务和发行版人工处置；本包不提供自动修复。"
+    }
+  ],
+  "unsupported": [
+    {
+      "ruleId": "ALINKSEC-CENTOS7-IP-FORWARD",
+      "reason": "IPv4 转发取决于路由、容器和业务角色；os_type/os_version 不包含该角色信息，通用候选不据此断言必须关闭。"
+    }
+  ],
+  "schemaVersion": 1,
+  "source": {
+    "name": "ALinkSec CentOS 7 kernel checks",
+    "version": "1",
+    "url": "https://github.com/wybroot/alinksec/blob/main/deploy/baseline/centos7-definitions.json",
+    "sha256": "41ee0b93c1c3275aba375953b697e61984df6e0f6650b837b00ca4651fdac6e1"
+  }
+}

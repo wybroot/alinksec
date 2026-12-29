@@ -70,6 +70,28 @@ public record SignaturePackage(String version, Map<String, Hash> hashes, List<Js
         if (manifest.has("rule_count") && manifest.path("rule_count").asInt(-1) != rules.size()) throw new IllegalArgumentException("rule_count 与有效规则数不一致");
         return new SignaturePackage(version, hashes, rules);
     }
+    public static SignaturePackage plainHashes(InputStream input, LibraryProperties props) throws IOException {
+        byte[] data = readBounded(input, Math.min(4L << 20, props.getMaxDownloadBytes()));
+        Map<String, Hash> hashes = new TreeMap<>();
+        var pattern = java.util.regex.Pattern.compile("[0-9a-fA-F]{64}");
+        try (var reader = new BufferedReader(new InputStreamReader(new ByteArrayInputStream(data), StandardCharsets.UTF_8))) {
+            String line;
+            int number = 0;
+            while ((line = readLine(reader)) != null) {
+                number++;
+                if (number == 1 && line.startsWith("\uFEFF")) line = line.substring(1);
+                line = line.strip();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                if (!pattern.matcher(line).matches()) throw new IllegalArgumentException("第 " + number + " 行应为一条 SHA256");
+                var hash = checkedHash(line, "Malware.KnownHash", 4);
+                hashes.put(hash.sha256(), hash);
+                if (hashes.size() > props.getMaxHashes()) throw new IllegalArgumentException("哈希库超过容量上限");
+            }
+        }
+        if (hashes.isEmpty()) throw new IllegalArgumentException("清单中没有 SHA256");
+        return new SignaturePackage("", hashes, List.of());
+    }
+
     public static Map<String, Hash> readHashes(InputStream input, int max) throws IOException {
         Map<String, Hash> hashes = new TreeMap<>();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
@@ -97,8 +119,10 @@ public record SignaturePackage(String version, Map<String, Hash> hashes, List<Js
         }
         return value == -1 && text.isEmpty() ? null : text.toString();
     }
+    private static final java.util.regex.Pattern HASH_PATTERN = java.util.regex.Pattern.compile("[a-fA-F0-9]{64}");
+    private static final java.util.regex.Pattern NAME_SPACE = java.util.regex.Pattern.compile("\\s");
     public static Hash checkedHash(String sha, String name, int severity) {
-        if (!sha.matches("[a-fA-F0-9]{64}") || name.isBlank() || name.length() > 255 || name.matches(".*\\s.*") || severity < 1 || severity > 5) throw new IllegalArgumentException("哈希情报格式非法");
+        if (!HASH_PATTERN.matcher(sha).matches() || name.isBlank() || name.length() > 255 || NAME_SPACE.matcher(name).find() || severity < 1 || severity > 5) throw new IllegalArgumentException("哈希情报格式非法");
         return new Hash(sha.toLowerCase(Locale.ROOT), name, severity);
     }
     public static void validateRule(JsonNode rule) {

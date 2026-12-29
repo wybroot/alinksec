@@ -70,7 +70,11 @@ public class ReportDispatcher {
     }
 
     public void dispatch(String agentId, com.alinksec.proto.Report report) {
-        if(report.hasMetrics()){metricsForwarder.onBatch(agentId,report.getMetrics());return;}
+        if (report.hasMetrics()) {
+            metricsForwarder.onBatch(agentId, report.getMetrics());
+            heartbeatService.onMetrics(agentId, report.getMetrics(), report.getTs());
+            return;
+        }
         virusTransaction.executeWithoutResult(s->dispatchAccepted(agentId,report));
     }
 
@@ -100,7 +104,7 @@ public class ReportDispatcher {
             return;
         }
         switch (report.getPayloadCase()) {
-            case HEARTBEAT -> heartbeatService.onHeartbeat(agentId, report.getHeartbeat());
+            case HEARTBEAT -> heartbeatService.onHeartbeat(agentId, report.getHeartbeat(), report.getTs());
             case ACK -> commandService.onAck(agentId, report.getAck());
             case ASSET -> assetService.replaceSnapshot(agentId, report.getAsset());
             case SECURITY_EVENT -> {

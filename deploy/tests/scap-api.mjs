@@ -49,17 +49,24 @@ export async function captureScap({ mode, sql, ok, request, tokens }) {
   assert.equal(captured.approved.testReady, false)
   assert.equal((await request(prefix + '/decision', decide(captured.approved, 'publish'))).status, 400)
   captured.checks.push('JWT-admin-review-and-optimistic-revision-race; original-derived-byte-digests; idempotent-source-import')
-  const hosts = [['ready', 1, 'ready'], ['windows', 2, 'ready'], ['stale', 1, 'ready'], ['unavailable', 1, 'unavailable']]
-  for (const [suffix, os, state] of hosts) {
+  const hosts = [['ready', 1, 'ready'], ['older', 1, 'ready', 'ubuntu 22.04'], ['unknown', 1, 'ready', ''], ['windows', 2, 'ready', 'Windows Server 2025'], ['stale', 1, 'ready'], ['unavailable', 1, 'unavailable']]
+  for (const [suffix, os, state, version = 'ubuntu 24.04'] of hosts) {
     const agent = 'ci-smoke-scap-' + suffix
     const coverage = JSON.stringify({ state, version: '5.15', runtime_sha256: pin, observed_at: Math.floor(Date.now() / 1000), last_issue: state === 'unavailable' ? 'scap_runtime_unavailable' : '' })
-    sql(`BEGIN; INSERT INTO t_agent(agent_id,hostname,os_type,os_version,status) VALUES(${quote(agent)},${quote('SCAP ' + suffix)},${os},${quote(os === 1 ? 'ubuntu 24.04' : 'Windows Server 2025')},1);
+    sql(`BEGIN; INSERT INTO t_agent(agent_id,hostname,os_type,os_version,status) VALUES(${quote(agent)},${quote('SCAP ' + suffix)},${os},${quote(version)},1);
       INSERT INTO t_scap_status(agent_id,contract,coverage,observed_at) VALUES(${quote(agent)},1,${quote(coverage)},${Date.now() - (suffix === 'stale' ? 100_000 : 0)}); COMMIT;`)
   }
   const agent = 'ci-smoke-scap-ready'
   captured.targets = await ok(base + '/targets', { token: tokens.viewer })
   assert.equal(captured.targets.find(t => t.agent_id === 'ci-smoke-scap-stale').state, 'stale')
-  for (const suffix of ['windows', 'stale', 'unavailable']) assert.equal((await request(prefix + '/decision', decide(captured.approved, 'test', tokens.admin, ['ci-smoke-scap-' + suffix]))).status, 400)
+  captured.packageTargets = await ok(base + '/targets?packageId=' + encodeURIComponent(id), { token: tokens.operator })
+  assert.ok(captured.packageTargets.every(t => t.package_id === id && typeof t.applicable === 'boolean'))
+  assert.equal(captured.packageTargets.find(t => t.agent_id === agent).applicable, true)
+  assert.equal(captured.packageTargets.find(t => t.agent_id === 'ci-smoke-scap-windows').inapplicable_reason, 'os_mismatch')
+  assert.equal(captured.packageTargets.find(t => t.agent_id === 'ci-smoke-scap-stale').inapplicable_reason, 'not_ready')
+  assert.equal(captured.packageTargets.find(t => t.agent_id === 'ci-smoke-scap-older').inapplicable_reason, 'os_version_mismatch')
+  assert.equal(captured.packageTargets.find(t => t.agent_id === 'ci-smoke-scap-unknown').inapplicable_reason, 'os_version_unknown')
+  for (const suffix of ['windows', 'stale', 'unavailable', 'older', 'unknown']) assert.equal((await request(prefix + '/decision', decide(captured.approved, 'test', tokens.admin, ['ci-smoke-scap-' + suffix]))).status, 400)
   assert.equal((await request(prefix + '/decision', decide(captured.approved, 'test', tokens.admin, [agent, agent]))).status, 400)
   captured.testing = await ok(prefix + '/decision', decide(captured.approved, 'test', tokens.admin, [agent]))
   captured.pending = await ok(base + '/tasks/' + captured.testing.last_test_task, { token: tokens.viewer })
@@ -89,6 +96,10 @@ export async function captureScap({ mode, sql, ok, request, tokens }) {
   captured.published = await ok(prefix + '/decision', decide(captured.ready, 'publish'))
   const selection = { packageId: id, agentIds: [agent], name: '标准核查任务' }
   assert.equal((await request(base + '/tasks', { ...options, token: tokens.viewer, body: selection })).status, 403)
+  const mixed = { ...selection, agentIds: [agent, 'ci-smoke-scap-older'] }
+  const beforeMixed = await ok(base + '/tasks', { token: tokens.viewer })
+  assert.equal((await request(base + '/tasks', { ...options, token: tokens.operator, body: mixed })).status, 400)
+  assert.equal((await ok(base + '/tasks', { token: tokens.viewer })).total, beforeMixed.total)
   const taskId = (await ok(base + '/tasks', { ...options, token: tokens.operator, body: selection })).taskId
   captured.regular = await ok(base + '/tasks/' + taskId, { token: tokens.viewer })
   assert.equal(captured.regular.snapshot.resolution.resolver, captured.published.resolution.resolver)

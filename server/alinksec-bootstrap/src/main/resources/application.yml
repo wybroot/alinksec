@@ -34,6 +34,11 @@ alinksec:
     max-cves-per-import: 10000
     retain-versions: 10
     retain-days: 7
+    sources:
+      - id: community_sha256_v1
+        type: community-sha256
+        enabled: false
+        interval-ms: 86400000
     storage:
       backend: ${ALINKSEC_LIBRARY_STORAGE:local}
       endpoint: ${ALINKSEC_LIBRARY_S3_ENDPOINT:}

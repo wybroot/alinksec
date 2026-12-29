@@ -44,7 +44,19 @@ const posts = []
 const errors = []
 const unexpected = []
 
+let enrollmentCreates = 0
+let enrollmentRevoked = false
 let failWeakPwdPage2 = false
+let failScapTargets = true
+let scapHostStale = false
+const scapPackage = {
+  id: 'scap-pkg-1', name: 'Ubuntu 24.04 CIS', code: 'CIS-UBUNTU2404', version: '1.0',
+  os_type: 1, status: 'published', os_version_pattern: '^(?i:ubuntu) 24[.]04.*$',
+}
+const scapCandidate = {
+  ...scapPackage, id: 'scap-pkg-2', version: '2.0', status: 'approved', revision: 2,
+  metadata: { manifest: {}, rules: [] }, reviews: [],
+}
 const protectActions = [
   {
     cmd_id: 'cmd-kill-100',
@@ -155,6 +167,28 @@ try {
     }
 
     // Hosts routes (REV-022, BKL-010, BKL-020, BKL-026, BKL-038, BKL-045, Config Integrity)
+    if (method === 'GET' && path === '/api/hosts/enroll-tokens/page') {
+      if (enrollmentRevoked && url.searchParams.get('availableOnly') === 'true') return ok([])
+      return ok([{ id: 42, tokenPrefix: 'ENROLL-ABCDE...', state: enrollmentRevoked ? 'revoked' : 'active',
+        note: '模拟机房', group_id: 1, group_name: '生产区', used_count: 1, max_uses: 2, expireAt: Date.now() + 3600000 }])
+    }
+    if (method === 'POST' && path === '/api/hosts/enroll-token') {
+      assert.equal(req.postDataJSON().groupId, 1)
+      enrollmentCreates++
+      assert.equal(url.searchParams.get('maxUses'), '1')
+      assert.equal(url.searchParams.get('validDays'), '1')
+      return ok({ token: 'fixture-only-on-create', id: 43, maxUses: 1, expireAt: Date.now() + 86400000 })
+    }
+    if (method === 'GET' && path === '/api/hosts/enroll-tokens/42/agents') {
+      return ok([{ hostname: 'fixture-host', agent_id: 'fixture-42', created_at_ms: Date.now() }])
+    }
+    if (method === 'POST' && path === '/api/hosts/enroll-tokens/42/reveal') {
+      return ok({ token: 'fixture-visible-when-requested' })
+    }
+    if (method === 'POST' && path === '/api/hosts/enroll-tokens/42/revoke') {
+      enrollmentRevoked = true
+      return ok({ revoked: true })
+    }
     if (method === 'GET' && path === '/api/hosts/groups') return ok(hostGroups)
     if (method === 'POST' && path === '/api/hosts/groups') {
       const body = req.postDataJSON()
@@ -162,6 +196,15 @@ try {
       hostGroups.push(created)
       posts.push({ path, body })
       return ok(created)
+    }
+    if (method === 'PUT' && path === '/api/hosts/groups/members') {
+      const body = req.postDataJSON()
+      assert.deepEqual(body.members, [{ agentId: 'agent-edge-1', groupId: edgeHostGroup.id }])
+      const target = hostGroups.find(g => g.id === body.groupId)
+      edgeHostGroup = target ? { id: target.id, name: target.name } : { id: null, name: '' }
+      hostGroups.forEach(g => { g.host_count = g.id === edgeHostGroup.id ? 1 : 0 })
+      posts.push({ path, body })
+      return ok(1)
     }
     if (method === 'PUT' && path === '/api/hosts/agent-edge-1/group') {
       const body = req.postDataJSON()
@@ -171,6 +214,16 @@ try {
       return ok({ agent_id: 'agent-edge-1', group_id: edgeHostGroup.id, group_name: edgeHostGroup.name || null })
     }
     if (method === 'GET' && path === '/api/hosts') {
+      if (url.searchParams.get('keyword') === 'paginate-fixture') {
+        const second = url.searchParams.get('page') === '2'
+        const list = Array.from({ length: second ? 1 : 20 }, (_, i) => {
+          const hostname = 'paginate-fixture-' + (second ? 21 : i + 1)
+          return { agent_id: hostname, hostname, status: 1, group_id: null }
+        })
+        return ok({ total: 21, list })
+      }
+      const group = url.searchParams.get('groupId')
+      if (group !== null && Number(group) !== (edgeHostGroup.id ?? 0)) return ok({ total: 0, list: [] })
       return ok({
         total: 1,
         list: [
@@ -184,6 +237,7 @@ try {
             os_version: 'Ubuntu 24.04',
             arch: 'amd64',
             agent_version: '0.0.4',
+            upgrade_contract: 1,
             policy_version: 'v20261219-09',
             virus_db_version: 'sig-20261219',
             process_action_contract: 1,
@@ -270,8 +324,15 @@ try {
     }
 
     // System routes (BKL-032, BKL-035, REV-016/BKL-037, REV-024)
-    if (method === 'GET' && path === '/api/upgrade/packages') return ok([])
-    if (method === 'GET' && path === '/api/upgrade/versions') return ok([{ agent_version: '0.0.4', count: 1, online_count: 1 }])
+    if (method === 'GET' && path === '/api/upgrade/packages') return ok([
+      { id: 41, platform: 'linux-amd64', version: '0.0.5', sha256: 'a'.repeat(64) },
+      { id: 42, platform: 'linux-arm64', version: '0.0.5', sha256: 'b'.repeat(64) },
+    ])
+    if (method === 'POST' && path === '/api/upgrade/dispatch') {
+      assert.deepEqual(req.postDataJSON(), { packageId: 41, agentIds: ['agent-edge-1'] })
+      return ok({ batchId: 'batch-up-01', queued: 1, onlineCount: 1, offlineCount: 0 })
+    }
+    if (method === 'GET' && path === '/api/upgrade/versions') return ok([{ version: '0.0.4', count: 1, online_count: 1, all_online: true, capable_count: 1 }])
     if (method === 'GET' && path === '/api/upgrade/batches') {
       return ok([
         { batch_id: 'batch-up-01', target_version: '0.0.5', total: 2, done_count: 1, failed_count: 0, pending_count: 1, created_at: '2026-12-19 09:40:00' },
@@ -491,23 +552,32 @@ try {
 
     // SCAP routes (REV-026)
     if (method === 'GET' && path === '/api/baseline/scap/packages') {
-      return ok([
-        {
-          id: 'scap-pkg-1',
-          name: 'Ubuntu 24.04 CIS',
-          code: 'CIS-UBUNTU2404',
-          version: '1.0',
-          os_type: 1,
-          status: 'published',
-          os_version_pattern: '(?i)^ubuntu 24\\.04.*$',
-        },
-      ])
+      return ok([scapPackage, scapCandidate])
+    }
+    if (method === 'GET' && path === '/api/baseline/scap/packages/' + scapCandidate.id) return ok(scapCandidate)
+    if (method === 'POST' && path === `/api/baseline/scap/packages/${scapCandidate.id}/decision`) {
+      posts.push({ path, body: req.postDataJSON() })
+      return ok({ ...scapCandidate, revision: 3, last_test_task: 'scap-test-1' })
     }
     if (method === 'GET' && path === '/api/baseline/scap/targets') {
-      return ok([
-        { agent_id: 'agent-u24', hostname: 'scap-u24-ready', os_type: 1, os_version: 'Ubuntu 24.04.1 LTS', state: 'ready', coverage: { version: '5.9' } },
-        { agent_id: 'agent-el9', hostname: 'scap-rocky9-mismatch', os_type: 1, os_version: 'Rocky Linux 9.4', state: 'ready', coverage: { version: '5.9' } },
-      ])
+      const packageId = url.searchParams.get('packageId')
+      const hosts = [
+        { agent_id: 'agent-u24', hostname: 'scap-u24-ready', os_type: 1, os_version: 'Ubuntu 24.04.1 LTS', state: scapHostStale ? 'stale' : 'ready' },
+        { agent_id: 'agent-el9', hostname: 'scap-rocky9-mismatch', os_type: 1, os_version: 'Rocky Linux 9.4', state: 'ready' },
+      ]
+      if (packageId === null) return ok(hosts)
+      if (packageId === scapPackage.id && failScapTargets) {
+        return route.fulfill({ status: 503, json: { code: 50300, msg: '适用性查询暂不可用' } })
+      }
+      return ok(hosts.map(host => {
+        const reason = host.state === 'stale' ? 'not_ready' : host.agent_id === 'agent-el9' ? 'os_version_mismatch' : ''
+        return { ...host, package_id: packageId, applicable: !reason, inapplicable_reason: reason }
+      }))
+    }
+    if (method === 'POST' && path === '/api/baseline/scap/tasks') {
+      posts.push({ path, body: req.postDataJSON() })
+      scapHostStale = true
+      return route.fulfill({ status: 400, json: { code: 40000, msg: '目标主机的 SCAP 原生引擎尚未就绪' } })
     }
     if (method === 'GET' && path === '/api/baseline/scap/tasks') return ok({ items: [], total: 0 })
 
@@ -609,6 +679,14 @@ try {
     }
 
     // Baseline compliance evidence boundary routes (BKL-021)
+    if (method === 'GET' && path === '/api/baseline/tasks') return ok({
+      total: 1, list: [{ id: 76, name: '历史样例', progress: 100, status: 2, agent_count: 1 }],
+    })
+    if (method === 'GET' && path === '/api/baseline/tasks/76/summary') return ok({
+      taskId: 76, task: { id: 76, name: '历史样例', progress: 100, status: 2 },
+      list: [{ hostname: 'history-host', agent_id: 'history', tpl: '历史样例', score: 61 }],
+    })
+    if (method === 'GET' && path === '/api/baseline/tasks/76/category-stats') return ok([])
     if (method === 'GET' && path === '/api/baseline/latest') {
       return ok({
         taskId: 77,
@@ -801,12 +879,118 @@ try {
   await page.goto(`${base}/hosts`)
   await expect(page.locator('.el-table')).toContainText('sig-20261219')
   await expect(page.locator('.el-table')).toContainText('生产区')
+  // Vue Router #2644. On affected Windows Edge versions a history write
+  // during minimization immediately brings the window back to the front.
+  const hiddenWrites = await page.evaluate(() => {
+    const writes = []
+    const original = History.prototype.replaceState
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    try {
+      History.prototype.replaceState = function (...args) {
+        if (document.visibilityState === 'hidden') writes.push('replaceState')
+        return original.apply(this, args)
+      }
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    } finally {
+      History.prototype.replaceState = original
+      if (descriptor) Object.defineProperty(document, 'visibilityState', descriptor)
+      else delete document.visibilityState
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    return writes
+  })
+  assert.deepEqual(hiddenWrites, [], 'hiding the console must not rewrite history')
+  checks.push('minimize-without-history-write')
+  const installer = page.getByRole('dialog', { name: '安装 Agent' })
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.getByRole('button', { name: '+ 安装 Agent' }).click()
+    await expect(installer).toContainText('安装包暂不可用')
+    assert.equal(enrollmentCreates, 0)
+    await expect(installer).toContainText('临时单机安装')
+    await expect(installer.getByRole('button', { name: '创建注册码' })).toHaveCount(0)
+    await installer.locator('.el-dialog__headerbtn').click()
+    await expect(installer).toBeHidden()
+  }
+  await expect(page.getByText('fixture-only-on-create')).toHaveCount(0)
+  await page.getByRole('button', { name: '注册码管理' }).click()
+  const manager = page.getByRole('dialog', { name: '注册码管理' })
+  await expect(manager).toContainText('模拟机房')
+  await expect(manager.getByRole('row').filter({ hasText: '模拟机房' })).toContainText('可复用')
+  await manager.getByRole('button', { name: '新建注册码' }).click()
+  const newCode = page.getByRole('dialog', { name: '新建注册码' })
+  await expect(manager).toContainText('生产区')
+  await newCode.locator('.el-select').click()
+  await page.getByRole('option', { name: '生产区', exact: true }).click()
+  await newCode.getByRole('button', { name: '创建注册码' }).click()
+  await expect(manager).toContainText('fixture-only-on-create')
+  assert.equal(enrollmentCreates, 1)
+  await manager.getByRole('button', { name: '隐藏', exact: true }).click()
+  await manager.getByRole('button', { name: '查看', exact: true }).click()
+  await expect(manager).toContainText('fixture-visible-when-requested')
+  await manager.getByRole('button', { name: '隐藏', exact: true }).click()
+  await expect(manager).not.toContainText('fixture-visible-when-requested')
+  await manager.getByRole('button', { name: '关联主机 (1)' }).click()
+  const linked = page.getByRole('dialog', { name: '关联主机 · #42' })
+  await expect(linked).toContainText('fixture-host')
+  await linked.locator('.el-dialog__headerbtn').click()
+  await manager.getByRole('button', { name: '吊销', exact: true }).click()
+  await page.getByRole('button', { name: '确认吊销' }).click()
+  await expect(manager).not.toContainText('模拟机房')
+  await manager.getByText('全部记录', { exact: true }).click()
+  await expect(manager).toContainText('已吊销')
+  await expect(manager.getByRole('button', { name: '复制注册码' })).toHaveCount(0)
+  await manager.locator('.el-dialog__headerbtn').click()
+  await expect(manager).toBeHidden()
+  checks.push('rev-028-explicit-enrollment-creation-and-revocation')
   await page.getByRole('button', { name: '管理分组', exact: true }).click()
   const grpDlg = page.getByRole('dialog', { name: '主机分组管理' })
   await grpDlg.getByPlaceholder('分组名称（如：核心生产区）').fill('核心业务区')
   await grpDlg.getByRole('button', { name: '新建分组', exact: true }).click()
   await expect(grpDlg).toContainText('核心业务区')
+  const core = grpDlg.getByRole('row').filter({ hasText: '核心业务区' })
+  await core.getByRole('button', { name: '添加主机' }).click()
+  const add = page.getByRole('dialog', { name: '添加主机 · 核心业务区' })
+  await add.getByRole('checkbox', { name: '选择本页主机' }).locator('..').click()
+  await expect(add).toContainText('「生产区」 1 台')
+  await add.getByRole('button', { name: /确认添加/ }).click()
+  await expect(add).toBeHidden()
+  assert.equal(edgeHostGroup.name, '核心业务区')
+  await core.getByRole('button', { name: '管理成员' }).click()
+  const members = page.getByRole('dialog', { name: '管理成员 · 核心业务区' })
+  await members.getByRole('checkbox', { name: /选择主机 edge/ }).locator('..').click()
+  await members.getByRole('button', { name: /确认移出/ }).click()
+  await expect(members).toBeHidden()
+  assert.equal(edgeHostGroup.id, null)
   await grpDlg.locator('.el-dialog__headerbtn').click()
+  await expect(grpDlg).toBeHidden()
+  await page.getByRole('checkbox', { name: /选择主机 edge/ }).locator('..').click()
+  await page.getByRole('button', { name: '批量分组' }).click()
+  const move = page.getByRole('dialog', { name: '批量分组' })
+  await expect(move.getByRole('button', { name: /确认调整/ })).toBeDisabled()
+  await move.locator('.el-select').click()
+  await page.getByRole('option', { name: '生产区', exact: true }).click()
+  await move.getByRole('button', { name: /确认调整/ }).click()
+  await expect(move).toBeHidden()
+  assert.equal(edgeHostGroup.id, 1)
+  await expect(page.locator('.el-table')).toContainText('生产区')
+  checks.push('bkl-038-add-remove-move-host-and-select-enrollment-group')
+  const searchHosts = page.getByPlaceholder('主机名 / IP 搜索')
+  await searchHosts.fill('paginate-fixture')
+  await page.getByRole('checkbox', { name: '选择主机 paginate-fixture-1', exact: true }).locator('..').click()
+  await page.locator('.el-pagination .btn-next').click()
+  await page.getByRole('checkbox', { name: '选择主机 paginate-fixture-21', exact: true }).locator('..').click()
+  await page.getByRole('button', { name: '批量分组' }).click()
+  await expect(move).toContainText('已选 2 台')
+  await expect(move).toContainText('paginate-fixture-21')
+  await expect(move).toContainText('paginate-fixture-1')
+  await move.getByRole('button', { name: '取消' }).click()
+  await expect(move).toBeHidden()
+  await page.getByRole('button', { name: '清空选择' }).click()
+  await expect(page.getByRole('button', { name: '批量分组' })).toHaveCount(0)
+  await searchHosts.fill('')
+  await expect(page.locator('.el-table')).toContainText('edge-ubuntu-01')
+  checks.push('bkl-038-cross-page-selection-and-clear')
   await page.getByRole('button', { name: '详情', exact: true }).first().click()
   const drawer = page.locator('.el-drawer')
   await expect(drawer).toContainText('v20261219-09')
@@ -835,10 +1019,32 @@ try {
   await shot('hosts-detail-operations.png')
   checks.push('bkl-010-020-026-045-host-detail-manual-pause-config-integrity-and-ip-block')
 
+  await expect(drawer.getByRole('button', { name: '本机更新' })).toBeVisible()
   // 3. BKL-032 / BKL-035 / REV-016 / REV-024: System tabs (upgrade batches, policy sync audit trace, notify test, evidence 120s clock)
   await page.goto(`${base}/system`)
   await page.getByRole('button', { name: '查看升级批次', exact: true }).click()
   await expect(page.locator('.el-tabs__content')).toContainText('batch-up-01')
+  const targetDialog = page.getByRole('dialog', { name: '灰度下发升级' })
+  const startUpgrade = platform => page.getByRole('row').filter({ hasText: platform }).getByRole('button', { name: '灰度下发' }).click()
+  await startUpgrade('linux-arm64')
+  await expect(targetDialog).toContainText('平台不匹配')
+  await expect(targetDialog.getByRole('button', { name: /核对目标/ })).toBeDisabled()
+  await targetDialog.getByRole('button', { name: '取消' }).click()
+  await expect(targetDialog).toBeHidden()
+  await startUpgrade('linux-amd64')
+  await expect(targetDialog).toContainText('在线 · 可升级')
+  await targetDialog.getByRole('row').filter({ hasText: 'edge-ubuntu-01' }).locator('.el-checkbox').click()
+  await targetDialog.getByRole('button', { name: /核对目标/ }).click()
+  await targetDialog.getByRole('button', { name: '移除' }).click()
+  await expect(targetDialog.getByRole('button', { name: /核对目标/ })).toBeDisabled()
+  await targetDialog.locator('thead .el-checkbox').click()
+  await targetDialog.getByRole('button', { name: /核对目标/ }).click()
+  await expect(targetDialog).toContainText('确认更新以下 1 台主机')
+  await shot('system-upgrade-target.png')
+  await targetDialog.getByRole('button', { name: /确认下发/ }).click()
+  await expect(targetDialog).toBeHidden()
+  await expect(page.locator('.el-tabs__content')).toContainText('升级成功')
+  checks.push('bkl-032-upgrade-review-remove-confirm-and-result')
   await page.getByRole('tab', { name: '操作审计', exact: true }).click()
   await page.getByRole('button', { name: '查看同步批次', exact: true }).click()
   const syncDlg = page.getByRole('dialog', { name: '规则变更策略同步批次' })
@@ -938,6 +1144,13 @@ try {
   await expect(page.getByText('Rocky Linux 9.4')).toBeVisible()
   await expect(page.getByText('无匹配模板（需导入适用候选包）')).toBeVisible()
   checks.push('bkl-022-baseline-os-distro-coverage-matrix')
+  await page.getByRole('button', { name: '随版模板目录' }).click()
+  const catalog = page.getByRole('dialog', { name: '随版模板目录' })
+  await catalog.getByPlaceholder('搜索发行版、模板或标准').fill('CentOS 7')
+  await catalog.locator('summary').filter({ hasText: '4 项可核查' }).click()
+  await expect(catalog).toContainText('非完整合规基线')
+  await expect(catalog.getByText(/ICMP 广播回显忽略参数/)).toBeVisible()
+  checks.push('baseline-catalog-centos7')
 
   // 7. REV-025: Baseline upstreams rotated trust config reports 信任配置已变更 instead of 有效
   await page.goto(`${base}/baseline-upstreams`)
@@ -948,12 +1161,31 @@ try {
   await shot('baseline-upstreams-trust-rotated.png')
   checks.push('rev-025-baseline-upstream-rotated-trust-config-status')
 
-  // 8. REV-026: SCAP formal task target picker disables OS-version-mismatched ready host
+  // 8. REV-026: Both pickers use package decisions, including retry and a host going stale.
   await page.goto(`${base}/scap`)
+  await page.getByRole('row').filter({ hasText: '已审核待测试发布' }).getByRole('button', { name: '查看' }).click()
+  const reviewScap = page.getByRole('dialog', { name: 'SCAP 内容审核' })
+  await expect(reviewScap).toContainText('可选适用主机 1 台')
+  await reviewScap.locator('.el-select').click()
+  await expect(page.getByRole('option', { name: /scap-rocky9-mismatch/ })).toHaveAttribute('aria-disabled', 'true')
+  await page.getByRole('option', { name: /scap-u24-ready/ }).click()
+  await page.keyboard.press('Escape')
+  await reviewScap.getByPlaceholder('填写审核、测试或发布说明').fill('验证候选内容')
+  await reviewScap.getByRole('button', { name: '刷新主机' }).click()
+  await expect(reviewScap.getByPlaceholder('填写审核、测试或发布说明')).toHaveValue('验证候选内容')
+  await reviewScap.getByRole('button', { name: '下发内容测试' }).click()
+  await expect(reviewScap.getByRole('button', { name: '查看最近测试' })).toBeVisible()
+  assert.deepEqual(posts.at(-1).body, { action: 'test', revision: 2, note: '验证候选内容', agentIds: ['agent-u24'] })
+  await reviewScap.locator('.el-dialog__headerbtn').click()
   await page.getByRole('button', { name: '发起标准核查', exact: true }).click()
   const scapDlg = page.getByRole('dialog', { name: '发起标准核查' })
   await scapDlg.locator('.el-select').nth(0).click()
   await page.getByRole('option', { name: /Ubuntu 24\.04 CIS/ }).click()
+  const submitScap = scapDlg.getByRole('button', { name: '下发核查' })
+  await expect(scapDlg).toContainText('适用性查询暂不可用')
+  await expect(submitScap).toBeDisabled()
+  failScapTargets = false
+  await scapDlg.getByRole('button', { name: '重试加载主机' }).click()
   await expect(scapDlg).toContainText('可选适用主机 1 台')
   await expect(scapDlg).toContainText('已禁选 版本不匹配 1 台')
   await scapDlg.locator('.el-select').nth(1).click()
@@ -963,7 +1195,25 @@ try {
   await expect(matchedHostOpt).not.toHaveAttribute('aria-disabled', 'true')
   await expect(mismatchHostOpt).toHaveAttribute('aria-disabled', 'true')
   await expect(mismatchHostOpt).toContainText('系统版本不匹配')
+  await shot('scap-package-targets.png')
+  await matchedHostOpt.click()
   await page.keyboard.press('Escape')
+  await scapDlg.getByLabel('任务名称').fill('按内容核查')
+  await submitScap.click()
+  await expect(scapDlg).toContainText('引擎状态已过期 1 台')
+  await expect(submitScap).toBeDisabled()
+  await expect(scapDlg.locator('.el-select').nth(1)).not.toContainText('scap-u24-ready')
+  assert.deepEqual(posts.at(-1).body, { name: '按内容核查', packageId: scapPackage.id, agentIds: ['agent-u24'] })
+  await expect(scapDlg).toContainText('已移除 1 台不再适用的主机')
+  scapHostStale = false
+  await scapDlg.getByRole('button', { name: '刷新主机' }).click()
+  await expect(scapDlg).toContainText('可选适用主机 1 台')
+  await expect(scapDlg.getByLabel('任务名称')).toHaveValue('按内容核查')
+  await expect(submitScap).toBeDisabled()
+  await scapDlg.locator('.el-select').nth(1).click()
+  await matchedHostOpt.click()
+  await page.keyboard.press('Escape')
+  await expect(submitScap).toBeEnabled()
   await scapDlg.locator('.el-dialog__headerbtn').click()
   checks.push('rev-026-scap-os-version-mismatch-host-disabled')
 
@@ -988,6 +1238,12 @@ try {
 
   // 11. BKL-021: Baseline compliance dialog separates automated vs manual-only evidence boundary
   await page.goto(`${base}/baseline`)
+  await page.getByRole('button', { name: '核查记录' }).click()
+  await page.getByRole('button', { name: '查看结果' }).click()
+  await expect(page.getByText('history-host')).toBeVisible()
+  await page.getByRole('button', { name: '返回最新任务' }).click()
+  await expect(page.getByText('history-host')).toHaveCount(0)
+  checks.push('baseline-history-and-return')
   await page.getByRole('button', { name: '明细', exact: true }).first().click()
   await page.getByRole('button', { name: '等保条款与证据', exact: true }).click()
   const compDlg = page.getByRole('dialog', { name: '等保条款与证据' })

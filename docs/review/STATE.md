@@ -1,10 +1,26 @@
 # 当前交接状态
 
-更新日期：2026-12-19。产品文档基线：v0.0.4。
+更新日期：2026-12-29。产品文档基线：v0.0.4。
 
-## 角色与源码基线
+## 当前工作与同步范围
 
-- 2026-12-19 实现 Agent 连续合入 22 个修复/完善批次（PR #78～#99），`main` 最新软件合并基线为 `5b010a3af87a326c7843c64ebdbf41360118df5a`（PR #99，分支 CI [50554617579](https://github.com/wybroot/alinksec/actions/runs/50554617579) 首轮 27/27 通过，合并后 `main` CI [50557370708](https://github.com/wybroot/alinksec/actions/runs/50557370708) 运行中；最新已完成合并后 `main` CI 为 PR #98 `72ba826c` 的 [50554290290](https://github.com/wybroot/alinksec/actions/runs/50554290290) **首轮 27/27 通过**，PR #91～#98 连续 8 个合并后 `main` CI 均首轮 27/27 零重跑通过），本地 `main` 已快进对齐 `origin/main`。
+- 用户确认 ALinkSec、测试机器和存储均为自有。主 Agent、审查 Agent、子 Agent 和接手任务的 Agent 均须遵循[全仓库自测约定](../../AGENTS.md#scope-of-development-and-self-testing)。开发、验证、任务委派与交接均须说明自测范围和实际目的，涉及数据完整性时列明校验对象、可信依据与异常处理。本次仅更新协作说明，未变更产品或验收状态。
+- 用户现已授权推送本轮本地工作、通过 PR 合入并清理已合并分支，继续只在本机验证，不消耗远端 CI。仅在确认 PR 合并且合入内容一致后清理，保留有效 PR、受保护分支和任何有独立提交的分支。现场验收、发版和生产部署范围不变。
+- 2026-12-29，提交 PR 前对 `87f0d78` 复查，工作区干净，基于 `9d69f63` 的模拟合并树与分支一致。以下各项的推送状态为各次实施时的记录，最终以实际 PR 和 Git 引用为准。准备时尚未取得远端写入身份，未创建 PR 或删除分支。
+- 已核对本地 `main`、`origin/main` 与远端引用，均为 `9d69f637bf4014df7391bfa92dcbda2093063b6e`（PR #100）。相对上次基线 `5b010a3a`，新增补丁仓库分页限制、仪表盘与告警跳转及文档变更。历史合并后 CI [#99](https://github.com/wybroot/alinksec/actions/runs/50557370708) 和 [#100](https://github.com/wybroot/alinksec/actions/runs/50561717221) 已核对 SHA，均首轮 27/27，范围止于各自合并提交。
+- 本机分支 `fix/rev-026-scap-package-targets`（`75469c0`、`5672b67`）补齐 [REV-026](issues/REV-026.md) 候选测试与正式核查的内容包适用性查询。已本地提交，未推送、未合并，其他机器从 `main` 无法恢复本次修改。状态仍为 `VERIFY`。
+- 同一分支 `6852f4c` 补齐 8443 明文 GET/HEAD 到 HTTPS 的跳转。`0eb0205` 与 `8870705` 实现 [REV-028](issues/REV-028.md)，区分临时单机安装、已有一次性码、可复用批量安装。V046、V047 仅在本机源码和本地 Docker 预览，已核对的主线仍为 V045。已本地提交，未推送、未合并。
+- REV-028 在 `59ae783` 之后追加 Bash 4.2 空数组兼容、安装中断及服务失败后的重试修复。独立容器已重现原报错并验证保留原目录重试成功，证据见 [单项卡](issues/REV-028.md)。仅更新本机预览 Web 镜像，旧命令需重新复制。
+- 同一分支 `5015a4f` 完成 [BKL-038 主机分组增量](backlog/BKL-038.md)，含成员管理、跨页批量调整、注册自动入组及 V047。双库定向测试、生产包浏览器、真实 Linux 容器注册与预览升级核对通过。本地提交，未推送、未合并，待复核。
+- 同一分支 `0a474a7` 完成[主机概览、特征同步与核查记录](backlog/BKL-038.md)增量。SQLite 预览已备份并更新至 V048，当前 Agent 重新上报，安装包和 CA 未变。完整 PostgreSQL + VictoriaMetrics 独立环境验证后已清理。已本地提交，未推送、未合并。严格 X.509 客户端兼容与多系统现场核查仍待验。
+- 同一分支 `e7f5c33` 增加[硬件快照、旧版 Agent 资源展示和分版本安装包](backlog/BKL-038.md)。SQLite 开发预览已备份并更新至 V049，沿用原 CA、数据和旧包路径，未对已接入主机下发升级。旧版可上报容量、负载及网卡流量，型号与逐接口地址需新版完成全量采集。留意主机时间偏差提示。已本地提交，未推送、未合并，待复核。
+- 同一分支 `b8b9ab8` 固定 Vue Router 4.5.1，避免窗口隐藏时改写浏览器历史。登录、主机、系统页九次模拟隐藏不再写入，前进后退通过。Windows 实际最小化待复核。[控制台记录](backlog/BKL-038.md)
+- 同一分支 `d089c4d` 增加[Linux 本机更新与按组灰度升级](backlog/BKL-026.md#2026-12-29-bkl-032-旧版接入与灰度升级)。本机预览已备份并更新到 V050，开发 Agent 为 `0.0.4+local.1`，未改产品版本。原客户端自行重连，未向其派发升级。独立 Docker 下真实 Linux x64 Agent 验证正常更新、超时恢复、远程升级及浏览器结果，systemd 命令由模拟器提供。原生系统、整机断电与真实候选待验。两项均已本地提交，未推送、未合并，未运行远端 CI。
+- 同一分支 `97d2df6` 增加[社区哈希补库和大库发布优化](backlog/BKL-038.md)。真实社区清单在独立 Docker 双库环境完成 206,120 条去重哈希发布及临时 Linux x64 Agent 回报。局域网开发预览仍为 V050，备份后已更新服务端和 Web，未导入、开启计划或改变客户机。仅本地提交，未推送、未合并、未运行 CI。第三方误报、长期运行与现场验收待复核。
+- 28 项 REV 中 16 项 `CLOSED`，12 项 `VERIFY`。依各卡验收条件逐项复核。浏览器套件覆盖部分工作流，不能代替命令重试、双库或实际集群证据。[未解决事项](OPEN-ISSUES.md)
+
+## 2026-12-19 合并记录（历史）
+
   - **PR #78**（`REV-016` 通知测试/重试审计边界与测试编号核对 + Ubuntu 24.04 `sudo` Launchpad SHA256 固定）：合入 `5766337a302ba151ee448d499988a16e05d90251`，分支 CI [50347012147](https://github.com/wybroot/alinksec/actions/runs/50347012147) 27/27、合并后 `main` CI [50351317034](https://github.com/wybroot/alinksec/actions/runs/50351317034) 27/27。
   - **PR #79**（`REV-020`／`REV-023` 已有业务结果收敛、迟到 ACK 保留、旧去重账本兼容、中断升级收尾、开放流升级回执重试及 PostgreSQL CI 补入）：合入 `2b63d700c5e0cc12262861e88b332a5805255b1f`，分支 CI [50352779881](https://github.com/wybroot/alinksec/actions/runs/50352779881) 首轮 27/27、合并后 `main` CI [50359173912](https://github.com/wybroot/alinksec/actions/runs/50359173912)（重跑 `BKL-044` arm64 瞬态后）27/27。
   - **PR #80**（`REV-015`／`REV-017`／`REV-018` 移动端逐规则覆盖明细与 Linux 登录日志交付受阻/停滞降级就绪）：合入 `ebfa72f9e50083bc887435bbce99acac5b5444b9`，分支 CI [50359859595](https://github.com/wybroot/alinksec/actions/runs/50359859595) 27/27、合并后 `main` CI [50369980668](https://github.com/wybroot/alinksec/actions/runs/50369980668) 首轮 27/27。
@@ -29,7 +45,7 @@
   - **PR #99**（全服务端动态 SQL 全面参数化加固 `AlertQueryService`/`BaselineQueryService`、告警中心关键词/事件类型筛选与主机↔告警双向跳转、`cluster-ci.py` 镜像检视 502 瞬态重试）：合入 `5b010a3af87a326c7843c64ebdbf41360118df5a`，Fast CI [50554616718](https://github.com/wybroot/alinksec/actions/runs/50554616718) 3/3、分支全量 CI [50554617579](https://github.com/wybroot/alinksec/actions/runs/50554617579) 首轮 27/27、合并后 `main` CI [50557370708](https://github.com/wybroot/alinksec/actions/runs/50557370708) 运行中。
 - 历史基线：BKL-051（PR #76 `34325e82`）、BKL-044 诊断（PR #77 `662ec12f`）、BKL-047（PR #75 `e60505c0`）均保留原始范围。
 
-## 当前结论
+## 2026-12-19 实现交接结论（历史）
 
 - 累计 27 项 REV，16 项已 `CLOSED`，**11 项全部处于 `VERIFY`（0 项 `OPEN`）**，待审查 Agent 按各卡关闭条件独立复核关闭（实现 Agent 不直接关闭 `REV-*`）。 [未解决事项](OPEN-ISSUES.md)
 - 原 4 项 `OPEN` 页面/API 缺陷（`REV-024`～`REV-027`）已由 PR #81 修复并推进至 `VERIFY`；`REV-015`、`REV-016`、`REV-017`、`REV-018`、`REV-020`、`REV-022`、`REV-023` 均已完成缺口补齐并随 PR #78/#79/#80/#82 合入 `main`，状态保持 `VERIFY`。
@@ -63,16 +79,7 @@
 
 ## 下一步
 
-1. 审查 Agent 基于 `main` `5b010a3a`（PR #78～#99，PR #91～#98 连续 8 个合并后 `main` CI 均首轮 27/27 零重跑通过，PR #99 分支 CI [50554617579](https://github.com/wybroot/alinksec/actions/runs/50554617579) 首轮 27/27 通过，含覆盖全部 11/11 `VERIFY` 缺陷及全部新增运维/安全能力的双架构生产 Chromium E2E 证据 `browser-validation-<arch>`）逐项复核并决定关闭 `REV-015`～`REV-027`（11 项 `VERIFY`），以及核对相关 `BKL-*` 能力补齐场景。 [未解决事项](OPEN-ISSUES.md)
+1. 复核 REV-026 的 OpenSCAP 和 SQLite 补证及 REV-028 的多主机安装、吊销及审计证据。Windows、ARM64、systemd 和 PostgreSQL 的 REV-028 验证仍待补充。其他 10 项按 [未解决事项](OPEN-ISSUES.md) 的单项条件继续复核，保留各项现场边界。
 2. 第 25～27 项现场验收（真机系统适配、规模与长稳压测、真实外部通知机器人与现场安全源/补丁演练）按用户决定延期，第 28 项在当前全新部署范围不适用；后续版本发布与生产部署需等待用户独立指示。 [现场交付条件](../80-发版准备与现场交付.md#现场待验收记录)
 
-## 同步检查
-
-```sh
-git status --short --branch
-git branch --show-current
-git rev-parse HEAD
-git fetch origin
-git rev-list --left-right --count HEAD...origin/main
-git ls-remote origin refs/heads/main
-```
+同步前按 [恢复顺序](README.md#恢复顺序) 核对工作区、当前分支及本地未合并提交。

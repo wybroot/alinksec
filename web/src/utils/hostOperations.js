@@ -1,3 +1,6 @@
+import { formatAssetBytes } from './asset-collection.js'
+import { parseTimestamp } from './hostTelemetry.js'
+
 export const PROCESS_SNAPSHOT_STALE_MS = 10 * 60 * 1000
 
 const COMMAND_STATUS_META = {
@@ -194,9 +197,19 @@ export function formatConfigIntegritySummary(cfg) {
 export function formatSignatureUpdateStatus(update) {
   if (!update) return '暂无特征库下发记录'
   const meta = commandStatusMeta(update.status)
-  const msg = update.message ? `（${update.message}）` : ''
-  const ts = update.finished_at || update.sent_at || update.created_at || ''
-  return `${meta.label}${msg}${ts ? ` · ${ts}` : ''}`
+  let message = update.message || ''
+  if (message.startsWith('{')) {
+    try {
+      const receipt = JSON.parse(message)
+      const mode = { full: '全量更新', delta: '增量更新', 'already-current': '版本已一致' }[receipt.mode]
+      if (mode) {
+        const size = receipt.downloaded_bytes > 0 ? formatAssetBytes(receipt.downloaded_bytes) : ''
+        message = [mode, receipt.version, size, receipt.fallback].filter(Boolean).join(' · ')
+      }
+    } catch { /* retain older text receipts */ }
+  }
+  const date = parseTimestamp(update.finished_at || update.sent_at || update.created_at)
+  return [meta.label, message, date?.toLocaleString('zh-CN', { hour12:false })].filter(Boolean).join(' · ')
 }
 
 const PROTECT_ACTION_LABELS = {

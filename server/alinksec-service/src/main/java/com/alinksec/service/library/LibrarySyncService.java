@@ -27,6 +27,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class LibrarySyncService {
     private static final Logger log = LoggerFactory.getLogger(LibrarySyncService.class);
     private final LibraryProperties props;
+    private final CommunityHashFeed community;
+    private final AtomicBoolean previewing = new AtomicBoolean();
     private final LibraryCatalog catalog;
     private final VirusDbService virus;
     private final FeedDownload download;
@@ -53,6 +55,7 @@ public class LibrarySyncService {
     @org.springframework.beans.factory.annotation.Autowired
     public LibrarySyncService(LibraryProperties props,LibraryCatalog catalog,VirusDbService virus,FeedDownload download,
                               JdbcTemplate jdbc,VulnMatchService matcher,LibrarySchedule schedules,VendorAdvisoryProperties nativeLimits,OpenCtiProperties openctiLimits) {
+        this.community = new CommunityHashFeed(download, props);
         this.props = props; this.catalog = catalog; this.virus = virus; this.download = download; this.jdbc = jdbc;
         this.matcher = matcher; this.schedules = schedules;
         this.vendors = new VendorAdvisoryService(catalog,download,jdbc,nativeLimits);
@@ -94,8 +97,12 @@ public class LibrarySyncService {
         if (props.getSources().size() > 16 || props.getMaxDownloadBytes() < 1024 || props.getMaxHashes() < 1
                 || props.getMaxCvesPerImport() < 1 || props.getRetainVersions() < 2 || props.getRetainDays() < 1) throw new IllegalArgumentException("安全库容量或保留配置非法");
         for (var source : props.getSources()) {
-            if (!source.getId().matches("[A-Za-z0-9-]{1,64}") || "manual".equals(source.getId()) || !ids.add(source.getId())
-                    || (!Set.of("hashes", "signature-zip", "malwarebazaar", "misp", "cve-json", "nvd", "opencti").contains(source.getType()) && !VendorAdvisoryAdapter.TYPES.contains(source.getType()))
+            // The reserved namespace cannot inherit a schedule from a previously configured generic source.
+            boolean publicFeed = CommunityHashFeed.TYPE.equals(source.getType());
+            if (publicFeed && !LibrarySchedule.configurationIssue(source).isEmpty())
+                throw new IllegalArgumentException(LibrarySchedule.configurationIssue(source));
+            if (!source.getId().matches(publicFeed ? "community_sha256_v[1-9][0-9]{0,5}" : "[A-Za-z0-9-]{1,64}") || "manual".equals(source.getId()) || !ids.add(source.getId())
+                    || (!publicFeed && !Set.of("hashes", "signature-zip", "malwarebazaar", "misp", "cve-json", "nvd", "opencti").contains(source.getType()) && !VendorAdvisoryAdapter.TYPES.contains(source.getType()))
                     || source.getIntervalMs() < 300_000 || source.getInitialDays() < 1 || source.getInitialDays() > 120) throw new IllegalArgumentException("安全库数据源配置非法");
             LibrarySchedule.validateInterval(source.getType(), source.getIntervalMs());
             if (VendorAdvisoryAdapter.TYPES.contains(source.getType())) vendors.validate(source);
@@ -112,13 +119,36 @@ public class LibrarySyncService {
         com.alinksec.service.cluster.ClusterWork.update(jdbc,"UPDATE t_security_feed_run SET status='interrupted',finished_at=?,error=? WHERE status='running'", Instant.now().toString(), message);
         com.alinksec.service.cluster.ClusterWork.update(jdbc,"UPDATE t_security_feed_state SET status='failed',failure_count=failure_count+1,error=? WHERE status='running'", message);
     }
-    public boolean trigger(String id) { return trigger(id, "manual"); }
-    private boolean trigger(String id, String triggerType) {
+    public Map<String,Object> preview(String id) {
         var source = schedules.source(id);
-        if (!schedules.effective(source).enabled()) throw new IllegalArgumentException("该远端数据源未启用");
+        if (!CommunityHashFeed.TYPE.equals(source.getType()) || catalog.isRetired(id))
+            throw new IllegalArgumentException("该来源不可预览");
+        if (!previewing.compareAndSet(false, true)) throw new IllegalArgumentException("正在读取社区清单，请稍后重试");
+        try {
+            var snapshot = community.inspect(null);
+            int previous = communityCount(id);
+            return Map.of("snapshot", snapshot.revision(), "parts", snapshot.parts().size(),
+                    "bytes", snapshot.bytes(), "rows", snapshot.bytes() / 65,
+                    "previous", previous, "maxHashes", props.getMaxHashes());
+        } finally { previewing.set(false); }
+    }
+    private int communityCount(String id) {
+        return jdbc.queryForObject("SELECT count(*) FROM t_security_hash WHERE source_id=?", Integer.class, id);
+    }
+    public boolean trigger(String id) { return triggerSnapshot(id, null); }
+    public boolean triggerSnapshot(String id, String snapshot) {
+        var source = schedules.source(id);
+        if (CommunityHashFeed.TYPE.equals(source.getType())) {
+            if (snapshot == null || !snapshot.matches("[0-9a-f]{40}")) throw new IllegalArgumentException("请先预览社区清单");
+            if (catalog.isRetired(id)) throw new IllegalArgumentException("来源已退役");
+        } else if (snapshot != null) throw new IllegalArgumentException("该来源不支持快照确认");
+        return trigger(source, "manual", snapshot);
+    }
+    private boolean trigger(LibraryProperties.Source source, String triggerType, String snapshot) {
+        if (snapshot == null && !schedules.effective(source).enabled()) throw new IllegalArgumentException("该远端数据源未启用");
         if (!busy.compareAndSet(false, true)) return false;
         try {
-            Runnable task=()->{try {sync(source,triggerType);} finally {busy.set(false);}};
+            Runnable task=()->{try {sync(source,triggerType,snapshot);} finally {busy.set(false);}};
             if(clusterWork!=null && clusterWork.enabled()) {
                 if(!clusterWork.enqueueLibrary(worker,task)) {busy.set(false);return false;}
             } else worker.execute(task);
@@ -155,7 +185,7 @@ public class LibrarySyncService {
             if (next.isBefore(earliest)) { due = source; earliest = next; }
         }
         if (due != null) {
-            try { trigger(due.getId(), "scheduled"); }
+            try { trigger(due, "scheduled", null); }
             catch (IllegalArgumentException ignored) { /* An administrator may have paused it since selection. */ }
         } else {
             var pending=catalog.selectionDelivery();
@@ -166,15 +196,15 @@ public class LibrarySyncService {
             }
         }
     }
-    public void sync(LibraryProperties.Source source) { sync(source, "manual"); }
-    private void sync(LibraryProperties.Source source, String triggerType) {
+    public void sync(LibraryProperties.Source source) { sync(source, "manual", null); }
+    private void sync(LibraryProperties.Source source, String triggerType, String snapshot) {
         clustered(()->{
             if(clusterWork!=null && clusterWork.enabled()) {
-                if(!schedules.effective(source).enabled())return;
+                if(snapshot == null && !schedules.effective(source).enabled())return;
                 if(triggerType.equals("scheduled") && !due(source))return;
                 recoverOwned();
             }
-            syncOwned(source,triggerType);
+            syncOwned(source,triggerType,snapshot);
         });
     }
     private boolean due(LibraryProperties.Source source) {
@@ -185,7 +215,7 @@ public class LibrarySyncService {
             return Instant.parse(rows.get(0).get("checked_at").toString()).plusSeconds(60).isBefore(Instant.now());
         return LibrarySchedule.nextCheck(schedules.effective(source),rows.get(0)).isBefore(Instant.now());
     }
-    private void syncOwned(LibraryProperties.Source source,String triggerType) {
+    private void syncOwned(LibraryProperties.Source source,String triggerType,String snapshot) {
         String id = source.getId();
         boolean signatureAttempted=false;
         if (catalog.isRetired(id)) throw new IllegalArgumentException("来源已退役");
@@ -201,6 +231,28 @@ public class LibrarySyncService {
         try {
             if (!vendors.configurationIssue(source).isBlank()) throw new IllegalArgumentException("厂商来源配置与已固定身份不符");
             if(!opencti.configurationIssue(source).isEmpty())throw OpenCtiAdapter.failure(OpenCtiAdapter.Problem.SCOPE);
+            if (CommunityHashFeed.TYPE.equals(source.getType())) {
+                boolean automatic = "scheduled".equals(triggerType);
+                if (!automatic && snapshot == null) throw new IllegalArgumentException("请先预览社区清单");
+                var current = community.inspect(snapshot);
+                int previous = communityCount(id);
+                var prior = jdbc.queryForMap("SELECT cursor,entry_count FROM t_security_feed_state WHERE source_id=?", id);
+                if (current.revision().equals(prior.get("cursor")) && previous > 0
+                        && previous == ((Number)prior.get("entry_count")).intValue()) {
+                    success(id, previous, current.revision(), "", "");
+                    return;
+                }
+                var pkg = community.read(current, previous, automatic);
+                if (automatic && !schedules.effective(source).enabled()) throw new IllegalArgumentException("计划已暂停");
+                var result = catalog.signatures(id, pkg, true, null);
+                success(id, pkg.hashes().size(), current.revision(), "", "");
+                if (Boolean.TRUE.equals(result.get("changed"))) {
+                    signatureAttempted = true;
+                    try { pushSelectionSignatures(); }
+                    catch (RuntimeException e) { log.warn("Community hashes committed; Agent delivery pending: source={}", id); }
+                }
+                return;
+            }
             if("opencti".equals(source.getType())){
                 var result=opencti.sync(source);signatureAttempted=deliverOpenCti(result);
                 success(id,((Number)result.get("entryCount")).intValue(),"","","");
@@ -264,7 +316,7 @@ public class LibrarySyncService {
             if (VendorAdvisoryAdapter.TYPES.contains(source.getType()))
                 com.alinksec.service.cluster.ClusterWork.update(jdbc,"UPDATE t_security_feed_state SET entry_count=(SELECT count(*) FROM t_security_cve WHERE source_id=?) WHERE source_id=?",id,id);
             // Messages from parsers/HTTP libraries may contain a URL, API key or response body.
-            String message = e instanceof OpenCtiAdapter.Failure ? e.getMessage() : e instanceof NvdProgressException ? e.getMessage() : e instanceof IllegalArgumentException ? "数据格式、认证或容量校验失败，已有库保留" : "远端访问或发布失败，已有库保留";
+            String message = e instanceof CommunityHashFeed.Failure || e instanceof OpenCtiAdapter.Failure ? e.getMessage() : e instanceof NvdProgressException ? e.getMessage() : e instanceof IllegalArgumentException ? "数据格式、认证或容量校验失败，已有库保留" : "远端访问或发布失败，已有库保留";
             com.alinksec.service.cluster.ClusterWork.update(jdbc,"UPDATE t_security_feed_state SET status='failed',failure_count=CASE WHEN failure_count<1000 THEN failure_count+1 ELSE 1000 END,error=? WHERE source_id=?", message, id);
             log.warn("Library sync failed: source={} type={}", id, e.getClass().getSimpleName());
         } finally {
@@ -467,7 +519,7 @@ public class LibrarySyncService {
             if (plan.enabled() && VendorAdvisoryAdapter.TYPES.contains(source.getType()) && catchingUp && "success".equals(row.get("status")))
                 row.put("nextCheckAt",Instant.parse(row.get("checked_at").toString()).plusSeconds(60).toString());
             row.put("retryDelayMs", LibrarySchedule.delay(plan, row.get("failure_count") instanceof Number count ? count.intValue() : 0));
-            row.put("coverage", "malwarebazaar".equals(source.getType()) ? "recent-60m" : "nvd".equals(source.getType()) ? "modified-window" : Set.of("misp","opencti").contains(source.getType()) ? "curated-snapshot" : "configured-feed");
+            row.put("coverage", CommunityHashFeed.TYPE.equals(source.getType()) ? "community-snapshot" : "malwarebazaar".equals(source.getType()) ? "recent-60m" : "nvd".equals(source.getType()) ? "modified-window" : Set.of("misp","opencti").contains(source.getType()) ? "curated-snapshot" : "configured-feed");
             sources.add(row);
         }
         var virusRows = jdbc.queryForList("SELECT db_version,hash_count,rule_count,imported_at,size,content_sha256,delta_base_version,delta_size FROM t_virus_db ORDER BY id DESC LIMIT 1");

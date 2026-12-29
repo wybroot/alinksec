@@ -19,8 +19,8 @@ type serviceManager interface {
 	start() error
 }
 
-// RunWatchdog is a private CLI entry point. The helper is a copy of the
-// previously running binary, so a broken candidate cannot disable recovery.
+// RunWatchdog runs independently of the service. Remote upgrades retain the old
+// helper. Local maintenance uses the verified package for systemd 219 support.
 func RunWatchdog(workDir string) error {
 	tx, err := loadTransaction(workDir)
 	if err != nil {
@@ -37,10 +37,23 @@ func RunWatchdog(workDir string) error {
 	if exe != helperPath(workDir, tx.ID) {
 		return fmt.Errorf("watchdog executable does not match pending transaction")
 	}
-	if err := regularHash(exe, tx.OldHash); err != nil {
+	expected := tx.OldHash
+	if tx.local() {
+		expected = tx.NewHash
+	}
+	if err := regularHash(exe, expected); err != nil {
 		return err
 	}
-	return runWatchdogService(func(ctx context.Context) error { return watch(ctx, workDir, nativeManager{}) })
+	err = runWatchdogService(func(ctx context.Context) error { return watch(ctx, workDir, nativeManager{}) })
+	// Local transactions have no remote result archive to drive helper cleanup.
+	if err == nil && tx.local() {
+		if current, e := loadTransaction(workDir); e == nil && current.ID == tx.ID && current.Phase == "finished" {
+			os.Remove(exe)
+			os.Remove(readyPath(workDir, tx.ID))
+			os.Remove(filepath.Dir(exe))
+		}
+	}
+	return err
 }
 
 // ExecutionContract is advertised by native services, never by a foreground or

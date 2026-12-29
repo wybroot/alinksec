@@ -1,14 +1,21 @@
 <template>
   <div>
-    <div class="panel">
-      <div class="toolbar">
-        <h4>安全库管理</h4>
-        <div class="spacer"></div>
-        <el-button :loading="loading" @click="load">刷新</el-button>
+    <div class="page-intro">
+      <div><h1>安全库管理</h1><p>管理病毒特征、漏洞规则和同步来源，复核每次更新的依据。</p></div>
+      <div class="page-actions">
         <el-button v-if="canImport" type="primary" :loading="uploading" @click="signatureInput.click()">导入病毒特征库</el-button>
         <el-button v-if="canImport" type="primary" plain :loading="uploading" @click="cveInput.click()">导入漏洞库</el-button>
       </div>
+    </div>
+    <div class="panel">
+      <div class="toolbar"><strong>当前有效库</strong><el-button link :loading="loading" @click="load">刷新</el-button><div class="spacer"></div><el-button link type="primary" @click="$router.push('/virus')">查看主机同步情况 →</el-button></div>
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
+      <template v-if="!error">
+        <CommunityHashes v-for="source in state.sources?.filter(s => s.type === 'community-sha256')" :key="source.id"
+          :source="source" :admin="isAdmin" :busy="state.running || syncing" :effective="state.signature?.hash_count"
+          :quarantined="state.governanceSources?.find(item => item.id === source.id)?.policy?.quarantined"
+          @history="showHistory" @schedule="editSchedule" @changed="load" />
+      </template>
       <el-descriptions v-if="!error" :column="compact ? 1 : 2" :label-width="compact ? 110 : undefined" border style="margin-top:12px">
         <el-descriptions-item label="病毒库版本">{{ state.signature?.db_version || '尚无可用特征库' }}</el-descriptions-item>
         <el-descriptions-item label="病毒检测依据">{{ state.signature?.hash_count || 0 }} 条哈希 / {{ state.signature?.rule_count || 0 }} 条内部规则</el-descriptions-item>
@@ -18,13 +25,19 @@
         <el-descriptions-item label="存储方式">{{ state.storage === 's3' ? '对象存储' : '本地持久化存储' }}</el-descriptions-item>
         <el-descriptions-item label="病毒库发布时间">{{ date(state.signature?.imported_at) }}</el-descriptions-item>
       </el-descriptions>
-      <p v-if="!error" class="hint">支持增量更新且基库一致的 Agent 优先下载差量；基库不符或差量失败时回退完整包，校验失败保留旧库。旧 Agent 使用全量包。此处仅指内置哈希及内部规则库，ClamAV 与原生 YARA 沿用各自的本机配置。</p>
-      <el-alert v-if="!loading && !error && (!state.signature?.db_version || Number(state.signature?.hash_count || 0) + Number(state.signature?.rule_count || 0) === 0)" title="当前有效病毒特征为空，缺少病毒识别依据；零特征不代表主机安全。请导入基础特征库或启用有效来源。" type="warning" :closable="false" show-icon style="margin-top:12px" />
-      <p class="hint">人工导入与远端同步可同时使用。来源信任等级和优先级决定采用顺序；未配置策略时人工来源优先。远端不可用时继续使用已有库。</p>
-      <p class="hint">漏洞信息只有包含适用的软件和版本条件，才能参与资产比对。补丁包继续在漏洞修复流程中按需使用。</p>
+      <el-alert v-if="!loading && !error && (!state.signature?.db_version || Number(state.signature?.hash_count || 0) + Number(state.signature?.rule_count || 0) === 0)" title="当前有效病毒特征为空，内置扫描暂不可用。请补充可信特征。" type="warning" :closable="false" show-icon style="margin-top:12px" />
+      <details class="library-help">
+        <summary>如何补充特征和漏洞规则？</summary>
+        <p><b>离线补库</b>　TXT 每行填写一个 SHA-256，最多 4 MiB，追加时保留已有标签。ZIP 包含 manifest.json、hashes.txt 和可选的 rules.json，替换全部人工特征。有效库变更自动推送。</p>
+        <p><b>远端来源</b>　服务端 data/libraries.yml 可配置社区哈希、MalwareBazaar、MISP 或 OpenCTI 等来源。自定义来源列表会替代默认列表，示例见 deploy/libraries.example.yml。</p>
+        <p><b>独立引擎</b>　ClamAV 用主机上的 FreshClam 更新病毒库，原生 YARA 需在主机上单独配置规则。可到病毒查杀页查看引擎状态。</p>
+        <p><b>漏洞比对</b>　可导入带软件和版本范围的 JSON 声明，或在部署配置中接入厂商公告。只有元数据的 CVE 不能参与资产比对。</p>
+        <p><b>来源冲突</b>　按信任等级和优先级选择。默认人工来源优先。暂停计划保留已有特征，需停止采用时请在来源信任与冲突中隔离。</p>
+      </details>
+      <p v-if="!error" class="hint">支持增量更新且基库一致的 Agent 优先下载差量；基库不符或差量失败时回退完整包，校验失败保留旧库。旧 Agent 使用全量包。</p>
       <el-alert v-if="state.unattributedCveCount" type="warning" :closable="false" :title="`${state.unattributedCveCount} 条历史漏洞缺少入库来源记录，请重新导入并扫描；旧依据保持未知`" style="margin-bottom:12px" />
       <el-button @click="showRules = true; loadRules()">查看漏洞规则依据</el-button>
-      <input ref="signatureInput" type="file" accept=".zip" hidden @change="importFile($event, 'signature')" />
+      <input ref="signatureInput" type="file" accept=".zip,.txt" hidden @change="importFile($event, 'signature')" />
       <input ref="cveInput" type="file" accept=".json" hidden @change="importFile($event, 'cve')" />
     </div>
     <div v-if="showRules" class="panel" style="margin-top:16px">
@@ -65,6 +78,36 @@
         <details><summary>完整公告声明</summary><pre class="original-document">{{ JSON.stringify(declarationDetail.document, null, 2) }}</pre></details>
       </template>
     </el-dialog>
+    <div class="panel" style="margin-top:16px">
+      <h4>远端同步状态</h4>
+      <p class="hint">数据源按计划串行检查。连续失败会延后重试，已有库继续可用。管理员可调整计划，设置保存后立即生效。</p>
+      <el-empty v-if="!state.sources?.length" description="尚未配置远端数据源，可继续人工导入" />
+      <el-table v-else :data="state.sources" stripe>
+        <el-table-column prop="id" label="数据源" min-width="130" />
+        <el-table-column label="内容" min-width="150">
+          <template #default="{ row }">{{ types[row.type] || row.type }}<div v-if="row.nativeAdvisories" class="hint">{{ row.nativeAdvisories.archive_documents }} 份当前公告 · {{ row.nativeAdvisories.pending_count || 0 }} 份待检查</div><div v-if="row.coverage === 'recent-60m'" class="hint">最近 60 分钟新增情报</div><div v-if="row.coverage === 'modified-window'" class="hint">按修改日期增量同步<div>已完成至 {{ date(row.cursor) }}</div><div v-if="row.nvd_window_seconds">下次窗口最多 {{ Math.round(row.nvd_window_seconds / 60) }} 分钟</div></div><div v-if="row.coverage === 'curated-snapshot'" class="hint">已审核哈希的完整快照</div></template>
+        </el-table-column>
+        <el-table-column label="状态" width="140">
+          <template #default="{ row }">
+            <el-tag :type="sourceStatus(row).type">{{ sourceStatus(row).label }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="检查间隔" width="110"><template #default="{ row }">{{ Math.round(row.intervalMs / 60000) }} 分钟</template></el-table-column>
+        <el-table-column label="最近成功检查" min-width="170"><template #default="{ row }">{{ date(row.success_at) }}</template></el-table-column>
+        <el-table-column label="下次检查" min-width="170"><template #default="{ row }">{{ row.status === 'running' ? '本次执行中' : nextCheck(row.nextCheckAt) }}<div v-if="row.failure_count > 1 && row.enabled" class="hint">连续失败 {{ row.failure_count }} 次，已延后重试</div></template></el-table-column>
+        <el-table-column prop="entry_count" label="当前条目" width="110" />
+        <el-table-column label="说明" min-width="180"><template #default="{ row }">{{ row.configurationIssue || row.error || '—' }}</template></el-table-column>
+        <el-table-column label="操作" :width="isAdmin ? 340 : 180" :fixed="compact ? false : 'right'">
+          <template #default="{ row }">
+            <el-button v-if="isAdmin && row.type !== 'community-sha256'" link type="primary" :disabled="!row.enabled || !!row.configurationIssue || state.running || syncing" @click="synchronize(row.id)">立即同步</el-button>
+            <el-button v-if="isAdmin && !row.retired" link type="primary" @click="editSchedule(row)">同步计划</el-button>
+            <el-button v-if="row.nativeAdvisories" link type="primary" @click="showAdvisories(row.id)">厂商公告</el-button>
+            <el-button v-if="row.nativeOpenCti" link type="primary" @click="showIndicators(row.id)">OpenCTI 指标</el-button>
+            <el-button link type="primary" @click="showHistory(row.id)">执行记录</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
     <SourceTrust :sources="state.governanceSources || []" :delivery="state.selectionDelivery" :is-admin="isAdmin" :compact="compact" @changed="load" />
     <div class="panel" style="margin-top:16px">
       <h4>来源治理</h4>
@@ -100,38 +143,6 @@
         <p v-else>退役时保留 {{ governanceEvent.snapshot?.provenance?.cves || 0 }} 公告 / {{ governanceEvent.snapshot?.provenance?.hashes || 0 }} 哈希 / {{ governanceEvent.snapshot?.provenance?.rules || 0 }} 特征规则</p>
       </template>
     </el-dialog>
-    <div class="panel" style="margin-top:16px">
-      <h4>远端同步状态</h4>
-      <p class="hint">数据源按计划串行检查。连续失败会延后重试，已有库继续可用。管理员可调整计划，设置保存后立即生效。</p>
-      <el-empty v-if="!state.sources?.length" description="尚未配置远端数据源，可继续人工导入" />
-      <el-table v-else :data="state.sources" stripe>
-        <el-table-column prop="id" label="数据源" min-width="130" />
-        <el-table-column label="内容" min-width="150">
-          <template #default="{ row }">{{ types[row.type] || row.type }}<div v-if="row.nativeAdvisories" class="hint">{{ row.nativeAdvisories.archive_documents }} 份当前公告 · {{ row.nativeAdvisories.pending_count || 0 }} 份待检查</div><div v-if="row.coverage === 'recent-60m'" class="hint">最近 60 分钟新增情报</div><div v-if="row.coverage === 'modified-window'" class="hint">按修改日期增量同步<div>已完成至 {{ date(row.cursor) }}</div><div v-if="row.nvd_window_seconds">下次窗口最多 {{ Math.round(row.nvd_window_seconds / 60) }} 分钟</div></div><div v-if="row.coverage === 'curated-snapshot'" class="hint">已审核哈希的完整快照</div></template>
-        </el-table-column>
-        <el-table-column label="状态" width="140">
-          <template #default="{ row }">
-            <el-tag :type="!row.enabled ? 'info' : row.status === 'failed' ? 'danger' : row.status === 'running' ? 'primary' : row.stale || row.catchingUp ? 'warning' : 'success'">
-              {{ row.retired ? '已退役' : !row.enabled ? '未启用' : row.status === 'running' ? '同步中' : row.status === 'failed' ? '同步失败' : row.status === 'never' ? '尚未同步' : row.catchingUp ? '追赶历史中' : row.stale ? '更新超时' : '检查正常' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="检查间隔" width="110"><template #default="{ row }">{{ Math.round(row.intervalMs / 60000) }} 分钟</template></el-table-column>
-        <el-table-column label="最近成功检查" min-width="170"><template #default="{ row }">{{ date(row.success_at) }}</template></el-table-column>
-        <el-table-column label="下次检查" min-width="170"><template #default="{ row }">{{ row.enabled && row.status === 'running' ? '本次执行中' : nextCheck(row.nextCheckAt) }}<div v-if="row.failure_count > 1 && row.enabled" class="hint">连续失败 {{ row.failure_count }} 次，已延后重试</div></template></el-table-column>
-        <el-table-column prop="entry_count" label="当前条目" width="110" />
-        <el-table-column label="说明" min-width="180"><template #default="{ row }">{{ row.configurationIssue || row.error || '—' }}</template></el-table-column>
-        <el-table-column label="操作" :width="isAdmin ? 340 : 180" :fixed="compact ? false : 'right'">
-          <template #default="{ row }">
-            <el-button v-if="isAdmin" link type="primary" :disabled="!row.enabled || !!row.configurationIssue || state.running || syncing" @click="synchronize(row.id)">立即同步</el-button>
-            <el-button v-if="isAdmin && !row.retired" link type="primary" @click="editSchedule(row)">同步计划</el-button>
-            <el-button v-if="row.nativeAdvisories" link type="primary" @click="showAdvisories(row.id)">厂商公告</el-button>
-            <el-button v-if="row.nativeOpenCti" link type="primary" @click="showIndicators(row.id)">OpenCTI 指标</el-button>
-            <el-button link type="primary" @click="showHistory(row.id)">执行记录</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </div>
     <el-dialog v-model="indicators.visible" :title="`${indicators.id} · OpenCTI 指标`" :width="compact ? 'calc(100% - 24px)' : '1020px'" @close="closeIndicators">
       <p class="hint">仅纳入带审核标签、允许检测、未撤销、达到置信度且当前有效的单一文件 SHA-256 等式。复杂模式保留筛选依据。完整快照成功后替换本来源，空集合会撤销旧贡献。</p>
       <p class="hint">已知过期指标会在服务端按分钟检查撤出，包括暂停或移除配置的来源；离线 Agent 在正常连接并收到新库前仍可能使用旧特征。</p>
@@ -216,13 +227,14 @@
           <span style="margin-left:8px">分钟</span>
         </el-form-item>
       </el-form>
+      <el-alert v-if="schedule.type === 'community-sha256'" title="启用后会自动下载和替换社区清单，无需逐次确认。有效库变化将推送全部 Agent，误报可能触发自动隔离。建议先单次导入核对。" type="warning" :closable="false" show-icon />
       <el-alert v-if="schedule.issue" :title="schedule.issue" type="warning" :closable="false" show-icon />
       <el-alert v-if="schedule.type === 'malwarebazaar' && schedule.minutes > 60" title="该来源只覆盖最近 60 分钟，当前检查间隔可能遗漏情报。建议每 30 分钟检查。" type="warning" :closable="false" show-icon />
       <p class="hint">暂停后停止发起新任务，正在执行的任务会继续完成，已入库数据保留。控制台计划会保存在数据库中，重启后继续生效。</p>
       <template #footer>
         <el-button v-if="schedule.overridden" :disabled="schedule.saving" @click="saveSchedule(true)">恢复部署配置</el-button>
         <el-button :disabled="schedule.saving" @click="schedule.visible = false">取消</el-button>
-        <el-button type="primary" :loading="schedule.saving" :disabled="!Number.isInteger(schedule.minutes) || schedule.enabled && !!schedule.issue" @click="saveSchedule(false)">保存</el-button>
+        <el-button type="primary" :loading="schedule.saving" :disabled="!Number.isInteger(schedule.minutes) || schedule.enabled && !!schedule.issue" @click="saveSchedule(false)">{{ schedule.type === 'community-sha256' && schedule.enabled ? '确认自动更新' : '保存' }}</el-button>
       </template>
     </el-dialog>
     <el-dialog v-model="history.visible" :title="`${history.id} · 最近执行记录`" :width="compact ? 'calc(100% - 24px)' : '850px'">
@@ -242,10 +254,12 @@
 </template>
 
 <script setup>
+import { confirmSignatureImport } from '../utils/signatureImport'
 import { onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { fetchLibraries, fetchLibraryCves, fetchLibraryDeclarations, decideLibraryCve, retireLibrarySource, fetchLibraryGovernance, synchronizeLibrary, updateLibrarySchedule, resetLibrarySchedule, fetchLibraryRuns, fetchVendorAdvisories, fetchVendorAdvisory, downloadVendorAdvisory, fetchOpenCtiIndicators, fetchOpenCtiIndicator, importCveLibrary, importVirusDb, getUser } from '../api'
+import { fetchLibraries, fetchLibraryCves, fetchLibraryDeclarations, decideLibraryCve, retireLibrarySource, fetchLibraryGovernance, synchronizeLibrary, updateLibrarySchedule, resetLibrarySchedule, fetchLibraryRuns, fetchVendorAdvisories, fetchVendorAdvisory, downloadVendorAdvisory, fetchOpenCtiIndicators, fetchOpenCtiIndicator, importCveLibrary,  getUser } from '../api'
 import VulnerabilityEvidence from '../components/VulnerabilityEvidence.vue'
+import CommunityHashes from '../components/CommunityHashes.vue'
 import SourceTrust from '../components/SourceTrust.vue'
 
 const state = ref({ sources: [], signature: {} })
@@ -366,10 +380,21 @@ const user = getUser()
 const role = user?.role ?? user?.roleName
 const isAdmin = role === 'admin'
 const canImport = isAdmin || role === 'operator'
-const types = { opencti: 'OpenCTI 文件指标', 'ubuntu-usn': 'Ubuntu USN', 'debian-tracker': 'Debian Security Tracker', 'redhat-csaf': 'Red Hat CSAF 2.0', 'msrc-cvrf': 'Microsoft CVRF 3.0', hashes: '恶意文件哈希', 'signature-zip': '病毒特征包', malwarebazaar: 'MalwareBazaar', misp: 'MISP 文件情报', 'cve-json': '漏洞比对规则', nvd: 'NVD 漏洞信息' }
+const types = { 'community-sha256': '社区 SHA-256 快照', opencti: 'OpenCTI 文件指标', 'ubuntu-usn': 'Ubuntu USN', 'debian-tracker': 'Debian Security Tracker', 'redhat-csaf': 'Red Hat CSAF 2.0', 'msrc-cvrf': 'Microsoft CVRF 3.0', hashes: '恶意文件哈希', 'signature-zip': '病毒特征包', malwarebazaar: 'MalwareBazaar', misp: 'MISP 文件情报', 'cve-json': '漏洞比对规则', nvd: 'NVD 漏洞信息' }
 const runStatus = { success: '成功', failed: '失败', running: '执行中', interrupted: '重启中断' }
 const date = value => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—'
 const packageSize = value => Number.isFinite(Number(value)) && Number(value) > 0 ? `${(Number(value) / 1024).toFixed(1)} KiB` : '—'
+function sourceStatus(row) {
+  if (row.retired) return { label: '已退役', type: 'info' }
+  if (!row.enabled && row.type !== 'community-sha256') return { label: '未启用', type: 'info' }
+  if (row.status === 'running') return { label: '同步中', type: 'primary' }
+  if (row.status === 'failed') return { label: '同步失败', type: 'danger' }
+  if (row.status === 'never') return { label: '尚未同步', type: 'info' }
+  if (!row.enabled) return { label: '已同步，计划关闭', type: 'info' }
+  if (row.catchingUp) return { label: '追赶历史中', type: 'warning' }
+  if (row.stale) return { label: '更新超时', type: 'warning' }
+  return { label: '检查正常', type: 'success' }
+}
 const nextCheck = value => !value ? '已暂停' : new Date(value).getTime() <= Date.now() ? '等待调度' : date(value)
 let timer
 function editSchedule(row) {
@@ -420,9 +445,14 @@ async function importFile(event, kind) {
   if (!file) return
   uploading.value = true
   try {
-    if (kind === 'signature') await importVirusDb(file)
-    else await importCveLibrary(file)
-    ElMessage.success('安全库已导入')
+    if (kind === 'signature') {
+      const message = await confirmSignatureImport(file)
+      if (!message) return
+      ElMessage.success(message)
+    } else {
+      await importCveLibrary(file)
+      ElMessage.success('漏洞库已导入')
+    }
     await load()
   } catch (e) { ElMessage.error(e.message) }
   finally { uploading.value = false; event.target.value = '' }
@@ -432,6 +462,9 @@ onUnmounted(() => { closeIndicators(); clearInterval(timer); viewport.removeEven
 </script>
 
 <style scoped>
+.library-help { margin: 14px 0; font-size: 13px; line-height: 1.75; color: #475569; overflow-wrap: anywhere; }
+.library-help summary { cursor: pointer; color: #1d60b3; }
+.library-help p { margin: 6px 0; }
 .native-detail p { margin: 10px 0; line-height: 1.6; }
 .indicator-state { margin-top: 12px; }
 .indicator-decisions { line-height: 1.8; }

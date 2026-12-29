@@ -4,6 +4,19 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 class DetectionRuleValidationTest {
+    @Test void plainHashListIsBoundedAndAllOrNothing() throws Exception {
+        var props = new LibraryProperties();
+        String hash = "a1".repeat(32);
+        var data = "# export\r\n" + hash + "\n" + hash.toUpperCase(java.util.Locale.ROOT);
+        var pkg = SignaturePackage.plainHashes(new java.io.ByteArrayInputStream(data.getBytes()), props);
+        assertEquals(1, pkg.hashes().size());
+        assertTrue(pkg.hashes().containsKey(hash));
+        for (String bad : List.of("", "# empty", hash + "\nshort", hash + " bad", "x".repeat(4097))) {
+            assertThrows(IllegalArgumentException.class, () ->
+                    SignaturePackage.plainHashes(new java.io.ByteArrayInputStream(bad.getBytes()), props));
+        }
+    }
+
     @Test void publisherRejectsRangesAndTypesThatAgentCannotInstall() {
         var good=JsonUtils.read("{\"name\":\"Harmless.Rule\",\"strings\":[{\"value\":\"needle\"}]}");
         SignaturePackage.validateRule(good);

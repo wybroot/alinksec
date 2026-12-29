@@ -30,7 +30,7 @@
     <section class="workspace-grid">
       <article class="workspace-panel resource-panel">
         <header class="panel-heading"><div><span class="section-kicker">FLEET HEALTH</span><h2>主机资源态势</h2></div><button class="text-action" @click="$router.push('/hosts')">查看主机 <el-icon><ArrowRight /></el-icon></button></header>
-        <div class="resource-summary"><div><span>CPU 集群均值</span><b>{{ latestPercent(d.res.cpu) }}</b></div><div><span>内存集群均值</span><b>{{ latestPercent(d.res.mem) }}</b></div><p>过去 24 小时</p></div>
+        <div class="resource-summary"><div><span>CPU 集群均值</span><b>{{ latestPercent(d.res.cpu) }}</b></div><div><span>内存集群均值</span><b>{{ latestPercent(d.res.mem) }}</b></div><p>{{ sampleRange }}</p></div>
         <div ref="resEl" class="chart resource-chart"></div>
       </article>
       <article class="workspace-panel threat-panel">
@@ -52,6 +52,7 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
+import { heartbeatSeries, percent } from '../utils/hostTelemetry'
 import { fetchDashboard, fetchMetricsRange } from '../api'
 import { sevType, sevLabel, AX } from '../utils/format'
 import { useChart } from '../composables/useChart'
@@ -64,7 +65,7 @@ const severityRows = computed(() => {
   const colors = ['#d94f45', '#d88b1d', '#2d7797', '#71818a', '#547b81', '#8e8195']
   return d.sevDist.map((row, i) => ({ ...row, color: colors[i] }))
 })
-const latestPercent = values => values?.length ? `${values[values.length - 1]}%` : '—'
+const latestPercent = values => percent(values?.findLast(Number.isFinite))
 
 const resEl = ref(null)
 const resChart = useChart(resEl, () => ({
@@ -92,12 +93,25 @@ const alertChart = useChart(alertEl, () => ({
   series: [{ name: '告警数', type: 'bar', barWidth: 16, data: d.trend.map(t => t.count), itemStyle: { color: '#d88b1d', borderRadius: [3, 3, 0, 0] } }, { name: '处置数', type: 'line', smooth: true, showSymbol: false, data: d.trend.map(t => t.handled), lineStyle: { color: '#27805e', width: 2 }, itemStyle: { color: '#27805e' } }]
 }))
 
+const sampleRange = ref('过去 24 小时')
 function toSeries(result) { const hrs = [], vals = []; for (const [ts, v] of result?.[0]?.values || []) { hrs.push(new Date(ts * 1000).toTimeString().slice(0, 5)); vals.push(Math.round(Number(v))) }; return { hrs, vals } }
 async function refresh() {
   loading.value = true
   try {
     Object.assign(d, await fetchDashboard()); loadError.value = ''; riskChart.render(); alertChart.render()
-    try { const [cpu, mem] = await Promise.all([fetchMetricsRange('avg(alinksec_cpu_usage)', '1h', 24), fetchMetricsRange('avg(100 * alinksec_mem_used_bytes / alinksec_mem_total_bytes)', '1h', 24)]); const c = toSeries(cpu); d.res = { hrs: c.hrs, cpu: c.vals, mem: toSeries(mem).vals }; resChart.render() } catch (e) { console.warn('指标查询失败', e) }
+    const fallback = heartbeatSeries(d.samples)
+    d.res = { hrs: fallback.labels, cpu: fallback.cpu, mem: fallback.mem }
+    sampleRange.value = d.samples.length ? '近 1 小时 · 心跳采样' : '等待主机上报'
+    try {
+      const [cpu, mem] = await Promise.all([fetchMetricsRange('avg(alinksec_cpu_usage)', '1h', 24),
+        fetchMetricsRange('avg(100 * alinksec_mem_used_bytes / alinksec_mem_total_bytes)', '1h', 24)])
+      const c = toSeries(cpu), m = toSeries(mem)
+      if (c.hrs.length && c.hrs.join() === m.hrs.join()) {
+        d.res = { hrs: c.hrs, cpu: c.vals, mem: m.vals }
+        sampleRange.value = '过去 24 小时'
+      }
+    } catch { /* retain heartbeat samples */ }
+    resChart.render()
   } catch (e) {
     loadError.value = e?.message || '概览数据加载失败'
   } finally { loading.value = false }

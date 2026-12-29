@@ -3,25 +3,27 @@
     <el-tabs v-model="tab" @tab-change="onTabChange">
       <!-- ============ Agent 升级 ============ -->
       <el-tab-pane label="Agent 升级" name="upgrade">
-        <div class="row" style="margin-bottom:12px;display:flex;gap:8px;align-items:center">
-          <el-input v-model="upVersion" placeholder="版本号，如 1.2.0" style="width:160px" />
-          <el-select v-model="upPlatform" style="width:170px">
-            <el-option label="linux-amd64" value="linux-amd64" />
-            <el-option label="linux-arm64" value="linux-arm64" />
-            <el-option label="windows-amd64" value="windows-amd64" />
-          </el-select>
-          <input ref="pkgFile" type="file" style="display:none" @change="onPkgFile" />
-          <el-button type="primary" size="small" :disabled="!upVersion || !upPlatform" @click="pkgFile.click()">上传升级包</el-button>
-          <span class="hint">上传后 Agent 侧校验 SHA256 并原子替换，退出后由 systemd/SCM 拉起新版本，旧版本保留可回滚</span>
+        <header class="upgrade-head">
+          <div><h3>Agent 升级</h3><p>选择对应平台的程序，再按主机或分组分批更新。</p></div>
+          <el-button @click="loadUpgrade" :loading="loadingUpgrade">刷新版本</el-button>
+          <el-button v-if="isAdmin" type="primary" @click="uploadDlg = true">上传升级包</el-button>
+        </header>
+        <el-alert v-if="upgradeError" type="error" :title="upgradeError" :closable="false" />
+        <div class="upgrade-stats">
+          <div><span>纳管主机</span><b>{{ sumVersions('count') }}</b></div>
+          <div><span>已上报看护能力</span><b>{{ sumVersions('capable_count') }}</b></div>
+          <div><span>当前在线</span><b>{{ sumVersions('online_count') }}</b></div>
+          <div><span>可用升级包</span><b>{{ loadedUpgrade ? packages.length : '—' }}</b></div>
         </div>
-        <el-table :data="packages" stripe size="small">
-          <el-table-column prop="version" label="版本" width="110" />
+        <div class="upgrade-note">旧客户端未上报看护能力时，可在「主机管理 → 详情 → 本机更新」检查 Linux 标准服务的更新包。</div>
+        <el-table v-loading="loadingUpgrade" :data="packages" stripe size="small" empty-text="暂无升级包，请由管理员上传对应平台的 Agent 程序">
+          <el-table-column prop="version" label="版本" min-width="150" />
           <el-table-column prop="platform" label="平台" width="140" />
-          <el-table-column label="SHA256" min-width="220">
-            <template #default="{ row }"><span class="mono">{{ String(row.sha256 || '').slice(0, 24) }}…</span></template>
+          <el-table-column prop="sha256" label="SHA256" min-width="220" show-overflow-tooltip>
+            <template #default="{ row }"><span class="mono">{{ row.sha256 }}</span></template>
           </el-table-column>
           <el-table-column prop="notes" label="说明" min-width="160" show-overflow-tooltip />
-          <el-table-column label="操作" width="110">
+          <el-table-column v-if="canDispatch" label="操作" fixed="right" width="110">
             <template #default="{ row }">
               <el-button type="primary" link size="small" @click="openDispatch(row)">灰度下发</el-button>
             </template>
@@ -31,6 +33,8 @@
         <el-table :data="versions" stripe size="small">
           <el-table-column prop="version" label="Agent 版本" min-width="140" />
           <el-table-column prop="count" label="主机数" width="120" />
+          <el-table-column prop="capable_count" label="已上报看护能力" min-width="130" />
+          <el-table-column prop="online_count" label="在线数" width="90" />
           <el-table-column label="在线状态" width="140">
             <template #default="{ row }">
               <el-tag size="small" :type="row.allOnline ? 'success' : 'warning'" effect="plain">{{ row.allOnline ? '全部在线' : '含离线主机' }}</el-tag>
@@ -60,9 +64,10 @@
           </el-table-column>
         </el-table>
         <div v-if="selectedBatchId" style="margin-top:12px">
+          <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" />
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
             <span style="font-size:13px;font-weight:600">批次 <span class="mono">{{ selectedBatchId }}</span> 逐主机结果</span>
-            <el-button link type="primary" size="small" :loading="batchDetailLoading" @click="openUpgradeBatch(selectedBatchId)">刷新本批</el-button>
+            <el-button link type="primary" size="small" :loading="batchDetailLoading" @click="refreshBatch">刷新本批</el-button>
           </div>
           <el-table :data="batchDetailRows" v-loading="batchDetailLoading" stripe size="small" empty-text="该批次暂无主机记录">
             <el-table-column label="主机" min-width="140" show-overflow-tooltip>
@@ -244,14 +249,20 @@
       </template>
     </el-dialog>
 
-    <!-- 灰度下发弹窗 -->
-    <el-dialog v-model="dispatchDlg" title="灰度下发升级" width="420px">
-      <p style="margin:0 0 8px;font-size:13px">目标：{{ dispatchPkg?.version }} / {{ dispatchPkg?.platform }}</p>
-      <el-input v-model="dispatchAgents" type="textarea" :rows="4" placeholder="Agent ID 列表，逗号或换行分隔" />
-      <template #footer>
-        <el-button @click="dispatchDlg = false">取消</el-button>
-        <el-button type="primary" :loading="busy" @click="doDispatch">下发</el-button>
-      </template>
+    <UpgradeTargets v-if="dispatchPkg && canDispatch" :pkg="dispatchPkg" @close="dispatchPkg=null" @created="onCreated" />
+    <el-dialog v-if="isAdmin" v-model="uploadDlg" title="上传 Agent 升级包" width="min(500px,95vw)" :close-on-click-modal="false">
+      <el-form label-position="top">
+        <el-form-item label="目标版本"><el-input v-model.trim="upVersion" placeholder="须与 Agent version 输出一致" maxlength="32" /></el-form-item>
+        <el-form-item label="目标平台">
+          <el-select v-model="upPlatform">
+            <el-option v-for="platform in ['linux-amd64','linux-arm64','windows-amd64']" :key="platform" :value="platform" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="更新说明"><el-input v-model="upNotes" maxlength="300" placeholder="可选，说明变更和注意事项" /></el-form-item>
+        <input ref="pkgFile" type="file" hidden @change="onPkgFile" />
+        <p>请核对可信来源，只上传未压缩的 Agent 可执行文件（上限 128 MiB）。版本不一致会导致启动检查失败。上传后还需单独选择目标并确认下发。</p>
+      </el-form>
+      <template #footer><el-button type="primary" :loading="busy" :disabled="!upVersion || !upPlatform" @click="pkgFile.click()">选择文件并上传</el-button></template>
     </el-dialog>
 
     <el-dialog v-model="channelDlg" :title="channelForm.id ? '编辑告警通道' : '新增告警通道'" width="500px">
@@ -292,10 +303,11 @@ import EvidencePanel from '../components/EvidencePanel.vue'
 import ClusterPanel from '../components/ClusterPanel.vue'
 import PlatformHealthPanel from '../components/PlatformHealthPanel.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getUser, fetchUpgradePackages, uploadUpgradePackage, dispatchUpgrade, fetchAgentVersions, fetchUpgradeBatches, fetchUpgradeBatchDetail, fetchAuditLogs, fetchPolicySyncTrace, fetchNotifyChannels, createNotifyChannel, updateNotifyChannel, removeNotifyChannel, testNotifyChannel, fetchNotifyDeliveries, retryNotifyDelivery } from '../api'
+import { getUser, fetchUpgradePackages, uploadUpgradePackage, fetchAgentVersions, fetchUpgradeBatches, fetchUpgradeBatchDetail, fetchAuditLogs, fetchPolicySyncTrace, fetchNotifyChannels, createNotifyChannel, updateNotifyChannel, removeNotifyChannel, testNotifyChannel, fetchNotifyDeliveries, retryNotifyDelivery } from '../api'
 import { formatAuditAction, formatAuditTarget, formatBusinessOutcome, formatAuditHealthWarning, isCriticalAudit } from '../utils/auditLog'
 import { commandStatusMeta } from '../utils/hostOperations'
-import { formatUpgradeDispatchMessage, upgradeOutcomeMeta } from '../utils/upgradeBatches'
+import UpgradeTargets from '../components/UpgradeTargets.vue'
+import { upgradeOutcomeMeta } from '../utils/upgradeBatches'
 
 const tab = ref('upgrade')
 const busy = ref(false)
@@ -314,76 +326,90 @@ const batchDetailLoading = ref(false)
 const upVersion = ref('')
 const upPlatform = ref('linux-amd64')
 const pkgFile = ref(null)
-const dispatchDlg = ref(false)
+const canDispatch = ['admin','operator'].includes(getUser()?.role)
+const uploadDlg = ref(false), upNotes = ref('')
+const loadedUpgrade = ref(false), loadingUpgrade = ref(false), upgradeError = ref(''), detailError = ref('')
+function sumVersions(field) {
+  if (!loadedUpgrade.value || versions.value.some(row => row[field] == null)) return '—'
+  return versions.value.reduce((total, row) => total + Number(row[field]), 0)
+}
 const dispatchPkg = ref(null)
-const dispatchAgents = ref('')
+let batchRequest = 0, detailRequest = 0
 
 const msg = (t, type = 'success') => ElMessage({ message: t, type, duration: 2200 })
 
 async function loadUpgrade() {
-  const [pkgs, vers] = await Promise.all([fetchUpgradePackages(), fetchAgentVersions()])
-  packages.value = pkgs || []
-  versions.value = (vers || []).map((v) => ({ version: v.version, count: v.count, allOnline: Boolean(v.all_online) }))
+  if (loadingUpgrade.value) return
+  loadingUpgrade.value = true
+  upgradeError.value = ''
+  try {
+    const [pkgs, vers] = await Promise.all([fetchUpgradePackages(), fetchAgentVersions()])
+    packages.value = pkgs || []
+    versions.value = (vers || []).map(v => ({ ...v, version:v.version || '未知', allOnline:Boolean(v.all_online) }))
+    loadedUpgrade.value = true
+  } catch (e) {
+    upgradeError.value = e.message || '升级包和版本分布读取失败'
+  } finally { loadingUpgrade.value = false }
 }
 
 async function loadUpgradeBatches() {
+  const request = ++batchRequest
   batchesLoading.value = true
   batchesError.value = ''
   try {
-    upgradeBatches.value = (await fetchUpgradeBatches(20)) || []
+    const data = await fetchUpgradeBatches(20)
+    if (request !== batchRequest) return
+    upgradeBatches.value = data || []
     batchesLoaded.value = true
   } catch (e) {
-    batchesError.value = e?.message || '升级批次加载失败'
+    if (request === batchRequest) batchesError.value = e?.message || '升级批次加载失败'
   } finally {
-    batchesLoading.value = false
+    if (request === batchRequest) batchesLoading.value = false
   }
+}
+
+function refreshBatch() {
+  loadUpgrade()
+  loadUpgradeBatches()
+  openUpgradeBatch(selectedBatchId.value)
 }
 
 async function openUpgradeBatch(batchId) {
   if (!batchId) return
+  const request = ++detailRequest
+  detailError.value = ''
+  batchDetailRows.value = []
   selectedBatchId.value = batchId
   batchDetailLoading.value = true
   try {
-    batchDetailRows.value = (await fetchUpgradeBatchDetail(batchId)) || []
+    const data = await fetchUpgradeBatchDetail(batchId)
+    if (request === detailRequest) batchDetailRows.value = data || []
   } catch (e) {
-    msg(e?.message || '批次明细加载失败', 'error')
+    if (request === detailRequest) detailError.value = e?.message || '批次明细加载失败'
   } finally {
-    batchDetailLoading.value = false
+    if (request === detailRequest) batchDetailLoading.value = false
   }
 }
 
 function onPkgFile(e) {
   const file = e.target.files?.[0]
   e.target.value = ''
-  if (!file) return
+  if (!file || !isAdmin || busy.value) return
+  if (!file.size || file.size > 128 * 1024 * 1024 || /\.(zip|gz|tar|tgz)$/i.test(file.name)) return msg('请选择 128 MiB 以内的未压缩 Agent 程序', 'warning')
   busy.value = true
-  uploadUpgradePackage(file, upVersion.value, upPlatform.value, '')
-    .then((r) => { msg(`升级包 ${r?.version} 上传成功`); loadUpgrade() })
+  uploadUpgradePackage(file, upVersion.value, upPlatform.value, upNotes.value)
+    .then((r) => { msg(`升级包 ${r?.version} 上传成功`); uploadDlg.value=false; upVersion.value=''; upNotes.value=''; loadUpgrade() })
     .catch((err) => msg(err?.message || '上传失败', 'error'))
     .finally(() => { busy.value = false })
 }
 
 function openDispatch(row) {
-  dispatchPkg.value = row
-  dispatchAgents.value = ''
-  dispatchDlg.value = true
+  if (canDispatch) dispatchPkg.value = row
 }
 
-async function doDispatch() {
-  const agentIds = dispatchAgents.value.split(/[\n,，\s]+/).filter(Boolean)
-  if (!agentIds.length) return msg('请填写目标 Agent ID', 'warning')
-  busy.value = true
-  try {
-    const r = await dispatchUpgrade(dispatchPkg.value.id, agentIds)
-    msg(formatUpgradeDispatchMessage(r, agentIds.length))
-    dispatchDlg.value = false
-    await loadUpgradeBatches()
-    if (r?.batchId) await openUpgradeBatch(r.batchId)
-  } catch (e) {
-    msg(e?.message || '下发失败', 'error')
-  } finally {
-    busy.value = false
-  }
+async function onCreated(batchId) {
+  await loadUpgradeBatches()
+  if (batchId) await openUpgradeBatch(batchId)
 }
 
 /* ---- 审计 ---- */
@@ -596,6 +622,15 @@ onMounted(() => { loadUpgrade(); if (isAdmin) loadAudit(); loadChannels() })
 </script>
 
 <style scoped>
+.upgrade-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:8px 0 18px; }
+.upgrade-head div { flex:1 1 310px; }
+.upgrade-head p,.upgrade-note,.upgrade-stats span { color:#59727e; font-size:13px; line-height:1.7; }
+.upgrade-head h3 { margin:0 0 4px; }
+.upgrade-stats { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; }
+.upgrade-stats div { padding:14px; background:#f1f7f8; border-radius:9px; }
+.upgrade-stats b { display:block; color:#145951; font-size:24px; }
+.upgrade-note { margin:12px 0; }
+@media(max-width:680px){ .upgrade-stats { grid-template-columns:repeat(2,1fr); } }
 .row { flex-wrap: wrap }
 .hint { font-size: 12px; color: #94a3b8 }
 .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px }

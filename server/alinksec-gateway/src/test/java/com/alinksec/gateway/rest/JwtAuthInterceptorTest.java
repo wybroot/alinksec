@@ -14,6 +14,15 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class JwtAuthInterceptorTest {
+    @Test void onlyManagersCanMoveGroupMembers() throws Exception {
+        for (String role : new String[]{"admin", "operator", "viewer"}) {
+            var req = request(role);
+            req.setMethod("PUT");
+            req.setRequestURI("/api/hosts/groups/members");
+            assertEquals(!role.equals("viewer"), interceptor().preHandle(req, new MockHttpServletResponse(), new Object()));
+        }
+    }
+
     @Test void reportReadSaveAndAdminSchedulePermissionsUseMatchedRoutes() throws Exception {
         for(String role:new String[]{"admin","operator","viewer"}) {
             for(String path:new String[]{"/api/reports/preview","/api/reports/compliance.xlsx","/api/reports/snapshots/{id}/export.html","/api/reports/schedules"}) {
@@ -102,7 +111,9 @@ class JwtAuthInterceptorTest {
     void onlyAdministratorsCanTriggerRemoteLibraryAccess() throws Exception {
         for (String role : new String[]{"admin", "operator", "viewer"}) {
             var request = request(role);
-            request.setMethod("POST"); request.setRequestURI("/api/libraries/sources/provider/sync");
+            request.setMethod("POST"); request.setRequestURI("/api/libraries/sources/community_sha256_v1/preview");
+            assertEquals("admin".equals(role), interceptor().preHandle(request, new MockHttpServletResponse(), new Object()));
+            request.setRequestURI("/api/libraries/sources/provider/sync");
             assertEquals("admin".equals(role), interceptor().preHandle(request, new MockHttpServletResponse(), new Object()));
         }
     }
@@ -199,7 +210,13 @@ class JwtAuthInterceptorTest {
     void agentIdentityLifecycleAndSessionRevocationRequireAdministrator() throws Exception {
         for (String role : new String[]{"admin", "operator", "viewer"}) {
             for (var spec : java.util.List.of(
+                    new String[]{"POST", "/api/hosts/enroll-token"},
+                    new String[]{"GET", "/api/hosts/enroll-tokens/page"},
+                    new String[]{"GET", "/api/hosts/enroll-tokens/1/agents"},
                     new String[]{"GET", "/api/hosts/enroll-tokens"},
+                    new String[]{"POST", "/api/hosts/enroll-tokens/quick-install"},
+                    new String[]{"POST", "/api/hosts/enroll-tokens/1/install-ticket"},
+                    new String[]{"POST", "/api/hosts/enroll-tokens/1/reveal"},
                     new String[]{"POST", "/api/hosts/enroll-tokens/1/revoke"},
                     new String[]{"POST", "/api/hosts/agent-1/cert/rotate"},
                     new String[]{"POST", "/api/hosts/agent-1/revoke"},
