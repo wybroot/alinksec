@@ -44,6 +44,8 @@ const posts = []
 const errors = []
 const unexpected = []
 
+let enrollmentCreates = 0
+let enrollmentRevoked = false
 let failWeakPwdPage2 = false
 let failScapTargets = true
 let scapHostStale = false
@@ -165,6 +167,27 @@ try {
     }
 
     // Hosts routes (REV-022, BKL-010, BKL-020, BKL-026, BKL-038, BKL-045, Config Integrity)
+    if (method === 'GET' && path === '/api/hosts/enroll-tokens/page') {
+      if (enrollmentRevoked && url.searchParams.get('availableOnly') === 'true') return ok([])
+      return ok([{ id: 42, tokenPrefix: 'ENROLL-ABCDE...', state: enrollmentRevoked ? 'revoked' : 'active',
+        note: '模拟机房', used_count: 1, max_uses: 2, expireAt: Date.now() + 3600000 }])
+    }
+    if (method === 'POST' && path === '/api/hosts/enroll-token') {
+      enrollmentCreates++
+      assert.equal(url.searchParams.get('maxUses'), '1')
+      assert.equal(url.searchParams.get('validDays'), '1')
+      return ok({ token: 'fixture-only-on-create', id: 43, maxUses: 1, expireAt: Date.now() + 86400000 })
+    }
+    if (method === 'GET' && path === '/api/hosts/enroll-tokens/42/agents') {
+      return ok([{ hostname: 'fixture-host', agent_id: 'fixture-42', created_at_ms: Date.now() }])
+    }
+    if (method === 'POST' && path === '/api/hosts/enroll-tokens/42/reveal') {
+      return ok({ token: 'fixture-visible-when-requested' })
+    }
+    if (method === 'POST' && path === '/api/hosts/enroll-tokens/42/revoke') {
+      enrollmentRevoked = true
+      return ok({ revoked: true })
+    }
     if (method === 'GET' && path === '/api/hosts/groups') return ok(hostGroups)
     if (method === 'POST' && path === '/api/hosts/groups') {
       const body = req.postDataJSON()
@@ -820,6 +843,44 @@ try {
   await page.goto(`${base}/hosts`)
   await expect(page.locator('.el-table')).toContainText('sig-20261219')
   await expect(page.locator('.el-table')).toContainText('生产区')
+  const installer = page.getByRole('dialog', { name: '安装 Agent' })
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.getByRole('button', { name: '+ 安装 Agent' }).click()
+    await expect(installer).toContainText('安装包暂不可用')
+    assert.equal(enrollmentCreates, 0)
+    await expect(installer).toContainText('临时单机安装')
+    await expect(installer.getByRole('button', { name: '创建注册码' })).toHaveCount(0)
+    await installer.locator('.el-dialog__headerbtn').click()
+    await expect(installer).toBeHidden()
+  }
+  await expect(page.getByText('fixture-only-on-create')).toHaveCount(0)
+  await page.getByRole('button', { name: '注册码管理' }).click()
+  const manager = page.getByRole('dialog', { name: '注册码管理' })
+  await expect(manager).toContainText('模拟机房')
+  await expect(manager.getByRole('row').filter({ hasText: '模拟机房' })).toContainText('可复用')
+  await manager.getByRole('button', { name: '新建注册码' }).click()
+  const newCode = page.getByRole('dialog', { name: '新建注册码' })
+  await newCode.getByRole('button', { name: '创建注册码' }).click()
+  await expect(manager).toContainText('fixture-only-on-create')
+  assert.equal(enrollmentCreates, 1)
+  await manager.getByRole('button', { name: '隐藏', exact: true }).click()
+  await manager.getByRole('button', { name: '查看', exact: true }).click()
+  await expect(manager).toContainText('fixture-visible-when-requested')
+  await manager.getByRole('button', { name: '隐藏', exact: true }).click()
+  await expect(manager).not.toContainText('fixture-visible-when-requested')
+  await manager.getByRole('button', { name: '关联主机 (1)' }).click()
+  const linked = page.getByRole('dialog', { name: '关联主机 · #42' })
+  await expect(linked).toContainText('fixture-host')
+  await linked.locator('.el-dialog__headerbtn').click()
+  await manager.getByRole('button', { name: '吊销', exact: true }).click()
+  await page.getByRole('button', { name: '确认吊销' }).click()
+  await expect(manager).not.toContainText('模拟机房')
+  await manager.getByText('全部记录', { exact: true }).click()
+  await expect(manager).toContainText('已吊销')
+  await expect(manager.getByRole('button', { name: '复制注册码' })).toHaveCount(0)
+  await manager.locator('.el-dialog__headerbtn').click()
+  await expect(manager).toBeHidden()
+  checks.push('rev-028-explicit-enrollment-creation-and-revocation')
   await page.getByRole('button', { name: '管理分组', exact: true }).click()
   const grpDlg = page.getByRole('dialog', { name: '主机分组管理' })
   await grpDlg.getByPlaceholder('分组名称（如：核心生产区）').fill('核心业务区')

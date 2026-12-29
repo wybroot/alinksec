@@ -5,13 +5,16 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/subtle"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/alinksec/alinksec-agent/internal/comm"
@@ -74,7 +77,7 @@ func usage() {
 用法:
   alinksec-agent version                                   显示产品版本
   alinksec-agent run       --config <path>  --workdir <dir>   前台运行（开发/容器）
-	  alinksec-agent install   --server <addr> --token <code> --ca-file <ca.pem> [--workdir <dir>]
+	  alinksec-agent install   --server <addr> (--token-stdin | --token <code>) --ca-file <ca.pem> [--workdir <dir>]
                                                           写入配置并完成注册
   alinksec-agent re-enroll --token <code> [--ca-file <ca.pem>] [--workdir <dir>] [--config <path>]
                                                           停止服务后使用恢复注册码重新签发证书
@@ -137,28 +140,60 @@ func cmdRun(args []string) error {
 
 /* -------------------- install -------------------- */
 
+func readInstallToken(r io.Reader) (string, error) {
+	reader := bufio.NewReaderSize(r, 256)
+	line, prefix, err := reader.ReadLine()
+	token := strings.TrimSpace(string(line))
+	if err != nil || prefix || token == "" || len(token) > 64 || strings.ContainsAny(token, " \t\r\n\x00") || strings.HasPrefix(token, "REENROLL-") {
+		return "", fmt.Errorf("请输入有效的安装注册码，恢复码请使用 re-enroll")
+	}
+	return token, nil
+}
+
 func cmdInstall(args []string) error {
 	fs := flag.NewFlagSet("install", flag.ExitOnError)
 	server := fs.String("server", "", "服务端地址 host:port（必填）")
-	token := fs.String("token", "", "注册码（必填）")
+	token := fs.String("token", "", "注册码")
+	stdin := fs.Bool("token-stdin", false, "从标准输入读取一行注册码（不写入配置）")
+	resume := fs.Bool("resume", false, "仅重试相同地址和 CA 的未完成安装，需配合 --token-stdin")
 	caFile := fs.String("ca-file", "", "平台 CA PEM 文件（必填）")
 	workDir := fs.String("workdir", defaultWorkDir(), "工作目录")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *server == "" || *token == "" || *caFile == "" {
-		return fmt.Errorf("--server、--token 与 --ca-file 必填")
+	if *server == "" || *caFile == "" || *stdin == (*token != "") || (*resume && !*stdin) {
+		return fmt.Errorf("--server 和 --ca-file 必填，--token 与 --token-stdin 只能选择一个；--resume 需配合 --token-stdin")
 	}
 	log := newLogger()
 	cfgPath := *workDir + string(os.PathSeparator) + "agent.yml"
-	store, cfg, err := configguard.Create(*workDir, cfgPath, &config.Config{ServerAddr: *server, EnrollToken: *token, EnrollCAFile: *caFile})
+	initial := &config.Config{ServerAddr: *server, EnrollToken: *token, EnrollCAFile: *caFile}
+	var err error
+	if *stdin {
+		if *token, err = readInstallToken(os.Stdin); err != nil {
+			return err
+		}
+	}
+	var store *configguard.Store
+	var cfg *config.Config
+	if *resume {
+		store, cfg, err = configguard.Open(*workDir, cfgPath)
+	} else {
+		store, cfg, err = configguard.Create(*workDir, cfgPath, initial)
+	}
 	if err != nil {
 		return err
 	}
 	defer store.Close()
+	if *resume && (cfg.ServerAddr != *server || cfg.EnrollCAFile != *caFile || cfg.EnrollToken != "" || comm.CertsExist(*workDir)) {
+		return fmt.Errorf("已有身份或安装配置不匹配，不能重试")
+	}
+	cfg.EnrollToken = *token
 	client, err := comm.NewProtected(cfg, *workDir, log, store)
 	if err != nil {
 		return err
+	}
+	if *resume && client.AgentID() != "" {
+		return fmt.Errorf("已有 Agent 身份，不能重试")
 	}
 	if err := client.EnsureEnrolled(context.Background()); err != nil {
 		return fmt.Errorf("注册失败: %w", err)

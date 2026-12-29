@@ -418,13 +418,30 @@ export async function armUninstallToken(agentId) {
   return post(`/api/hosts/${agentId}/uninstall-token`, {})
 }
 
-/** 生成 Agent 安装注册码（默认 10 次/7 天） */
-export async function createEnrollToken(maxUses = 10, validDays = 7) {
-  return post(`/api/hosts/enroll-token?maxUses=${maxUses}&validDays=${validDays}`, {})
+export function createEnrollToken(maxUses = 1, validDays = 1, name = '') {
+  return post(`/api/hosts/enroll-token?maxUses=${maxUses}&validDays=${validDays}`, { name })
 }
 
-export async function fetchEnrollTokens() {
-  return get('/api/hosts/enroll-tokens')
+export function fetchEnrollTokens(availableOnly, before) {
+  const params = new URLSearchParams({ availableOnly: String(availableOnly) })
+  if (before) params.set('before', before)
+  return get(`/api/hosts/enroll-tokens/page?${params}`, { cache: 'no-store' })
+}
+
+export function fetchEnrolledHosts(id, page) {
+  return get(`/api/hosts/enroll-tokens/${encodeURIComponent(id)}/agents?page=${page}`, { cache: 'no-store' })
+}
+
+export function quickInstall() {
+  return post('/api/hosts/enroll-tokens/quick-install', {})
+}
+
+export function createInstallTicket(id) {
+  return post(`/api/hosts/enroll-tokens/${encodeURIComponent(id)}/install-ticket`, {})
+}
+
+export function revealEnrollToken(id) {
+  return post(`/api/hosts/enroll-tokens/${encodeURIComponent(id)}/reveal`, {})
 }
 
 export async function revokeEnrollToken(id) {

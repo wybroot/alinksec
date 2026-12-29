@@ -12,7 +12,7 @@
         <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.id" /></el-select>
       <div class="spacer"></div>
       <el-button v-if="canManageProcess" @click="openGroupMgr">管理分组</el-button>
-      <el-button type="primary" @click="newInstallToken">+ 安装 Agent</el-button>
+      <AgentEnrollment v-if="getUser()?.role === 'admin'" />
       <el-button @click="router.push('/system')">Agent 升级</el-button>
     </div>
     <el-table v-loading="loading" :data="hosts" stripe>
@@ -326,11 +326,12 @@ import { computed, onMounted, onBeforeUnmount, reactive, ref, nextTick, watch } 
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as echarts from 'echarts'
+import AgentEnrollment from '../components/AgentEnrollment.vue'
 import AssetCollectionStatus from '../components/AssetCollectionStatus.vue'
 import { collectionEmptyLabel, formatAssetBytes } from '../utils/asset-collection'
 import { canRotateHostCert, formatCertExpiry } from '../utils/hostIdentity'
 import { commandStatusMeta, formatAgentResourceSummary, formatConfigIntegritySummary, formatProtectActionLabel, formatSignatureUpdateStatus, processKillEligibility, validateManualBlockIpInput } from '../utils/hostOperations'
-import { getUser, setHostMaintenance, fetchHosts, fetchHostState, fetchGroups, createHostGroup, deleteHostGroup, assignHostGroup, fetchHostDetail, fetchHostSoftware, fetchHostIdentity, rotateHostCert, revokeHostIdentity, createRecoveryEnrollToken, fetchHostMetrics, armUninstallToken, createEnrollToken, collectNow, isolateHost, createVirusTask, protectAction, fetchProtectActions } from '../api'
+import { getUser, setHostMaintenance, fetchHosts, fetchHostState, fetchGroups, createHostGroup, deleteHostGroup, assignHostGroup, fetchHostDetail, fetchHostSoftware, fetchHostIdentity, rotateHostCert, revokeHostIdentity, createRecoveryEnrollToken, fetchHostMetrics, armUninstallToken, collectNow, isolateHost, createVirusTask, protectAction, fetchProtectActions } from '../api'
 async function maintenance(host){
  try{const {value}=await ElMessageBox.prompt('维护期间抑制离线告警，最长86400秒；输入0结束维护。','计划维护',{inputValue:'3600',inputPattern:/^\d{1,5}$/,inputErrorMessage:'请输入0到86400秒'});await setHostMaintenance(host.agentId,Number(value));ElMessage.success('维护窗口已更新')}catch(e){if(e?.message)ElMessage.error(e.message)}
 }
@@ -832,20 +833,6 @@ const doQuickScan = async () => {
     ElMessage({ message: e?.message || '下发失败', type: 'error' })
   } finally {
     busyAction.value = ''
-  }
-}
-
-// 安装 Agent：生成一次性注册码并展示安装命令
-const newInstallToken = async () => {
-  try {
-    const r = await createEnrollToken()
-    ElMessageBox.alert(
-      `<p>注册码已生成（可用 <b>${r.maxUses}</b> 次，<b>${r.validDays}</b> 天内有效）：</p>
-       <p style="font-family:monospace;background:#0f172a;color:#4ade80;padding:8px;border-radius:4px;word-break:break-all">${r.usage}</p>
-       <p style="color:#94a3b8;font-size:12px">将 &lt;服务端地址&gt; 替换为平台 gRPC 地址后在目标主机以管理员执行</p>`,
-      '安装 Agent', { dangerouslyUseHTMLString: true, confirmButtonText: '我已知晓' })
-  } catch (e) {
-    ElMessage({ message: e?.message || '注册码生成失败', type: 'error' })
   }
 }
 
