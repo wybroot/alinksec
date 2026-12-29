@@ -2,7 +2,7 @@
 
 2026-12-10 首轮。以 `main` 的 `cf0d0ce` 为审查基线，非 Markdown 文件与 CI 提交 `662ec12f1c947b4159489681ffa5ed1ac97649e0` 一致。原 29 项开发范围见模块计划，模块与待办的对应关系沿用总台账。 [模块计划](../19-模块完善计划.md) · [29 项映射](../85-设计目标覆盖与补齐总台账.md#原-29-项模块逐项映射) · [基线 CI](https://github.com/wybroot/alinksec/actions/runs/48501457626)
 
-2026-12-29 补记。第 14 项的主机选择结论保留首轮范围，后续本地修复及验证见 [REV-026](issues/REV-026.md#2026-12-29-本地复核与补充修复)。改动尚未合入主线。
+2026-12-29 补记。第 14 项的主机选择结论保留首轮范围，后续本地修复及验证见 [REV-026](issues/REV-026.md#2026-12-29-本地复核与补充修复)。后续改动已随 PR #101 合入主线。
 
 ## 关键审计与告警通知
 
@@ -16,6 +16,15 @@
 | 管理员能区分通知接受、业务拒绝、限流和重试耗尽，可查询失败原因并人工重试。 | **SQLite 所验场景通过。** 集成测试以本地 HTTP 接收端验证业务拒绝、429 退避、最终接受、耗尽查询和人工重试复用同一幂等键。页面已有状态、原因和重试入口，前端检查通过入口与参数。 [服务集成测试](../../server/alinksec-bootstrap/src/test/java/com/alinksec/bootstrap/WebhookReceiptIntegrationTest.java) · [页面](../../web/src/views/System.vue#L77) | BKL-037。当前 PostgreSQL 专项未执行同一通知测试类，且页面交互尚待浏览器实测。第 27 项真实机器人接收依原现场计划验收。 |
 
 本地执行 `node --test --test-concurrency=1 web/test/audit-log.test.js web/test/notify-receipt.test.js`，6/6 通过。核对精确 CI 日志，审计集成测试 SQLite 与 PostgreSQL 各 4/4，SQLite 通知集成测试 2/2，回执解析单测 4/4。 [SQLite 日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503797) · [PostgreSQL 日志](https://github.com/wybroot/alinksec/actions/runs/48501457626/job/148996503757)
+
+### 审计筛选与升级选机复核
+
+2026-12-29，用户委托开发与自测。范围为自有 ALinkSec、测试机器与存储，核对前端查询结果、选机准确性和开发预览文件完整性。首轮表格保留历史结论。本次沿用 #83 的策略同步查询接口，未改变接口、数据库、权限或升级协议。
+
+- [PR #103](https://github.com/wybroot/alinksec/pull/103) 从 `19785b6` 集成旧功能分支 `e46453d`，保留 #101 分页选机和确认步骤。分支 `feat/audit-trace-upgrade-targets` 已推送并合入。核对 `16e594d` 与合并提交 `4abc6c6` 的树均为 `29d4099c4615a584985b5fa5000dc9267175ecf6`，两者 GitHub Actions 运行次数均为零。
+- 前端串行运行 `node --test --test-concurrency=1 test/*.test.js` 共 69 项通过，Vite 生产构建成功。第一次 Chromium 截图因图形环境初始化失败而退出，清除测试进程的显示环境变量后重跑。最终 [生产包浏览器回归](../../web/test/review-acceptance-browser.mjs) 22 个模拟接口场景通过，无页面异常或意外请求。覆盖组合条件、分页、业务失败、重试、迟到响应、批次正查与单条指令反查、390 像素宽卡片及升级 ID 精确核对、去重、移除和确认。
+- 仅更新局域网开发预览 Web。按本机构建核对系统页及 JS、CSS 字节，按已有清单核对 9 份新旧归档 SHA-256 和原 CA，任一不一致则回退 Web。HTTPS、明文跳转、健康接口和安装包核对通过。未向实际主机派发指令。
+- BKL-035 保持 IN_PROGRESS，真实长期留存与全接口演练待验。BKL-032 保持 WAIT_VALIDATION，[升级选机边界](../55-Agent升级看护与自动回退.md) 见操作说明。未重新运行双库后端集成，浏览器模拟响应不代替真实平台、断电恢复或现场验收。
 
 ## 主机隔离与失联恢复
 
