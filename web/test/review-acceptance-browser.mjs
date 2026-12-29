@@ -170,9 +170,10 @@ try {
     if (method === 'GET' && path === '/api/hosts/enroll-tokens/page') {
       if (enrollmentRevoked && url.searchParams.get('availableOnly') === 'true') return ok([])
       return ok([{ id: 42, tokenPrefix: 'ENROLL-ABCDE...', state: enrollmentRevoked ? 'revoked' : 'active',
-        note: '模拟机房', used_count: 1, max_uses: 2, expireAt: Date.now() + 3600000 }])
+        note: '模拟机房', group_id: 1, group_name: '生产区', used_count: 1, max_uses: 2, expireAt: Date.now() + 3600000 }])
     }
     if (method === 'POST' && path === '/api/hosts/enroll-token') {
+      assert.equal(req.postDataJSON().groupId, 1)
       enrollmentCreates++
       assert.equal(url.searchParams.get('maxUses'), '1')
       assert.equal(url.searchParams.get('validDays'), '1')
@@ -196,6 +197,15 @@ try {
       posts.push({ path, body })
       return ok(created)
     }
+    if (method === 'PUT' && path === '/api/hosts/groups/members') {
+      const body = req.postDataJSON()
+      assert.deepEqual(body.members, [{ agentId: 'agent-edge-1', groupId: edgeHostGroup.id }])
+      const target = hostGroups.find(g => g.id === body.groupId)
+      edgeHostGroup = target ? { id: target.id, name: target.name } : { id: null, name: '' }
+      hostGroups.forEach(g => { g.host_count = g.id === edgeHostGroup.id ? 1 : 0 })
+      posts.push({ path, body })
+      return ok(1)
+    }
     if (method === 'PUT' && path === '/api/hosts/agent-edge-1/group') {
       const body = req.postDataJSON()
       const target = hostGroups.find(g => g.id === body.groupId) || null
@@ -204,6 +214,16 @@ try {
       return ok({ agent_id: 'agent-edge-1', group_id: edgeHostGroup.id, group_name: edgeHostGroup.name || null })
     }
     if (method === 'GET' && path === '/api/hosts') {
+      if (url.searchParams.get('keyword') === 'paginate-fixture') {
+        const second = url.searchParams.get('page') === '2'
+        const list = Array.from({ length: second ? 1 : 20 }, (_, i) => {
+          const hostname = 'paginate-fixture-' + (second ? 21 : i + 1)
+          return { agent_id: hostname, hostname, status: 1, group_id: null }
+        })
+        return ok({ total: 21, list })
+      }
+      const group = url.searchParams.get('groupId')
+      if (group !== null && Number(group) !== (edgeHostGroup.id ?? 0)) return ok({ total: 0, list: [] })
       return ok({
         total: 1,
         list: [
@@ -860,6 +880,9 @@ try {
   await expect(manager.getByRole('row').filter({ hasText: '模拟机房' })).toContainText('可复用')
   await manager.getByRole('button', { name: '新建注册码' }).click()
   const newCode = page.getByRole('dialog', { name: '新建注册码' })
+  await expect(manager).toContainText('生产区')
+  await newCode.locator('.el-select').click()
+  await page.getByRole('option', { name: '生产区', exact: true }).click()
   await newCode.getByRole('button', { name: '创建注册码' }).click()
   await expect(manager).toContainText('fixture-only-on-create')
   assert.equal(enrollmentCreates, 1)
@@ -886,7 +909,49 @@ try {
   await grpDlg.getByPlaceholder('分组名称（如：核心生产区）').fill('核心业务区')
   await grpDlg.getByRole('button', { name: '新建分组', exact: true }).click()
   await expect(grpDlg).toContainText('核心业务区')
+  const core = grpDlg.getByRole('row').filter({ hasText: '核心业务区' })
+  await core.getByRole('button', { name: '添加主机' }).click()
+  const add = page.getByRole('dialog', { name: '添加主机 · 核心业务区' })
+  await add.getByRole('checkbox', { name: '选择本页主机' }).locator('..').click()
+  await expect(add).toContainText('「生产区」 1 台')
+  await add.getByRole('button', { name: /确认添加/ }).click()
+  await expect(add).toBeHidden()
+  assert.equal(edgeHostGroup.name, '核心业务区')
+  await core.getByRole('button', { name: '管理成员' }).click()
+  const members = page.getByRole('dialog', { name: '管理成员 · 核心业务区' })
+  await members.getByRole('checkbox', { name: /选择主机 edge/ }).locator('..').click()
+  await members.getByRole('button', { name: /确认移出/ }).click()
+  await expect(members).toBeHidden()
+  assert.equal(edgeHostGroup.id, null)
   await grpDlg.locator('.el-dialog__headerbtn').click()
+  await expect(grpDlg).toBeHidden()
+  await page.getByRole('checkbox', { name: /选择主机 edge/ }).locator('..').click()
+  await page.getByRole('button', { name: '批量分组' }).click()
+  const move = page.getByRole('dialog', { name: '批量分组' })
+  await expect(move.getByRole('button', { name: /确认调整/ })).toBeDisabled()
+  await move.locator('.el-select').click()
+  await page.getByRole('option', { name: '生产区', exact: true }).click()
+  await move.getByRole('button', { name: /确认调整/ }).click()
+  await expect(move).toBeHidden()
+  assert.equal(edgeHostGroup.id, 1)
+  await expect(page.locator('.el-table')).toContainText('生产区')
+  checks.push('bkl-038-add-remove-move-host-and-select-enrollment-group')
+  const searchHosts = page.getByPlaceholder('主机名 / IP 搜索')
+  await searchHosts.fill('paginate-fixture')
+  await page.getByRole('checkbox', { name: '选择主机 paginate-fixture-1', exact: true }).locator('..').click()
+  await page.locator('.el-pagination .btn-next').click()
+  await page.getByRole('checkbox', { name: '选择主机 paginate-fixture-21', exact: true }).locator('..').click()
+  await page.getByRole('button', { name: '批量分组' }).click()
+  await expect(move).toContainText('已选 2 台')
+  await expect(move).toContainText('paginate-fixture-21')
+  await expect(move).toContainText('paginate-fixture-1')
+  await move.getByRole('button', { name: '取消' }).click()
+  await expect(move).toBeHidden()
+  await page.getByRole('button', { name: '清空选择' }).click()
+  await expect(page.getByRole('button', { name: '批量分组' })).toHaveCount(0)
+  await searchHosts.fill('')
+  await expect(page.locator('.el-table')).toContainText('edge-ubuntu-01')
+  checks.push('bkl-038-cross-page-selection-and-clear')
   await page.getByRole('button', { name: '详情', exact: true }).first().click()
   const drawer = page.locator('.el-drawer')
   await expect(drawer).toContainText('v20261219-09')

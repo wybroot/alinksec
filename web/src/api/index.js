@@ -418,8 +418,8 @@ export async function armUninstallToken(agentId) {
   return post(`/api/hosts/${agentId}/uninstall-token`, {})
 }
 
-export function createEnrollToken(maxUses = 1, validDays = 1, name = '') {
-  return post(`/api/hosts/enroll-token?maxUses=${maxUses}&validDays=${validDays}`, { name })
+export function createEnrollToken(maxUses = 1, validDays = 1, name = '', groupId = null) {
+  return post(`/api/hosts/enroll-token?maxUses=${maxUses}&validDays=${validDays}`, { name, groupId })
 }
 
 export function fetchEnrollTokens(availableOnly, before) {
@@ -432,8 +432,8 @@ export function fetchEnrolledHosts(id, page) {
   return get(`/api/hosts/enroll-tokens/${encodeURIComponent(id)}/agents?page=${page}`, { cache: 'no-store' })
 }
 
-export function quickInstall() {
-  return post('/api/hosts/enroll-tokens/quick-install', {})
+export function quickInstall(groupId = null) {
+  return post('/api/hosts/enroll-tokens/quick-install', { groupId })
 }
 
 export function createInstallTicket(id) {
@@ -569,6 +569,11 @@ export async function createHostGroup(name, description = '') {
 
 export async function deleteHostGroup(id) {
   return del(`/api/hosts/groups/${encodeURIComponent(id)}`)
+}
+
+export function moveGroupMembers(groupId, rows) {
+  const members = rows.map(({ agentId, groupId }) => ({ agentId, groupId }))
+  return put('/api/hosts/groups/members', { groupId, members })
 }
 
 export async function assignHostGroup(agentId, groupId) {

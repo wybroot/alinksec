@@ -94,7 +94,7 @@ public class EnrollTokenService {
 
     public java.util.Optional<TokenRecord> findByToken(String token) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
-                SELECT id, token, target_agent_id, max_uses, used_count, status, expire_at, created_by, note
+                SELECT id, token, target_agent_id, max_uses, used_count, status, expire_at, created_by, note, group_id
                 FROM t_enroll_token WHERE token = ?
                 """, token);
         if (rows.isEmpty()) {
@@ -110,7 +110,8 @@ public class EnrollTokenService {
                 ((Number) r.get("status")).intValue(),
                 database.readOffsetDateTime(r.get("expire_at")),
                 r.get("created_by") instanceof Number n ? n.longValue() : null,
-                (String) r.get("note")));
+                (String) r.get("note"),
+                r.get("group_id") instanceof Number n ? n.longValue() : null));
     }
 
     /** 生成新注册码（REST 端点 POST /api/hosts/enroll-token；启动种子与该端点共用） */
@@ -119,6 +120,10 @@ public class EnrollTokenService {
     }
 
     public String create(Long createdBy, int maxUses, int validDays, String name) {
+        return create(createdBy, maxUses, validDays, name, null);
+    }
+
+    public String create(Long createdBy, int maxUses, int validDays, String name, Long groupId) {
         String note = name == null ? "" : name.strip();
         if (note.length() > 80 || note.codePoints().anyMatch(Character::isISOControl)) {
             throw new IllegalArgumentException("注册码名称最多 80 个字符，不能包含控制字符");
@@ -126,15 +131,18 @@ public class EnrollTokenService {
         if (maxUses < 1 || maxUses > 10_000 || validDays < 1 || validDays > 365) {
             throw new IllegalArgumentException("注册码使用次数或有效期超出允许范围");
         }
-        return insertCode(createdBy, maxUses, Duration.ofDays(validDays), note);
+        return insertCode(createdBy, maxUses, Duration.ofDays(validDays), note, groupId);
     }
 
-    private String insertCode(Long createdBy, int maxUses, Duration lifetime, String note) {
+    private String insertCode(Long createdBy, int maxUses, Duration lifetime, String note, Long groupId) {
+        if (groupId != null && jdbc.queryForList("SELECT id FROM t_host_group WHERE id=?", groupId).isEmpty()) {
+            throw new IllegalArgumentException("主机组不存在，请刷新后重新选择");
+        }
         String token = "ENROLL-" + randomToken();
         jdbc.update("""
-                INSERT INTO t_enroll_token (token, max_uses, expire_at, created_by, status, note)
-                VALUES (?, ?, ?, ?, 1, ?)
-                """, token, maxUses, database.timestampAfter(lifetime), createdBy, note.isEmpty() ? null : note);
+                INSERT INTO t_enroll_token (token, max_uses, expire_at, created_by, status, note, group_id)
+                VALUES (?, ?, ?, ?, 1, ?, ?)
+                """, token, maxUses, database.timestampAfter(lifetime), createdBy, note.isEmpty() ? null : note, groupId);
         return token;
     }
 
@@ -168,10 +176,11 @@ public class EnrollTokenService {
         var rows = jdbc.queryForList("""
                 SELECT t.id, CASE WHEN length(t.token)>=20 THEN substr(t.token, 1, 12) ELSE '' END || '...' AS "tokenPrefix",
                        t.target_agent_id, t.max_uses, t.used_count, t.status, t.expire_at, t.created_by,
-                       t.note, t.revoked_at, t.revoked_by, u.username AS creator, r.username AS revoker,
+                       t.group_id, g.name AS group_name, t.note, t.revoked_at, t.revoked_by, u.username AS creator, r.username AS revoker,
                        CASE WHEN t.status<>1 THEN 'revoked' WHEN t.expire_at<=CURRENT_TIMESTAMP THEN 'expired'
                             WHEN t.used_count>=t.max_uses THEN 'exhausted' ELSE 'active' END AS state
                 FROM t_enroll_token t
+                LEFT JOIN t_host_group g ON g.id=t.group_id
                 LEFT JOIN t_user u ON u.id=t.created_by
                 LEFT JOIN t_user r ON r.id=t.revoked_by
                 WHERE t.id < ? AND (? = 0 OR (t.target_agent_id IS NULL AND t.status=1
@@ -197,8 +206,8 @@ public class EnrollTokenService {
     }
 
     @Transactional
-    public Map<String, Object> quickInstall(Long createdBy) {
-        String token = insertCode(createdBy, 1, Duration.ofMinutes(10), "临时单机安装");
+    public Map<String, Object> quickInstall(Long createdBy, Long groupId) {
+        String token = insertCode(createdBy, 1, Duration.ofMinutes(10), "临时单机安装", groupId);
         return createInstallTicket(findByToken(token).orElseThrow().id());
     }
 
@@ -254,7 +263,8 @@ public class EnrollTokenService {
             int status,
             OffsetDateTime expireAt,
             Long createdBy,
-            String note) {}
+            String note,
+            Long groupId) {}
 
     public boolean anyExists() {
         Integer count = jdbc.queryForObject(

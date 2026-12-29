@@ -28,7 +28,7 @@ public class HostQueryService {
 
     public Map<String, Object> list(String keyword, Integer status, Integer isolationStatus, Long groupId,
                                     int page, int size) {
-        StringBuilder where = new StringBuilder(" WHERE a.status <> 4");
+        StringBuilder where = new StringBuilder(" WHERE a.deleted = FALSE AND a.status <> 4");
         List<Object> args = new ArrayList<>();
         if (keyword != null && !keyword.isBlank()) {
             where.append(" AND (LOWER(a.hostname) LIKE LOWER(?) OR LOWER(a.ip) LIKE LOWER(?) OR LOWER(a.agent_id) LIKE LOWER(?))");
@@ -45,7 +45,9 @@ public class HostQueryService {
             where.append(" AND a.isolation_status = ?");
             args.add(isolationStatus);
         }
-        if (groupId != null) {
+        if (Long.valueOf(0).equals(groupId)) {
+            where.append(" AND a.group_id IS NULL");
+        } else if (groupId != null) {
             where.append(" AND a.group_id = ?");
             args.add(groupId);
         }
@@ -76,7 +78,7 @@ public class HostQueryService {
                 FROM t_agent a
                 LEFT JOIN t_host_group g ON g.id = a.group_id
                 """ + cond + "\n" + """
-                ORDER BY a.status, a.hostname
+                ORDER BY a.status, a.hostname, a.agent_id
                 LIMIT ? OFFSET ?
                 """, pageArgs.toArray());
 
@@ -395,6 +397,14 @@ public class HostQueryService {
         if (scheduleRefs != null && scheduleRefs > 0) {
             throw new IllegalArgumentException("该主机组正被定时报表任务引用，请先调整报表范围后再删除");
         }
+        // Only detach inactive codes. The foreign key also protects a concurrent new binding.
+        jdbc.update("""
+                UPDATE t_enroll_token SET group_id = NULL WHERE group_id = ?
+                  AND (status <> 1 OR expire_at <= CURRENT_TIMESTAMP OR used_count >= max_uses)
+                """, groupId);
+        if (!jdbc.queryForList("SELECT id FROM t_enroll_token WHERE group_id = ? LIMIT 1", groupId).isEmpty()) {
+            throw new IllegalArgumentException("该主机组仍绑定可用注册码，请联系管理员吊销或等待失效后再删除");
+        }
         int unassigned = jdbc.update("UPDATE t_agent SET group_id = NULL WHERE group_id = ?", groupId);
         jdbc.update("DELETE FROM t_host_group WHERE id = ?", groupId);
         Map<String, Object> out = new HashMap<>();
@@ -403,6 +413,32 @@ public class HostQueryService {
         out.put("name", rows.get(0).get("name"));
         out.put("unassigned_hosts", unassigned);
         return out;
+    }
+
+    public record Member(String agentId, Long groupId) {}
+
+    @Transactional
+    public int moveMembers(Long target, List<Member> members) {
+        if (members.isEmpty() || members.size() > 100) {
+            throw new IllegalArgumentException("每次请选择 1 至 100 台主机");
+        }
+        if (target != null && jdbc.queryForList("SELECT id FROM t_host_group WHERE id=?", target).isEmpty()) {
+            throw new IllegalArgumentException("目标主机组不存在，请刷新后重新选择");
+        }
+        if (members.stream().map(Member::agentId).distinct().count() != members.size()) {
+            throw new IllegalArgumentException("不能重复选择同一台主机");
+        }
+        // Lock in a stable order. A stale selection must roll back the entire move.
+        String update = "UPDATE t_agent SET group_id=? WHERE agent_id=? AND deleted=FALSE AND status<>4 AND ";
+        for (Member member : members.stream().sorted(java.util.Comparator.comparing(Member::agentId)).toList()) {
+            int rows = member.groupId() == null
+                    ? jdbc.update(update + "group_id IS NULL", target, member.agentId())
+                    : jdbc.update(update + "group_id=?", target, member.agentId(), member.groupId());
+            if (rows != 1) {
+                throw new IllegalArgumentException("主机状态或分组已变更，本次未移动任何主机，请重新选择");
+            }
+        }
+        return members.size();
     }
 
     @Transactional

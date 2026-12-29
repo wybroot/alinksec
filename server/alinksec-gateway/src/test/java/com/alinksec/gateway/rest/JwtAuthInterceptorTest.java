@@ -14,6 +14,15 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class JwtAuthInterceptorTest {
+    @Test void onlyManagersCanMoveGroupMembers() throws Exception {
+        for (String role : new String[]{"admin", "operator", "viewer"}) {
+            var req = request(role);
+            req.setMethod("PUT");
+            req.setRequestURI("/api/hosts/groups/members");
+            assertEquals(!role.equals("viewer"), interceptor().preHandle(req, new MockHttpServletResponse(), new Object()));
+        }
+    }
+
     @Test void reportReadSaveAndAdminSchedulePermissionsUseMatchedRoutes() throws Exception {
         for(String role:new String[]{"admin","operator","viewer"}) {
             for(String path:new String[]{"/api/reports/preview","/api/reports/compliance.xlsx","/api/reports/snapshots/{id}/export.html","/api/reports/schedules"}) {

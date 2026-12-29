@@ -91,6 +91,8 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -316,6 +318,60 @@ class AgentIdentityLifecycleIntegrationTest {
         mvc.perform(get(page).header("Authorization", auth)).andExpect(jsonPath("$.data[1].state").value("expired"));
         mvc.perform(post("/api/hosts/enroll-token").header("Authorization", auth).contentType("application/json")
                 .content("{\"name\":\"" + "x".repeat(81) + "\"}")).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void enrollmentAndGroupMovesRespectManualChangesAndRollback() throws Exception {
+        String auth = "Bearer " + adminJwt;
+        String group = "test-" + UUID.randomUUID();
+        Long id = jdbc.queryForObject("INSERT INTO t_host_group(name) VALUES (?) RETURNING id", Long.class, group);
+        String path = "/api/hosts/groups/members";
+        try {
+            String payload = "{\"groupId\":" + id + "}";
+            var quick = mvc.perform(post("/api/hosts/enroll-tokens/quick-install").header("Authorization", auth)
+                            .contentType("application/json").content(payload)).andExpect(status().isOk())
+                    .andReturn().getResponse();
+            var ticket = com.alinksec.common.util.JsonUtils.read(quick.getContentAsString()).path("data");
+            enrollTokens.add(tokens.reveal(ticket.path("id").asLong()));
+            String code = tokens.create(null, 2, 1, "group", id);
+            enrollTokens.add(code);
+            mvc.perform(get("/api/hosts/enroll-tokens/page").header("Authorization", auth))
+                    .andExpect(jsonPath("$.data[0].group_name").value(group))
+                    .andExpect(jsonPath("$.data[1].group_id").value(id.intValue()));
+            var client = enrollment(channel(null, null));
+            var requests = new ArrayList<EnrollRequest>();
+            for (String credential : List.of(code, ticket.path("ticket").asText())) {
+                var req = EnrollRequest.newBuilder().setEnrollToken(credential).setNonce("nonce-" + UUID.randomUUID())
+                        .setHost(hostInfo("group-" + UUID.randomUUID())).build();
+                requests.add(req);
+                agentIds.add(client.enroll(req).getAgentId());
+            }
+            var ordered = agentIds.stream().sorted().toList();
+            String a = "{\"agentId\":\"" + ordered.get(0) + "\",\"groupId\":" + id + "}";
+            String b = "{\"agentId\":\"" + ordered.get(1) + "\",\"groupId\":" + id + "}";
+            String both = "{\"groupId\":null,\"members\":[" + a + "," + b + "]}";
+            for (String invalid : List.of(both.replace(b, b.replace(":" + id, ":null")),
+                    both.replace(b, a), both.replaceFirst("\"groupId\":null,", ""),
+                    both.replace(":null", ":1.5"), both.replace(":null", ":9223372036854775807"))) {
+                mvc.perform(put(path).header("Authorization", auth).contentType("application/json").content(invalid))
+                        .andExpect(status().isBadRequest());
+                assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM t_agent WHERE group_id=?", Integer.class, id));
+            }
+            mvc.perform(put(path).header("Authorization", auth).contentType("application/json").content(both))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data").value(2));
+            assertEquals(agentIds.getFirst(), client.enroll(requests.getFirst()).getAgentId());
+            mvc.perform(get("/api/hosts").param("groupId", "0").param("keyword", ordered.getFirst())
+                            .header("Authorization", auth)).andExpect(jsonPath("$.data.total").value(1));
+            mvc.perform(delete("/api/hosts/groups/" + id).header("Authorization", auth)).andExpect(status().isBadRequest());
+            tokens.revokeToken(tokens.findByToken(code).orElseThrow().id(), null);
+            mvc.perform(delete("/api/hosts/groups/" + id).header("Authorization", auth)).andExpect(status().isOk());
+            assertEquals(null, tokens.findByToken(code).orElseThrow().groupId());
+            assertThrows(IllegalArgumentException.class, () -> tokens.create(null, 1, 1, "missing", id));
+        } finally {
+            jdbc.update("UPDATE t_agent SET group_id=NULL WHERE group_id=?", id);
+            jdbc.update("UPDATE t_enroll_token SET group_id=NULL WHERE group_id=?", id);
+            jdbc.update("DELETE FROM t_host_group WHERE id=?", id);
+        }
     }
 
     @Test

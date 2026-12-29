@@ -49,6 +49,7 @@ export const ACTION_LABELS = {
   host_group_create: '创建主机分组',
   host_group_delete: '删除主机分组',
   host_group_assign: '分配主机分组',
+  host_group_move: '批量调整主机分组',
   enroll_token_revoke: '吊销注册口令',
   agent_cert_rotate: '轮换 Agent 证书',
   agent_identity_revoke: '吊销 Agent 身份',

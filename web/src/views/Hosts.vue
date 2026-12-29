@@ -9,18 +9,27 @@
         <el-option label="隔离状态待确认" value="isolation_unknown" /><el-option label="解除中" value="restoring" /><el-option label="隔离失败" value="isolate_failed" />
         <el-option label="解除失败" value="restore_failed" /><el-option label="待激活" value="pending" /></el-select>
       <el-select v-model="groupFilter" placeholder="主机组" clearable style="width:150px">
+        <el-option label="未分组" :value="0" />
         <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.id" /></el-select>
       <div class="spacer"></div>
       <el-button v-if="canManageProcess" @click="openGroupMgr">管理分组</el-button>
-      <AgentEnrollment v-if="getUser()?.role === 'admin'" />
+      <AgentEnrollment :groups="groups" @refresh-groups="reloadGroups" v-if="getUser()?.role === 'admin'" />
       <el-button @click="router.push('/system')">Agent 升级</el-button>
     </div>
+    <div v-if="canManageProcess && selectedHosts.length" class="toolbar">
+      <span>已选 {{ selectedHosts.length }} 台主机</span>
+      <el-button type="primary" plain @click="openMove('batch')">批量分组</el-button>
+      <el-button link @click="selectedHosts = []">清空选择</el-button>
+    </div>
     <el-table v-loading="loading" :data="hosts" stripe>
+      <HostSelectionColumn v-if="canManageProcess" v-model="selectedHosts" :rows="hosts" />
       <el-table-column label="主机" min-width="170">
         <template #default="{ row }"><div><div class="host-name">{{ row.host }}</div><div class="host-ip mono">{{ row.ip }}</div></div></template>
       </el-table-column>
       <el-table-column prop="os" label="系统" width="160" />
-      <el-table-column prop="group" label="分组" width="110" />
+      <el-table-column label="分组" width="110" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.groupId == null ? '未分组' : row.group }}</template>
+      </el-table-column>
       <el-table-column prop="ver" label="Agent" width="80" />
       <el-table-column label="特征库" width="110" show-overflow-tooltip>
         <template #default="{ row }">{{ row.virusDbVersion || '未上报' }}</template>
@@ -300,7 +309,7 @@
     </template>
   </el-dialog>
 
-  <el-dialog v-model="groupDlg.visible" title="主机分组管理" width="min(560px, calc(100vw - 24px))">
+  <el-dialog v-model="groupDlg.visible" title="主机分组管理" destroy-on-close width="min(800px, 96vw)">
     <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
       <el-input v-model="groupDlg.name" placeholder="分组名称（如：核心生产区）" maxlength="64" style="flex:1;min-width:160px" />
       <el-input v-model="groupDlg.description" placeholder="说明（选填）" maxlength="256" style="flex:1;min-width:160px" />
@@ -312,13 +321,16 @@
         <template #default="{ row }">{{ row.description || '—' }}</template>
       </el-table-column>
       <el-table-column prop="hostCount" label="主机数" width="76" />
-      <el-table-column label="操作" width="80" fixed="right">
+      <el-table-column label="操作" width="210" fixed="right">
         <template #default="{ row }">
+          <el-button link type="primary" size="small" :disabled="groupDlg.busy" @click="openMove('add', row)">添加主机</el-button>
+          <el-button link type="primary" size="small" :disabled="groupDlg.busy" @click="openMove('remove', row)">管理成员</el-button>
           <el-button link type="danger" size="small" :disabled="groupDlg.busy" @click="submitDeleteGroup(row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
   </el-dialog>
+  <HostGroupMove v-if="move" v-bind="move" :groups="groups" @close="move = null" @refresh="refreshMembership" />
 </template>
 
 <script setup>
@@ -326,6 +338,8 @@ import { computed, onMounted, onBeforeUnmount, reactive, ref, nextTick, watch } 
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as echarts from 'echarts'
+import HostGroupMove from '../components/HostGroupMove.vue'
+import HostSelectionColumn from '../components/HostSelectionColumn.vue'
 import AgentEnrollment from '../components/AgentEnrollment.vue'
 import AssetCollectionStatus from '../components/AssetCollectionStatus.vue'
 import { collectionEmptyLabel, formatAssetBytes } from '../utils/asset-collection'
@@ -353,11 +367,25 @@ const groupDlg = reactive({ visible: false, name: '', description: '', busy: fal
 const refreshGroups = async () => {
   groups.value = await fetchGroups()
 }
+const selectedHosts = ref([])
+const move = ref(null)
+const reloadGroups = async () => {
+  try { await refreshGroups() } catch (e) { ElMessage.error(e.message || '读取主机分组失败') }
+}
+function openMove(mode, group) {
+  move.value = { mode, group, initial: selectedHosts.value }
+  if (mode === 'batch') reloadGroups()
+}
+function refreshMembership() {
+  selectedHosts.value = []
+  reloadGroups()
+  loadHosts()
+}
 const openGroupMgr = async () => {
   groupDlg.name = ''
   groupDlg.description = ''
   groupDlg.visible = true
-  try { await refreshGroups() } catch (e) { ElMessage({ message: e?.message || '读取主机分组失败', type: 'error' }) }
+  await reloadGroups()
 }
 const submitCreateGroup = async () => {
   const name = groupDlg.name.trim()
@@ -377,11 +405,12 @@ const submitCreateGroup = async () => {
 }
 const submitDeleteGroup = async (row) => {
   try {
-    await ElMessageBox.confirm(`确认删除主机组「${row.name}」？组内主机将恢复为未分组。`, '删除主机组', { type: 'warning' })
+    await ElMessageBox.confirm(`确认删除主机组「${row.name}」？组内主机将恢复为未分组。有可用注册码或定时报表引用时无法删除。`, '删除主机组', { type: 'warning' })
   } catch { return }
   groupDlg.busy = true
   try {
     await deleteHostGroup(row.id)
+    selectedHosts.value = []
     if (groupFilter.value === row.id) groupFilter.value = null
     if (curHostGroupId.value === row.id) { curHostGroupId.value = null; curHost.groupId = null; curHost.group = '—' }
     await Promise.all([refreshGroups(), loadHosts()])
@@ -398,6 +427,7 @@ const onAssignHostGroup = async (nextId) => {
   savingHostGroup.value = true
   try {
     const res = await assignHostGroup(curHost.agentId, normalized)
+    selectedHosts.value = selectedHosts.value.filter(h => h.agentId !== curHost.agentId)
     curHost.groupId = res?.group_id ?? normalized
     curHost.group = res?.group_name || '—'
     curHostGroupId.value = curHost.groupId
@@ -597,6 +627,11 @@ const loadHosts = async (silent = false) => {
       size: pageSize,
     })
     if (version !== loadVersion) return
+    const lastPage = Math.max(1, Math.ceil(result.total / pageSize))
+    if (page.value > lastPage) {
+      page.value = lastPage
+      return loadHosts(silent)
+    }
     hosts.splice(0, hosts.length, ...result.list)
     const current = result.list.find(row => row.agentId === curHost.agentId)
     if (current) Object.assign(curHost, current)

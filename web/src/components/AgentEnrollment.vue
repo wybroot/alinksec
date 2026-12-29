@@ -24,6 +24,7 @@
         <template #default="{row}">
           <b>#{{ row.id }} {{ row.note || (row.target_agent_id ? '恢复码' : '未命名') }}</b>
           <p class="mono">{{ row.tokenPrefix }}</p>
+          <p v-if="!row.target_agent_id">注册分组　{{ row.group_name || '未分组' }}</p>
           <p v-if="row.target_agent_id">仅恢复 {{ row.target_agent_id }}</p>
         </template>
       </el-table-column>
@@ -96,6 +97,12 @@
       <el-form-item label="名称">
         <el-input v-model="name" maxlength="80" placeholder="选填，如华东机房" :disabled="busy" />
       </el-form-item>
+      <el-form-item label="注册分组">
+        <el-select v-model="groupId" clearable filterable placeholder="未分组" :disabled="busy">
+          <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.id" />
+        </el-select>
+        <p>新主机首次注册时自动入组，后续可手动调整。</p>
+      </el-form-item>
       <el-form-item label="使用方式">
         <el-radio-group v-model="mode" :disabled="busy">
           <el-radio value="single">一次性</el-radio>
@@ -122,11 +129,17 @@
     <div class="wizard">
       <div v-if="selected" class="summary">
         <b>{{ selected.note || '未命名' }} · {{ batchMode ? '可复用' : '一次性' }}</b>
+        <p>注册分组　{{ selected.group_name || '未分组' }}（沿用注册码设置）</p>
         <p>剩余 {{ ticket?.remaining ?? remaining(selected) }} 次，共 {{ selected.max_uses }} 次，{{ date(selected.expireAt) }} 到期</p>
         <p>{{ batchMode ? '同一条命令可在多台同系统、同架构的主机执行。所有命令与注册码共享额度。' : '使用此注册码只能注册一台主机。' }}次数用尽、过期或吊销后失效。</p>
       </div>
       <div v-else class="summary">
         <b>临时单机安装 · 一次性</b>
+        <div class="line">注册分组
+          <el-select v-model="groupId" clearable filterable placeholder="未分组" :disabled="busy || !!ticket" style="width:240px">
+            <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.id" />
+          </el-select>
+        </div>
         <p>生成后 10 分钟内有效，只能注册一台主机。需要复用命令或使用已有注册码时，请前往「注册码管理」。</p>
         <el-button link type="primary" :disabled="busy" @click="openManager">前往注册码管理</el-button>
       </div>
@@ -167,6 +180,9 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { quickInstall, createInstallTicket, revealEnrollToken, createEnrollToken, fetchEnrollTokens, revokeEnrollToken, fetchEnrolledHosts } from '../api'
 import { platforms, installPackage } from '../utils/agentInstaller'
 
+defineProps({ groups: Array })
+const emit = defineEmits(['refresh-groups'])
+const groupId = ref(null)
 const managing = ref(false), installing = ref(false), details = ref(false)
 const busy = ref(false), loading = ref(false), preparing = ref(false), hostLoading = ref(false)
 const codes = ref([]), more = ref(false), hosts = ref([]), page = ref(1), current = ref(null)
@@ -223,7 +239,7 @@ async function generate() {
   clearTicket()
   busy.value = true
   try {
-    const result = await (batch ? createInstallTicket(batch) : quickInstall())
+    const result = await (batch ? createInstallTicket(batch) : quickInstall(groupId.value))
     if (id !== session) return
     ticket.value = result
     // Clear sensitive command text after ten minutes. A copied batch command keeps its server-side lifetime.
@@ -268,6 +284,8 @@ async function install(row) {
   managing.value = false
   resetList()
   const id = ++session
+  groupId.value = null
+  if (!row) emit('refresh-groups')
   selected.value = row || null
   installing.value = true
   preparing.value = true
@@ -288,6 +306,8 @@ function clearInstall() {
 }
 function newBatch() {
   hideSecret()
+  groupId.value = null
+  emit('refresh-groups')
   mode.value = 'single'
   name.value = ''
   days.value = 1
@@ -298,7 +318,7 @@ async function create() {
   if (busy.value) return
   busy.value = true
   try {
-    const result = await createEnrollToken(mode.value === 'batch' ? uses.value : 1, days.value, name.value.trim())
+    const result = await createEnrollToken(mode.value === 'batch' ? uses.value : 1, days.value, name.value.trim(), groupId.value)
     creating.value = false
     availableOnly.value = true
     refresh()
