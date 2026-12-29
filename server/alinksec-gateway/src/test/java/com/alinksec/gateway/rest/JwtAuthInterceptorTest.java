@@ -199,7 +199,13 @@ class JwtAuthInterceptorTest {
     void agentIdentityLifecycleAndSessionRevocationRequireAdministrator() throws Exception {
         for (String role : new String[]{"admin", "operator", "viewer"}) {
             for (var spec : java.util.List.of(
+                    new String[]{"POST", "/api/hosts/enroll-token"},
+                    new String[]{"GET", "/api/hosts/enroll-tokens/page"},
+                    new String[]{"GET", "/api/hosts/enroll-tokens/1/agents"},
                     new String[]{"GET", "/api/hosts/enroll-tokens"},
+                    new String[]{"POST", "/api/hosts/enroll-tokens/quick-install"},
+                    new String[]{"POST", "/api/hosts/enroll-tokens/1/install-ticket"},
+                    new String[]{"POST", "/api/hosts/enroll-tokens/1/reveal"},
                     new String[]{"POST", "/api/hosts/enroll-tokens/1/revoke"},
                     new String[]{"POST", "/api/hosts/agent-1/cert/rotate"},
                     new String[]{"POST", "/api/hosts/agent-1/revoke"},

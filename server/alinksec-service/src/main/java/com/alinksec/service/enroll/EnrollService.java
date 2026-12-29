@@ -365,7 +365,7 @@ public class EnrollService {
                 .build();
     }
 
-    private static String sha256Hex(String input) {
+    static String sha256Hex(String input) {
         try {
             return HexFormat.of().formatHex(
                     MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8)));

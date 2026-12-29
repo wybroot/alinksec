@@ -277,6 +277,130 @@ class AgentIdentityLifecycleIntegrationTest {
     }
 
     @Test
+    void managesNamedBatchesAndOnlyOffersUsableInstallCodes() throws Exception {
+        String auth = "Bearer " + adminJwt;
+        var response = mvc.perform(post("/api/hosts/enroll-token").header("Authorization", auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.maxUses").value(1))
+                .andExpect(jsonPath("$.data.validDays").value(1)).andReturn().getResponse();
+        var single = com.alinksec.common.util.JsonUtils.read(response.getContentAsString()).path("data");
+        String raw = single.path("token").asText();
+        enrollTokens.add(raw);
+        assertFalse(single.path("usage").asText().contains(raw));
+        EnrollResponse host = enrollment(channel(null, null)).enroll(EnrollRequest.newBuilder()
+                .setEnrollToken(raw).setNonce("nonce-" + UUID.randomUUID())
+                .setHost(hostInfo("install-" + UUID.randomUUID())).build());
+        agentIds.add(host.getAgentId());
+        mvc.perform(get("/api/hosts/enroll-tokens/{id}/agents", single.path("id").asLong()).header("Authorization", auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].agent_id").value(host.getAgentId()));
+
+        var batch = mvc.perform(post("/api/hosts/enroll-token?maxUses=5&validDays=3")
+                        .header("Authorization", auth).contentType("application/json").content("{\"name\":\"batch A\"}"))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        var created = com.alinksec.common.util.JsonUtils.read(batch.getContentAsString()).path("data");
+        String code = created.path("token").asText();
+        enrollTokens.add(code);
+        String recovery = tokens.createRecoveryToken(null, host.getAgentId(), 1, null);
+        enrollTokens.add(recovery);
+        String page = "/api/hosts/enroll-tokens/page";
+        String available = mvc.perform(get(page).param("availableOnly","true").header("Authorization", auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].note").value("batch A"))
+                .andExpect(jsonPath("$.data[0].state").value("active"))
+                .andExpect(jsonPath("$.data[0].max_uses").value(5))
+                .andExpect(jsonPath("$.data[0].creator").isString())
+                .andExpect(jsonPath("$.data[0].expireAt").value(created.path("expireAt").asLong()))
+                .andReturn().getResponse().getContentAsString();
+        assertFalse(available.contains(code) || available.contains(recovery.substring(0,12)) || available.contains(raw.substring(0,12)));
+        mvc.perform(get(page).param("before", created.path("id").asText()).header("Authorization", auth))
+                .andExpect(jsonPath("$.data[0].state").value("exhausted"));
+        jdbc.update("UPDATE t_enroll_token SET expire_at=CURRENT_TIMESTAMP WHERE token=?",code);
+        mvc.perform(get(page).header("Authorization", auth)).andExpect(jsonPath("$.data[1].state").value("expired"));
+        mvc.perform(post("/api/hosts/enroll-token").header("Authorization", auth).contentType("application/json")
+                .content("{\"name\":\"" + "x".repeat(81) + "\"}")).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void singleCommandFollowsBatchLimitAndQuickInstallOnlyAllowsOneHost() throws Exception {
+        String code = tokens.create(null, 2, 1);
+        enrollTokens.add(code);
+        var record = tokens.findByToken(code).orElseThrow();
+        var batch = tokens.createInstallTicket(record.id());
+        assertEquals(record.expireAt().toInstant().toEpochMilli(), batch.get("expireAt"));
+        var quick = mvc.perform(post("/api/hosts/enroll-tokens/quick-install")
+                        .header("Authorization", "Bearer " + adminJwt))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        var single = com.alinksec.common.util.JsonUtils.read(quick.getContentAsString()).path("data");
+        long singleId = single.path("id").asLong();
+        enrollTokens.add(tokens.reveal(singleId));
+        assertEquals(1, single.path("maxUses").asInt());
+        long ttl = single.path("expireAt").asLong() - System.currentTimeMillis();
+        assertTrue(ttl > 540000 && ttl <= 600000);
+        var client = enrollment(channel(null, null));
+        for (int limit : List.of(1, 2)) {
+            String ticket = limit == 1 ? single.path("ticket").asText() : (String) batch.get("ticket");
+            long id = limit == 1 ? singleId : record.id();
+            for (int i = 0; i <= limit; i++) {
+                var request = EnrollRequest.newBuilder().setEnrollToken(ticket).setNonce("nonce-" + UUID.randomUUID())
+                        .setHost(hostInfo("reuse-" + UUID.randomUUID())).build();
+                if (i == limit) {
+                    assertThrows(StatusRuntimeException.class, () -> client.enroll(request));
+                } else {
+                    agentIds.add(client.enroll(request).getAgentId());
+                }
+            }
+            assertEquals(limit, tokens.registeredHosts(id, 1).size());
+            assertThrows(IllegalArgumentException.class, () -> tokens.reveal(id));
+            assertThrows(IllegalArgumentException.class, () -> tokens.createInstallTicket(id));
+        }
+    }
+
+    @Test
+    void issuesInstallCommandsAgainstLiveBatches() throws Exception {
+        String auth = "Bearer " + adminJwt;
+        String code = tokens.create(null, 3, 1);
+        enrollTokens.add(code);
+        long id = tokens.findByToken(code).orElseThrow().id();
+        String path = "/api/hosts/enroll-tokens/" + id;
+        var reveal = mvc.perform(post(path + "/reveal").header("Authorization", auth))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertTrue(reveal.getContentAsString().contains(code));
+        assertEquals("no-store", reveal.getHeader("Cache-Control"));
+        var issued = mvc.perform(post(path + "/install-ticket").header("Authorization", auth))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertFalse(issued.getContentAsString().contains(code));
+        assertEquals("no-store", issued.getHeader("Cache-Control"));
+        var data = com.alinksec.common.util.JsonUtils.read(issued.getContentAsString()).path("data");
+        String ticket = data.path("ticket").asText();
+        assertTrue(ticket.startsWith("INSTALL-"));
+        assertEquals(0, tokens.findByToken(code).orElseThrow().usedCount());
+        var request = EnrollRequest.newBuilder().setEnrollToken(ticket).setNonce("nonce-" + UUID.randomUUID())
+                .setHost(hostInfo("ticket-" + UUID.randomUUID())).build();
+        var client = enrollment(channel(null, null));
+        var agent = client.enroll(request);
+        agentIds.add(agent.getAgentId());
+        assertEquals(agent.getAgentId(), client.enroll(request).getAgentId());
+        assertThrows(StatusRuntimeException.class, () -> client.enroll(request.toBuilder()
+                .setNonce("nonce-" + UUID.randomUUID()).build()));
+        assertEquals(1, tokens.registeredHosts(id, 1).size());
+        assertEquals(1, tokens.findByToken(code).orElseThrow().usedCount());
+        var next = request.toBuilder().setEnrollToken((String) tokens.createInstallTicket(id).get("ticket"))
+                .setNonce("nonce-" + UUID.randomUUID()).setHost(hostInfo("ticket-" + UUID.randomUUID())).build();
+        jdbc.update("UPDATE t_enroll_install_ticket SET expires_at_ms=0 WHERE token_id=?", id);
+        assertThrows(StatusRuntimeException.class, () -> client.enroll(next));
+        var outstanding = next.toBuilder().setEnrollToken((String) tokens.createInstallTicket(id).get("ticket")).build();
+        tokens.revokeToken(id, null);
+        assertThrows(StatusRuntimeException.class, () -> client.enroll(outstanding));
+        assertEquals(1, tokens.findByToken(code).orElseThrow().usedCount());
+        String recovery = tokens.createRecoveryToken(null, agent.getAgentId(), 1, null);
+        enrollTokens.add(recovery);
+        for (long blocked : List.of(id, tokens.findByToken(recovery).orElseThrow().id())) {
+            for (String action : List.of("install-ticket", "reveal")) {
+                mvc.perform(post("/api/hosts/enroll-tokens/" + blocked + "/" + action)
+                        .header("Authorization", auth)).andExpect(status().isBadRequest());
+            }
+        }
+    }
+
+    @Test
     void listsMaskedEnrollTokensAndRevokesActiveToken() throws Exception {
         String rawToken = tokens.create(null, 5, 3);
         enrollTokens.add(rawToken);

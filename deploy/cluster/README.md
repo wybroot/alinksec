@@ -20,7 +20,7 @@ Redis/RabbitMQ URI 密码至少 16 字符，推荐独立随机凭据；跨主机
 
 ## 首次初始化与启动
 
-按目标版本执行随包 `deploy/sql` 和全部 `deploy/migrations`，并用迁移脚本授予受限应用权限。v0.0.4 发布包截至 `V036`，当前主线迁移截至 `V045`。迁移和材料变更均在全部应用停止的维护窗口执行。 [数据库迁移与权限](../../docs/03-数据库设计.md)
+按目标版本执行随包 `deploy/sql` 和全部 `deploy/migrations`，并用迁移脚本授予受限应用权限。v0.0.4 发布包截至 `V036`，当前主线迁移截至 `V046`。迁移和材料变更均在全部应用停止的维护窗口执行。 [数据库迁移与权限](../../docs/03-数据库设计.md)
 
 在权限为 0600 的独立环境文件中设置以下变量，通过 `docker compose --env-file /secure/cluster.env -f deploy/cluster/compose.yml ...` 执行下列命令：
 

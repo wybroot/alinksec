@@ -218,25 +218,70 @@ public class HostsController {
                 "usage", "alinksec-agent uninstall --token=" + armed.token()));
     }
 
-    /**
-     * 生成 Agent 安装注册码（一次性，默认 10 次/7 天）。
-     * 返回 token + 目标主机可用的安装命令模板。
-     */
+    public record EnrollmentOptions(String name) {}
+
     @PostMapping("/enroll-token")
-    public ApiResult<Map<String, Object>> createEnrollToken(@RequestParam(defaultValue = "10") int maxUses,
-                                                            @RequestParam(defaultValue = "7") int validDays,
-                                                            jakarta.servlet.http.HttpServletRequest request) {
+    public ApiResult<Map<String, Object>> createEnrollToken(@RequestParam(defaultValue = "1") int maxUses,
+                                                            @RequestParam(defaultValue = "1") int validDays,
+                                                            @RequestBody(required = false) EnrollmentOptions options,
+                                                            HttpServletRequest request,
+                                                            jakarta.servlet.http.HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
         Long uid = AuditContext.actorUid(request);
         String summary = "maxUses=" + maxUses + ",validDays=" + validDays;
-        String token = AuditContext.runCritical(auditService, request,
+        var created = AuditContext.runCritical(auditService, request,
                 "enroll_token_create", "enroll_token", null, summary,
-                () -> enrollTokenService.create(uid, maxUses, validDays),
-                null, null, null);
+                () -> {
+                    String raw = enrollTokenService.create(uid, maxUses, validDays, options == null ? null : options.name());
+                    return enrollTokenService.findByToken(raw).orElseThrow();
+                }, row -> Long.toString(row.id()), null, null);
         return ApiResult.ok(Map.of(
-                "token", token,
-                "maxUses", maxUses,
-                "validDays", validDays,
-                "usage", "alinksec-agent install --server <服务端地址> --token " + token));
+                "id", created.id(), "token", created.token(), "maxUses", maxUses,
+                "validDays", validDays, "expireAt", created.expireAt().toInstant().toEpochMilli(),
+                "usage", "alinksec-agent install --server <服务端地址>:9443 --ca-file ./alinksec-ca.crt --token-stdin"));
+    }
+
+    @GetMapping("/enroll-tokens/page")
+    public ApiResult<List<Map<String, Object>>> enrollTokenPage(@RequestParam(required = false) Long before,
+                                                               @RequestParam(defaultValue = "false") boolean availableOnly) {
+        return ApiResult.ok(enrollTokenService.listTokens(before, availableOnly, 50));
+    }
+
+    @PostMapping("/enroll-tokens/quick-install")
+    public ApiResult<Map<String, Object>> quickInstall(HttpServletRequest request,
+                                                      jakarta.servlet.http.HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        var ticket = AuditContext.runCritical(auditService, request, "enroll_quick_install",
+                "enroll_token", null, "maxUses=1,validMinutes=10",
+                () -> enrollTokenService.quickInstall(AuditContext.actorUid(request)),
+                result -> result.get("id").toString(), null, null);
+        return ApiResult.ok(ticket);
+    }
+
+    @PostMapping("/enroll-tokens/{id}/install-ticket")
+    public ApiResult<Map<String, Object>> installTicket(@PathVariable long id, HttpServletRequest request,
+                                                       jakarta.servlet.http.HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        var ticket = AuditContext.runCritical(auditService, request, "enroll_install_ticket",
+                "enroll_token", Long.toString(id), "tokenId=" + id,
+                () -> enrollTokenService.createInstallTicket(id), null, null, null);
+        return ApiResult.ok(ticket);
+    }
+
+    @PostMapping("/enroll-tokens/{id}/reveal")
+    public ApiResult<Map<String, Object>> revealEnrollToken(@PathVariable long id, HttpServletRequest request,
+                                                           jakarta.servlet.http.HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        String token = AuditContext.runCritical(auditService, request, "enroll_token_reveal",
+                "enroll_token", Long.toString(id), "tokenId=" + id,
+                () -> enrollTokenService.reveal(id), null, null, null);
+        return ApiResult.ok(Map.of("token", token));
+    }
+
+    @GetMapping("/enroll-tokens/{id}/agents")
+    public ApiResult<List<Map<String, Object>>> registeredHosts(@PathVariable long id,
+                                                              @RequestParam(defaultValue = "1") int page) {
+        return ApiResult.ok(enrollTokenService.registeredHosts(id, page));
     }
 
     @GetMapping("/enroll-tokens")
