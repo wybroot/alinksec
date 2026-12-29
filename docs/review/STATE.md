@@ -4,6 +4,7 @@
 
 ## 当前工作与同步范围
 
+- 用户确认 ALinkSec、测试机器和存储均为自有。后续开发与验证请求按 [AGENTS.md](../../AGENTS.md#scope-of-development-and-self-testing) 说明自测范围和具体目的，涉及数据完整性时列明校验对象、可信依据与异常处理。本次仅更新协作说明，未变更产品或验收状态。
 - 本轮用户委托实现和验证，并指定仅本地验证，CI 额度已用尽。不要推送或触发远端 CI。现场验收、发版和生产部署范围不变。
 - 已核对本地 `main`、`origin/main` 与远端引用，均为 `9d69f637bf4014df7391bfa92dcbda2093063b6e`（PR #100）。相对上次基线 `5b010a3a`，新增补丁仓库分页限制、仪表盘与告警跳转及文档变更。历史合并后 CI [#99](https://github.com/wybroot/alinksec/actions/runs/50557370708) 和 [#100](https://github.com/wybroot/alinksec/actions/runs/50561717221) 已核对 SHA，均首轮 27/27，范围止于各自合并提交。
 - 本机分支 `fix/rev-026-scap-package-targets`（`75469c0`、`5672b67`）补齐 [REV-026](issues/REV-026.md) 候选测试与正式核查的内容包适用性查询。已本地提交，未推送、未合并，其他机器从 `main` 无法恢复本次修改。状态仍为 `VERIFY`。
