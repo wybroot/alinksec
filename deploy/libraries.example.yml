@@ -27,6 +27,11 @@ alinksec:
       # access-key: ${ALINKSEC_LIBRARY_S3_ACCESS_KEY:}
       # secret-key: ${ALINKSEC_LIBRARY_S3_SECRET_KEY:}
     sources:
+      # Optional public GitHub snapshot. Reserved ID community_sha256_vN, no URL or credentials.
+      - id: community_sha256_v1
+        type: community-sha256
+        enabled: false
+        interval-ms: 86400000
       # Native formats require no API key. Blank URL selects the official endpoint.
       # Identity/scope is pinned on first sync: use a new ID after changes, retire the old source.
       - id: ubuntu-usn

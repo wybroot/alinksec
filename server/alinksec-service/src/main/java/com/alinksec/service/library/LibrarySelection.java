@@ -85,17 +85,23 @@ public final class LibrarySelection {
         jdbc.query(query(kind,true),(org.springframework.jdbc.core.RowCallbackHandler) rs -> group.add(rs),key);
         return group.finish();
     }
-    /** PostgreSQL uses a cursor inside the catalog transaction; memory holds only one candidate group. */
-    public void each(String kind,Consumer<Choice> consumer) {
+
+    record ReleaseItem(Map<String,Object> proposed, boolean effective, boolean contextComplete) {}
+    /** Use a cursor in the catalog transaction, holding only one candidate group in memory. */
+    void eachForRelease(String kind,Consumer<ReleaseItem> consumer) {
         table(kind);
         jdbc.query(connection -> { var statement=connection.prepareStatement(query(kind,false)); statement.setFetchSize(256); return statement; },rs -> {
             Group group=null;
             while(rs.next()) {
                 String key=rs.getString("item_key");
-                if(group==null || !group.key.equals(key)) { if(group!=null)consumer.accept(group.finish()); group=new Group(kind,key); }
-                group.add(rs);
+                if(group==null || !group.key.equals(key)) { if(group!=null)consumer.accept(group.releaseItem()); group=new Group(kind,key); }
+                // An automatic hash is ranked solely by source policy. Only a manual decision needs
+                // the full candidate digest here. Detail and audit reads always build full evidence.
+                String action = rs.getString("action");
+                if ("hash".equals(kind) && (action == null || "automatic".equals(action))) group.rankHash(rs);
+                else group.add(rs);
             }
-            if(group!=null)consumer.accept(group.finish()); return null;
+            if(group!=null)consumer.accept(group.releaseItem()); return null;
         });
     }
     public Map<String,Object> keys(String kind,String keyword,boolean multiple,int page,int size) {
@@ -138,6 +144,20 @@ public final class LibrarySelection {
         int topTier=-1,topPriority=-1;
         int candidateCount;
         Group(String kind,String key) { this.kind=kind;this.key=key; }
+        void rankHash(ResultSet rs) throws SQLException {
+            if (++candidateCount > MAX_CANDIDATES || rs.getInt("quarantined") != 0) return;
+            String source = rs.getString("source_id");
+            rank(source, rs.getInt("trust_tier"), rs.getInt("source_priority"),
+                    Map.of("source_id",source, "sha256",key, "name",rs.getString("name"), "severity",rs.getInt("severity")), null);
+        }
+        ReleaseItem releaseItem() {
+            if (decision.isEmpty() && "hash".equals(kind)) {
+                boolean complete = candidateCount <= MAX_CANDIDATES;
+                return new ReleaseItem(best, complete && best != null, complete);
+            }
+            var choice = finish();
+            return new ReleaseItem(choice.proposed(), choice.effective(), choice.contextComplete());
+        }
         void add(ResultSet rs)throws SQLException {
             candidateCount++;
             // Old installations may already exceed the current bound. Hold them safely while allowing retirement to reduce the set.
@@ -173,15 +193,18 @@ public final class LibrarySelection {
             }
             if(!eligible)return;
             contentDigests.add(contentDigest);
+            rank(source,tier,priority,row,semanticDigest);
+            if(source.equals(text(decision,"selectedSource")))chosen=row;
+        }
+        private void rank(String source,int tier,int priority,Map<String,Object> row,String semanticDigest) {
             if(best==null || tier>topTier || tier==topTier && priority>topPriority) {
                 best=row;topTier=tier;topPriority=priority;topSemantics.clear();
             }
             if(tier==topTier && priority==topPriority) {
-                topSemantics.add(semanticDigest);
+                if (semanticDigest != null) topSemantics.add(semanticDigest);
                 String current=text(best,"source_id");
                 if("manual".equals(source) || !"manual".equals(current) && source.compareTo(current)<0)best=row;
             }
-            if(source.equals(text(decision,"selectedSource")))chosen=row;
         }
         Choice finish() {
             candidates.sort(Comparator.comparing(c -> c.get("sourceId").toString()));

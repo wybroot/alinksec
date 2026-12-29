@@ -61,7 +61,7 @@ class LibraryGovernanceIntegrationTest {
     @Test void appendingPlainHashesPreservesReviewedManualNames() throws Exception {
         String known = "af".repeat(32), added = "bf".repeat(32);
         var existing = hashes(known);
-        var list = SignaturePackage.plainHashes(new ByteArrayInputStream((known + "\n" + added).getBytes()), props);
+        var list = SignaturePackage.plainHashes(new ByteArrayInputStream(("\uFEFF" + known + "\r\n" + added).getBytes(java.nio.charset.StandardCharsets.UTF_8)), props);
         tx.executeWithoutResult(status -> {
             try {
                 catalog.signatures("manual", existing, true, actor);
@@ -227,4 +227,85 @@ class LibraryGovernanceIntegrationTest {
         assertEquals(2,((List<?>)((Map<?,?>)stages.get("retired")).get("declarations")).size());
     }
 
+    @Test void communityPreviewIsReadOnlyAndManualSyncIsPinnedAndIndependentOfSchedule() throws Exception {
+        var source = new LibraryProperties.Source();
+        String id = "community_sha256_v1";
+        source.setId(id); source.setType("community-sha256");
+        props.setSources(List.of(source)); sources.add(id);
+        var plan = new LibrarySchedule(props, jdbc);
+        var virus = org.mockito.Mockito.mock(com.alinksec.service.virus.VirusDbService.class);
+        var payload = ("ab".repeat(32) + "\n" + "AB".repeat(32) + "\n").getBytes();
+        var sha = java.security.MessageDigest.getInstance("SHA-1");
+        sha.update(("blob " + payload.length + "\0").getBytes());
+        String blob = HexFormat.of().formatHex(sha.digest(payload));
+        var revision = new java.util.concurrent.atomic.AtomicReference<>("1".repeat(40));
+        var hits = new java.util.concurrent.atomic.AtomicInteger();
+        var download = new FeedDownload(files, props) {
+            @Override public Result fetchBounded(String url, Map<String,String> headers, long max, int timeout) throws IOException {
+                var path = Files.createTempFile(root,"mock","txt");
+                if (url.endsWith("/blobs/" + blob)) {
+                    hits.incrementAndGet();
+                    Files.write(path,payload);
+                } else {
+                    Files.writeString(path,JsonUtils.write(Map.of("truncated",false,"sha",revision.get(),"tree",List.of(Map.of(
+                            "type","blob","path","full-hash-sha256-aa.txt","mode","100644","size",payload.length,"sha",blob)))));
+                }
+                return new Result(path,200,"","");
+            }
+        };
+        var sync = new LibrarySyncService(props,catalog,virus,download,jdbc,
+                org.mockito.Mockito.mock(com.alinksec.service.scan.VulnMatchService.class),plan);
+        List<Object> releases = new ArrayList<>();
+        try {
+            sync.validate();
+            // Other governance cases can leave a pending marker in the shared PostgreSQL fixture.
+            sync.retrySelectionDelivery();
+            org.mockito.Mockito.clearInvocations(virus);
+            assertFalse(plan.effective(source).enabled());
+            assertThrows(IllegalArgumentException.class,()->sync.trigger(id));
+            assertThrows(IllegalArgumentException.class,()->plan.update(id,true,300000L));
+            var preview = sync.preview(id);
+            assertEquals(2,preview.get("rows"));
+            assertEquals(0,hits.get());
+            assertTrue(sync.history(id).isEmpty());
+            String approved = (String)preview.get("snapshot");
+            revision.set("2".repeat(40));
+            runOnce(sync,id,approved);
+            assertTrue(sync.history(id).get(0).get("error").toString().contains("重新预览"));
+            assertEquals(0,hits.get());
+            runOnce(sync,id,revision.get());
+            assertEquals("success",sync.history(id).get(0).get("status"));
+            assertEquals(1,((Number)sync.history(id).get(0).get("entry_count")).intValue());
+            var current = latest();
+            releases.add(current.get("id"));
+            runOnce(sync,id,revision.get());
+            assertEquals(1,hits.get());
+            payload[0] = 'c';
+            revision.set("3".repeat(40));
+            runOnce(sync,id,revision.get());
+            assertEquals("failed",sync.history(id).get(0).get("status"));
+            assertEquals(current.get("id"),latest().get("id"));
+            assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM t_security_hash WHERE source_id=?",Integer.class,id));
+            assertFalse(plan.effective(source).enabled());
+            org.mockito.Mockito.verify(virus,org.mockito.Mockito.times(1)).pushToAllAgents();
+            catalog.retire(id,actor,"End fixture");
+            releases.add(latest().get("id"));
+            assertThrows(IllegalArgumentException.class,()->sync.preview(id));
+            assertThrows(IllegalArgumentException.class,()->sync.triggerSnapshot(id,approved));
+        } finally {
+            sync.close();
+            jdbc.update("DELETE FROM t_security_feed_run WHERE source_id=?",id);
+            for (Object release : releases) jdbc.update("DELETE FROM t_virus_db WHERE id=?",release);
+            jdbc.update("DELETE FROM t_security_feed_state WHERE source_id='_signature-release'");
+            jdbc.update("UPDATE t_security_selection_delivery SET signature_pending=0 WHERE id=1");
+        }
+    }
+    private static void runOnce(LibrarySyncService sync, String id, String revision) throws Exception {
+        assertTrue(sync.triggerSnapshot(id,revision));
+        for (int i=0;i<200;i++) {
+            if (Boolean.FALSE.equals(sync.status().get("running"))) return;
+            Thread.sleep(25);
+        }
+        fail("Library worker did not finish");
+    }
 }

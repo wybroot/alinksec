@@ -124,7 +124,7 @@ public class SqliteDatabaseConfiguration {
                 statement.execute("PRAGMA foreign_keys = ON");
                 statement.execute("PRAGMA journal_mode = WAL");
                 statement.execute("PRAGMA synchronous = NORMAL");
-                statement.execute("PRAGMA busy_timeout = 5000");
+                // Keep the pool-configured busy timeout on the migration connection as well.
             }
         }
 

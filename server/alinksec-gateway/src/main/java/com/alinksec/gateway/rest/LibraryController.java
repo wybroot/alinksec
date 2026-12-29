@@ -110,9 +110,12 @@ public class LibraryController {
         if (!(request.getAttribute("uid") instanceof Number id)) throw new IllegalArgumentException("需要已登录账号");
         return id.longValue();
     }
+    @PostMapping("/sources/{id}/preview")
+    public ApiResult<?> preview(@PathVariable String id) { return ApiResult.ok(sync.preview(id)); }
+    public record SyncRequest(String snapshot) {}
     @PostMapping("/sources/{id}/sync")
-    public ApiResult<Map<String, Object>> synchronize(@PathVariable String id) {
-        return ApiResult.ok(Map.of("accepted", sync.trigger(id)));
+    public ApiResult<Map<String, Object>> synchronize(@PathVariable String id, @RequestBody(required=false) SyncRequest request) {
+        return ApiResult.ok(Map.of("accepted", sync.triggerSnapshot(id, request == null ? null : request.snapshot())));
     }
     public record ScheduleRequest(Boolean enabled, Long intervalMs) {}
     @PutMapping("/sources/{id}/schedule")

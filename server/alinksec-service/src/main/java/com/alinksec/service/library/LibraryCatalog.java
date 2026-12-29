@@ -92,7 +92,7 @@ public class LibraryCatalog {
         try {
             int[] selectedHashes={0},candidateGroups={0};
             try (BufferedWriter writer = Files.newBufferedWriter(hashes, StandardCharsets.UTF_8)) {
-                selection.each("hash",choice -> {
+                selection.eachForRelease("hash",choice -> {
                     if(rejectExcessCandidates && !choice.contextComplete())throw new IllegalArgumentException("单条情报当前来源超过128个，请先退役多余来源");
                     candidateGroups[0]++;
                     if(!choice.effective())return;
@@ -104,7 +104,7 @@ public class LibraryCatalog {
             }
             int hashCount=selectedHashes[0];
             var ruleRows=new ArrayList<JsonNode>();long[] ruleBytes={0};
-            selection.each("rule",choice -> {
+            selection.eachForRelease("rule",choice -> {
                 if(rejectExcessCandidates && !choice.contextComplete())throw new IllegalArgumentException("单条情报当前来源超过128个，请先退役多余来源");
                 candidateGroups[0]++;
                 if(!choice.effective())return;
@@ -126,7 +126,8 @@ public class LibraryCatalog {
             if (version.isBlank() || jdbc.queryForObject("SELECT count(*) FROM t_virus_db WHERE db_version=?", Integer.class, version) > 0) {
                 version = "lib-" + Long.toString(System.currentTimeMillis(), 36) + "-" + UUID.randomUUID().toString().substring(0, 8);
             }
-            try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(zip))) {
+            try (ZipOutputStream out = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(zip)))) {
+                out.setLevel(Deflater.BEST_SPEED);
                 out.putNextEntry(new ZipEntry("manifest.json"));
                 out.write(JsonUtils.write(Map.of("db_version", version, "hash_count", hashCount, "rule_count", ruleRows.size())).getBytes(StandardCharsets.UTF_8));
                 out.closeEntry();

@@ -111,7 +111,9 @@ class JwtAuthInterceptorTest {
     void onlyAdministratorsCanTriggerRemoteLibraryAccess() throws Exception {
         for (String role : new String[]{"admin", "operator", "viewer"}) {
             var request = request(role);
-            request.setMethod("POST"); request.setRequestURI("/api/libraries/sources/provider/sync");
+            request.setMethod("POST"); request.setRequestURI("/api/libraries/sources/community_sha256_v1/preview");
+            assertEquals("admin".equals(role), interceptor().preHandle(request, new MockHttpServletResponse(), new Object()));
+            request.setRequestURI("/api/libraries/sources/provider/sync");
             assertEquals("admin".equals(role), interceptor().preHandle(request, new MockHttpServletResponse(), new Object()));
         }
     }

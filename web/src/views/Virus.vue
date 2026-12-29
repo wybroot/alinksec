@@ -25,7 +25,7 @@
         </div>
         <div class="version">{{ db.version }} <small>{{ db.updated }}</small></div>
         <p class="counts">哈希 {{ db.hashCount }} 条　内部规则 {{ db.ruleCount }} 条　在线未报版本 {{ db.distribution?.missing ?? '—' }} 台</p>
-        <p v-if="db.usable === false" class="notice">内置扫描暂不可用。请导入可信特征，或选择主机上已就绪的 ClamAV、原生 YARA。</p>
+        <p v-if="db.usable === false" class="notice">内置扫描暂不可用。请导入可信特征，或选择主机上已就绪的 ClamAV、原生 YARA。<el-button link type="primary" @click="$router.push('/libraries')">前往补充特征 →</el-button></p>
         <p class="coverage-note">TXT 追加 SHA256（每行一个，最多 4 MiB），ZIP 替换人工特征。有效库变更后自动推送。</p>
         <input ref="fileInput" type="file" accept=".zip,.txt" hidden @change="onFileChange" />
       </div>

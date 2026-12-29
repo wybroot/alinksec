@@ -19,10 +19,10 @@ public class LibrarySchedule {
         return props.getSources().stream().filter(s -> s.getId().equals(id)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("数据源不存在"));
     }
-    public static long minimumInterval(String type) { return "nvd".equals(type) ? 7_200_000 : 300_000; }
+    public static long minimumInterval(String type) { return "nvd".equals(type) ? 7_200_000 : CommunityHashFeed.TYPE.equals(type) ? 3_600_000 : 300_000; }
     public static void validateInterval(String type, long interval) {
         if (interval < minimumInterval(type) || interval > MAX_INTERVAL_MS)
-            throw new IllegalArgumentException("同步间隔须在 5 分钟至 7 天内，NVD 最少两小时");
+            throw new IllegalArgumentException("同步间隔须在 5 分钟至 7 天内，社区哈希最少一小时，NVD 最少两小时");
     }
     public Plan effective(LibraryProperties.Source source) {
         var overrides = jdbc.queryForList("SELECT enabled,interval_ms FROM t_security_feed_schedule WHERE source_id=?", source.getId());
@@ -60,6 +60,8 @@ public class LibrarySchedule {
         return effective(source);
     }
     public static String configurationIssue(LibraryProperties.Source source) {
+        if (CommunityHashFeed.TYPE.equals(source.getType()))
+            return source.getUrl().isBlank() && source.getApiKey().isBlank() ? "" : "社区清单使用固定公开地址，不接受自定义 URL 或密钥";
         if("opencti".equals(source.getType()))return OpenCtiAdapter.configurationIssue(source);
         if (("misp".equals(source.getType()) || "malwarebazaar".equals(source.getType())) && source.getApiKey().isBlank())
             return "请在部署配置中设置该平台的只读认证密钥";

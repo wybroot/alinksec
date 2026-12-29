@@ -79,6 +79,7 @@ public record SignaturePackage(String version, Map<String, Hash> hashes, List<Js
             int number = 0;
             while ((line = readLine(reader)) != null) {
                 number++;
+                if (number == 1 && line.startsWith("\uFEFF")) line = line.substring(1);
                 line = line.strip();
                 if (line.isEmpty() || line.startsWith("#")) continue;
                 if (!pattern.matcher(line).matches()) throw new IllegalArgumentException("第 " + number + " 行应为一条 SHA256");
@@ -118,8 +119,10 @@ public record SignaturePackage(String version, Map<String, Hash> hashes, List<Js
         }
         return value == -1 && text.isEmpty() ? null : text.toString();
     }
+    private static final java.util.regex.Pattern HASH_PATTERN = java.util.regex.Pattern.compile("[a-fA-F0-9]{64}");
+    private static final java.util.regex.Pattern NAME_SPACE = java.util.regex.Pattern.compile("\\s");
     public static Hash checkedHash(String sha, String name, int severity) {
-        if (!sha.matches("[a-fA-F0-9]{64}") || name.isBlank() || name.length() > 255 || name.matches(".*\\s.*") || severity < 1 || severity > 5) throw new IllegalArgumentException("哈希情报格式非法");
+        if (!HASH_PATTERN.matcher(sha).matches() || name.isBlank() || name.length() > 255 || NAME_SPACE.matcher(name).find() || severity < 1 || severity > 5) throw new IllegalArgumentException("哈希情报格式非法");
         return new Hash(sha.toLowerCase(Locale.ROOT), name, severity);
     }
     public static void validateRule(JsonNode rule) {
