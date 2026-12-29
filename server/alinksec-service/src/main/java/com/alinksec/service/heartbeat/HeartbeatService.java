@@ -1,6 +1,8 @@
 package com.alinksec.service.heartbeat;
 
 import com.alinksec.proto.RptHeartbeat;
+import com.alinksec.proto.RptMetricsBatch;
+import com.alinksec.service.metrics.HostResources;
 import com.alinksec.service.agent.AgentEntity;
 import com.alinksec.service.agent.AgentRepository;
 import com.alinksec.service.command.CommandService;
@@ -39,6 +41,11 @@ public class HeartbeatService {
     private final com.alinksec.service.virus.ClamavService clamav;
     private final com.alinksec.service.virus.YaraService yara;
     private final JdbcTemplate jdbc;
+    private final HostResources resources = new HostResources();
+
+    public void onMetrics(String agentId, RptMetricsBatch metrics, long reportedAt) {
+        resources.accept(agentId, metrics, reportedAt, System.currentTimeMillis());
+    }
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.alinksec.service.protect.ProtectionStatusService protectionStatus;
     @org.springframework.beans.factory.annotation.Autowired
@@ -62,10 +69,16 @@ public class HeartbeatService {
 
     @org.springframework.transaction.annotation.Transactional
     public void onHeartbeat(String agentId, RptHeartbeat hb) {
+        onHeartbeat(agentId, hb, System.currentTimeMillis());
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public void onHeartbeat(String agentId, RptHeartbeat hb, long reportedAt) {
         var previous=agentRepository.findByAgentId(agentId);
         if(agentRepository.heartbeat(agentId, hb.getAgentVersion(), hb.getPolicyVersion())!=1)
             throw new SecurityException("agent_disabled_or_deleted");
         saveSample(jdbc, agentId, hb, System.currentTimeMillis());
+        resources.persist(jdbc, agentId, reportedAt, System.currentTimeMillis());
         if(previous.isPresent() && previous.get().status()==2)
             jdbc.update("UPDATE t_alert SET status=2,handle_remark='主机已恢复在线',handled_at=CURRENT_TIMESTAMP WHERE agent_id=? AND event_type='host_offline' AND status IN (0,1)",agentId);
         agentRepository.virusContract(agentId,hb.getVirusExecutionContract(),hb.getDbVersion());

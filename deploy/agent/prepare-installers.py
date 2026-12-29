@@ -13,7 +13,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 
 
-def prepare(binaries, ca, output, server):
+def prepare(binaries, ca, output, server, versioned=False):
     host, _, port = server.rpartition(':')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9a-fA-F:]+\]', host) or not (
             re.fullmatch('[0-9]{1,5}', port) and 1 <= int(port) <= 65535):
@@ -27,6 +27,8 @@ def prepare(binaries, ca, output, server):
         raise ValueError('Not a CA certificate')
     ca = ssl.DER_cert_to_PEM_cert(ssl.PEM_cert_to_DER_cert(pem)).encode('ascii')
     manifest = {'server': server, 'caSha256': hashlib.sha256(ca).hexdigest(), 'packages': {}}
+    if versioned:
+        manifest["layout"] = "sha256"
     output.mkdir(parents=True, exist_ok=False)
     (output / 'alinksec-ca.crt').write_bytes(ca)
     packaged_at = int(time.time())
@@ -61,6 +63,10 @@ def prepare(binaries, ca, output, server):
                     package.addfile(entry, io.BytesIO(content))
         manifest['packages'][target] = {'sha256': hashlib.sha256(archive.read_bytes()).hexdigest(),
                                        'bytes': archive.stat().st_size}
+        if versioned:
+            directory = output / manifest['packages'][target]['sha256']
+            directory.mkdir(exist_ok=True)
+            archive.rename(directory / archive.name)
     (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
 
 
@@ -70,4 +76,5 @@ if __name__ == '__main__':
     parser.add_argument('--ca', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--server', required=True)
+    parser.add_argument("--versioned", action="store_true", help="Place each archive under its SHA-256 digest")
     prepare(**vars(parser.parse_args()))

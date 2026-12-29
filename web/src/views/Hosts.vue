@@ -109,11 +109,14 @@
       <div data-block="overview" class="host-graph">
         <h4>近 1 小时资源趋势 <span>{{ trendLabel }}</span></h4><div ref="miniEl" style="height:172px"></div>
       </div>
+      <HostHardware :key="detailVersion" :hardware="softwareInventory.hardware" :resources="softwareInventory.resources"
+        :online="curHost.connectionStatus === 'online'" :now="resourcesNow" :windows="Number(softwareInventory.os_type) === 2"
+        :failed="resourcesFailed" />
       <el-descriptions class="host-attributes" :column="narrow ? 1 : 2" :label-width="narrow ? 90 : 114" border size="small">
         <el-descriptions-item label="系统内核">{{ curHost.kernel || '未上报' }}</el-descriptions-item>
         <el-descriptions-item label="首次注册">{{ localTime(softwareInventory.created_at) }}</el-descriptions-item>
         <el-descriptions-item label="Agent ID" :span="2"><span class="mono">{{ curHost.agentId }}</span></el-descriptions-item>
-        <el-descriptions-item label="IP">{{ curHost.ip }}</el-descriptions-item>
+        <el-descriptions-item label="注册 IP">{{ curHost.ip }}</el-descriptions-item>
         <el-descriptions-item label="所属分组">
           <el-select v-if="canManageProcess" v-model="curHostGroupId" clearable placeholder="未分组" size="small" style="width:190px" :disabled="savingHostGroup" @change="onAssignHostGroup">
             <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.id" />
@@ -376,6 +379,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { parseTimestamp, heartbeatSeries, percent, uptime } from '../utils/hostTelemetry'
 import * as echarts from 'echarts'
+import HostHardware from '../components/HostHardware.vue'
 import HostGroupMove from '../components/HostGroupMove.vue'
 import HostSelectionColumn from '../components/HostSelectionColumn.vue'
 import AgentEnrollment from '../components/AgentEnrollment.vue'
@@ -502,7 +506,7 @@ const localTime = value => parseTimestamp(value)?.toLocaleString('zh-CN', { hour
 const fresh = row => row.connectionStatus === 'online' && row.sample && Date.now() - row.sample.sampled_at < 90000
 const profileRoot = ref(null)
 const assetNav = computed(() => [
-  ['overview', '概览'], ['assets', '采集状态'], ['software', '软件', softwareTotalDisplay.value], ['processes', '进程', softwareInventory.value.process_count ?? processes.value.length],
+  ['overview', '概览'], ['hardware', '硬件与网络'], ['assets', '采集状态'], ['software', '软件', softwareTotalDisplay.value], ['processes', '进程', softwareInventory.value.process_count ?? processes.value.length],
   ['ports', '端口', ports.value.length], ['accounts', '账户', accounts.value.length], ['disks', '磁盘', disks.value.length], ['containers', '容器', containers.value.length],
 ])
 function jump(key) {
@@ -785,7 +789,29 @@ const armUninstall = async row => {
   }
 }
 
+const resourcesNow = ref(Date.now())
+const resourcesFailed = ref(false)
+let resourcesPending = false
 let detailVersion = 0
+
+async function refreshResources() {
+  resourcesNow.value = Date.now()
+  if (!drawer.value || document.visibilityState !== 'visible' || resourcesPending) return
+  const id = curHost.agentId, version = detailVersion
+  if (!id || !softwareInventory.value.agent_id) return
+  resourcesPending = true
+  try {
+    const data = await fetchHostOverview(id)
+    if (!drawer.value || version !== detailVersion || id !== curHost.agentId) return
+    softwareInventory.value.resources = data.resources
+    softwareInventory.value.hardware = data.hardware
+    resourcesFailed.value = false
+  } catch {
+    if (version === detailVersion) resourcesFailed.value = true
+  } finally {
+    resourcesPending = false
+  }
+}
 let softwareVersion = 0
 const loadSoftwarePage = async (nextPage = softwarePage.value) => {
   if (!curHost.agentId) return
@@ -829,6 +855,8 @@ const openHost = async (row, anchor = 'overview') => {
   softwareLoading.value = false
   softwareError.value = ''
   softwareInventory.value = {}
+  resourcesNow.value = Date.now()
+  resourcesFailed.value = false
   protectActions.value = []
   hostIdentity.value = null
   drawer.value = true
@@ -865,6 +893,7 @@ const openHost = async (row, anchor = 'overview') => {
     protectActions.value = Array.isArray(data.detail?.recent_protect_actions) ? data.detail.recent_protect_actions : []
   } catch (e) {
     if (version !== detailVersion) return
+    resourcesFailed.value = true
     assetError.value = '主机资产加载失败；当前空白不代表主机没有资产'
     ElMessage({ message: e?.message || '主机资产加载失败', type: 'error' })
   }
@@ -1006,9 +1035,10 @@ const doQuickScan = async () => {
   }
 }
 
-let isolationRefreshTimer, metricsTimer
+let isolationRefreshTimer, metricsTimer, resourcesTimer
 onMounted(async () => {
   window.addEventListener('resize', resizeHost)
+  resourcesTimer = setInterval(refreshResources, 10000)
   metricsTimer = setInterval(() => {
     if (drawer.value && document.visibilityState === 'visible') refreshMetrics(curHost.agentId, detailVersion)
   }, 60000)
@@ -1025,6 +1055,7 @@ onBeforeUnmount(() => {
   disposeChart()
   clearInterval(isolationRefreshTimer)
   clearInterval(metricsTimer)
+  clearInterval(resourcesTimer)
   clearTimeout(queryTimer)
   loadVersion++
   detailVersion++

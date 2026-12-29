@@ -771,7 +771,11 @@ class AgentIdentityLifecycleIntegrationTest {
 
     private void heartbeat(Stream stream, String agentId) throws Exception {
         String marker = UUID.randomUUID().toString().substring(0, 20);
-        stream.requests.onNext(report(agentId).setHeartbeat(RptHeartbeat.newBuilder()
+        long agentTime = System.currentTimeMillis() - 540_000;
+        stream.requests.onNext(report(agentId).setTs(agentTime).setMetrics(com.alinksec.proto.RptMetricsBatch.newBuilder()
+                .addSamples(com.alinksec.proto.MetricSample.newBuilder().setName("alinksec_mem_used_bytes")
+                        .setTs(agentTime).setValue(12345))).build());
+        stream.requests.onNext(report(agentId).setTs(agentTime).setHeartbeat(RptHeartbeat.newBuilder()
                 .setAgentVersion(marker).setCpuUsage(12.5f).setMemUsage(63).setProcessCount(183).setUptimeSec(90061)
                 .setPolicyVersion(policy.currentVersion()).setIdentityContract(1)).build());
         await(() -> marker.equals(jdbc.queryForObject(
@@ -783,6 +787,9 @@ class AgentIdentityLifecycleIntegrationTest {
                 .andExpect(jsonPath("$.data.list[0].uptime_sec").value(90061))
                 .andExpect(jsonPath("$.data.summary.online").value(1));
         mvc.perform(get("/api/hosts/" + agentId).header("Authorization", auth))
+                .andExpect(jsonPath("$.data.resources.sampledAt").value(agentTime))
+                .andExpect(jsonPath("$.data.resources.receivedAt").isNumber())
+                .andExpect(jsonPath("$.data.resources.memoryUsed").value(12345))
                 .andExpect(jsonPath("$.data.samples[0].mem_percent").value(63.0));
     }
 

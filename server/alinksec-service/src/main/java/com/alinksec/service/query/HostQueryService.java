@@ -1,6 +1,7 @@
 package com.alinksec.service.query;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import com.alinksec.common.util.JsonUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -106,7 +107,7 @@ public class HostQueryService {
                        t_agent.identity_contract, t_agent.cert_serial, t_agent.pending_cert_serial, t_agent.cert_expires_at, t_agent.cert_rotated_at, t_agent.revoked_at, t_agent.revoke_reason,
                        t_agent.isolation_status, t_agent.isolation_command_id, t_agent.isolation_error, t_agent.isolation_updated_at, t_agent.isolation_contract, t_agent.isolation_automatic, t_agent.isolation_lease_deadline,
                        t_agent.distro_id, t_agent.distro_version, t_agent.software_inventory_source, t_agent.software_identity_error, t_agent.package_repair_contract, t_agent.virus_execution_contract, t_agent.virus_db_version,
-                       t_agent.process_action_contract,
+                       t_agent.process_action_contract, t_agent.hardware_json, t_agent.resources_json,
                        t_agent.software_collection_status, t_agent.software_collection_error, t_agent.software_attempted_at, t_agent.software_succeeded_at,
                        (SELECT count(*) FROM t_asset_software s WHERE s.agent_id = t_agent.agent_id) AS software_count,
                        (SELECT count(*) FROM t_asset_process p WHERE p.agent_id = t_agent.agent_id) AS process_count
@@ -118,6 +119,10 @@ public class HostQueryService {
             return null;
         }
         var result=rows.get(0);
+        for (String field : List.of("hardware", "resources")) {
+            Object json = result.remove(field + "_json");
+            if (json instanceof String value) result.put(field, JsonUtils.read(value));
+        }
         result.put("samples", jdbc.queryForList("""
                 SELECT sampled_at, cpu_percent, mem_percent FROM t_host_sample
                 WHERE agent_id=? AND sampled_at>=? ORDER BY sampled_at

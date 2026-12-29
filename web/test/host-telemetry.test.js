@@ -37,3 +37,18 @@ test('empty published version cannot scan and TXT append uses a distinct request
     assert.deepEqual(urls, ['/api/virus/db/import?format=sha256', '/api/virus/db/import'])
   } finally { globalThis.fetch = fetch; globalThis.localStorage = storage }
 })
+
+test('join by device name, preserve disconnected adapters and handle unpaired legacy traffic', async () => {
+  const { hostInterfaces, recentResources } = await import('../src/utils/hostTelemetry.js')
+  const hardware = { interfaces: [{ name: 'unused', up: false }, { name: 'second', mac: '02:00:00:00:00:01' }] }
+  const resources = { traffic: { second: { rxRate: 0 }, first: { rxRate: null } } }
+  const [second, first, unused] = hostInterfaces(hardware, resources)
+  assert.equal(second.mac, hardware.interfaces[1].mac)
+  assert.equal(second.traffic.rxRate, 0)
+  assert.equal(first.up, undefined)
+  assert.equal(unused.up, false)
+  assert.equal(hostInterfaces(null, resources).length, 2)
+  assert.equal(recentResources(1000, 100000), false)
+  assert.equal(recentResources(95000, 100000), true)
+  assert.equal(recentResources(131000, 100000), false)
+})

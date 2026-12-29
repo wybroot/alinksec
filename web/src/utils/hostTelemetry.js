@@ -36,3 +36,17 @@ export function heartbeatSeries(samples = [], now = Date.now()) {
   }
   return result
 }
+
+// Interface names are the only shared key. A registration IP is not an adapter identifier.
+export function hostInterfaces(hardware, resources) {
+  const links = new Map()
+  for (const link of hardware?.interfaces || []) links.set(link.name, { ...link })
+  for (const [name, traffic] of Object.entries(resources?.traffic || {})) {
+    links.set(name, { ...links.get(name), name, traffic })
+  }
+  return [...links.values()].sort((a, b) => Number(!!b.traffic) - Number(!!a.traffic))
+}
+
+export function recentResources(sampledAt, now) {
+  return Number.isFinite(sampledAt) && sampledAt > now - 90000 && sampledAt <= now + 30000
+}

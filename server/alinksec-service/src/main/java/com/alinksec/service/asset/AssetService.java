@@ -66,6 +66,15 @@ public class AssetService {
                 if(status.equals("complete") || status.equals("legacy"))complete.add(category);
             }
         }
+        if (snapshot.hasHardware() && snapshot.getSequence() > 0 && collected.size() == 6 && !accepted.isEmpty()) {
+            String profile = HardwareProfile.encode(snapshot.getHardware(), receivedAt);
+            if (profile != null) {
+                jdbc.update("""
+                        UPDATE t_agent SET hardware_json=?, hardware_sequence=?
+                        WHERE agent_id=? AND hardware_sequence<?
+                        """, profile, snapshot.getSequence(), agentId, snapshot.getSequence());
+            }
+        }
         boolean softwareAttempt=accepted.contains("software");
         boolean legacyFullSnapshot=false;
         collected=complete;

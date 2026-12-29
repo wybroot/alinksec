@@ -40,3 +40,14 @@ test('reject missing packages, untrusted addresses, and malformed digests', () =
   assert.equal(installPackage(manifest, target, origin + "';id"), null)
   assert.equal(installPackage({ ...manifest, packages: { [target]: { ...pkg, sha256: 'bad' } } }, target, origin), null)
 })
+
+test('versioned and legacy commands pin their own archive path and checksum', () => {
+  const target = 'linux-amd64'
+  const file = 'alinksec-agent-linux-amd64.tar.gz'
+  assert.equal(installPackage(manifest, target, origin).url, origin + '/agent-install/' + file)
+  const path = origin + '/agent-install/' + pkg.sha256 + '/' + file
+  const result = installPackage({ ...manifest, layout: 'sha256' }, target, origin, ticket)
+  assert.equal(result.url, path)
+  assert.ok(result.command.includes(path))
+  assert.equal(installPackage({ ...manifest, layout: '../other' }, target, origin), null)
+})

@@ -15,7 +15,8 @@ export function installPackage(manifest, target, origin, ticket = '') {
 
   const windows = target === 'windows-amd64'
   const file = 'alinksec-agent-' + target + (windows ? '.zip' : '.tar.gz')
-  const url = origin + '/agent-install/' + file
+  if (manifest.layout !== undefined && manifest.layout !== 'sha256') return null
+  const url = origin + '/agent-install/' + (manifest.layout === 'sha256' ? pkg.sha256 + '/' : '') + file
   if (!/^INSTALL-[A-Z2-9]{40}$/.test(ticket)) return { url, sha256: pkg.sha256, size: (pkg.bytes / 1048576).toFixed(1) }
   // A private CA may not yet be trusted on this host. Pin the whole archive to
   // the digest from the authenticated console before unpacking or running it.

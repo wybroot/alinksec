@@ -69,6 +69,28 @@ class SoftwareInventoryIntegrationTest {
                 .addAllSoftware(List.of(packages)).build();
     }
     private void replace(RptAssetSnapshot snapshot) { transaction.executeWithoutResult(status -> assets.replaceSnapshot("inventory-host", snapshot)); }
+    @Test void hardwareIsBoundedAndIndependentOfLegacyAndStaleAssets() {
+        var hardware = HostHardware.newBuilder().setCpuModel("test cpu").setCollectedAt(12345)
+                .setLogicalCpus(4).setPhysicalCores(2).setSwapBytes(0)
+                .addInterfaces(HostInterface.newBuilder().setName("eth0").addAddresses("2001:db8::5/64"));
+        var snapshot = RptAssetSnapshot.newBuilder().setHardware(hardware).setSequence(5);
+        for (String name : List.of("software","processes","accounts","ports","disks","containers")) {
+            snapshot.addCollected(name).addCollections(AssetCollection.newBuilder()
+                    .setCategory(name).setStatus(AssetCollection.Status.FAILED));
+        }
+        replace(snapshot.build());
+        replace(snapshot.setSequence(4).setHardware(hardware.setCpuModel("stale")).build());
+        replace(snapshot.setSequence(6).setHardware(hardware.setCpuModel("x".repeat(300))).build());
+        replace(snapshot.setSequence(7).clearHardware().build());
+        var info = query.detail("inventory-host");
+        var result = (com.fasterxml.jackson.databind.JsonNode) info.get("hardware");
+        assertEquals("test cpu", result.path("cpuModel").asText());
+        assertEquals("2001:db8::5/64", result.at("/interfaces/0/addresses/0").asText());
+        assertEquals(0, result.path("swapBytes").asLong(-1));
+        assertFalse(info.containsKey("hardware_json"));
+        assertEquals(6, ((List<?>)info.get("collections")).size());
+    }
+
     private long finding() {
         catalog.cves("manual", List.of(JsonUtils.read(JsonUtils.write(Map.of("cve_id", "CVE-2026-45679", "severity", 3, "affected", List.of(scopedRule("amd64", "2.0")))))), 1L);
         var proof = jdbc.queryForMap("SELECT provenance,CAST(affected AS TEXT) AS affected FROM t_cve_db WHERE cve_id='CVE-2026-45679'");

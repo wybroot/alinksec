@@ -380,6 +380,7 @@ message RptAssetSnapshot {
   uint64 sequence = 9; // persisted per Agent identity, reserved before collection
   repeated AssetCollection collections = 10;
   repeated string container_sources = 11; // sources with a successful enumeration, including empty results
+  HostHardware hardware = 12; // Optional companion to a full collection, independent of the six outcomes.
 }
 message AssetCollection {
   enum Status { UNKNOWN = 0; COMPLETE = 1; PARTIAL = 2; FAILED = 3; UNSUPPORTED = 4; }
@@ -639,4 +640,24 @@ message CmdWindowsUpdateReceipt {
 
 message CmdWindowsLoginReceipt {
   repeated string event_ids = 1; // at most 64 SHA-256 journal identities
+}
+
+message HostHardware {
+  string cpu_model = 1;
+  int32 physical_cores = 2;
+  int32 logical_cpus = 3;
+  int64 memory_bytes = 4;
+  optional int64 swap_bytes = 5;
+  string virtualization = 6;
+  string virtualization_role = 7;
+  repeated HostInterface interfaces = 8;
+  bool partial = 9;
+  int64 collected_at = 10;
+}
+message HostInterface {
+  string name = 1;
+  string mac = 2;
+  int32 mtu = 3;
+  bool up = 4;
+  repeated string addresses = 5; // Host IP with prefix length, never inferred from registration.
 }

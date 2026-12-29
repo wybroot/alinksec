@@ -49,6 +49,15 @@ class AgentInstallersTest(unittest.TestCase):
                 with zipfile.ZipFile(archive) as package:
                     self.assertEqual(set(package.namelist()), {'alinksec-agent.exe', 'alinksec-ca.crt', 'install.ps1'})
 
+    def test_versioned_packaging(self):
+        prepare(self.root, self.ca, self.out, 'console.example:9443', versioned=True)
+        manifest = json.loads((self.out / 'manifest.json').read_text())
+        self.assertEqual(manifest['layout'], 'sha256')
+        for target, metadata in manifest['packages'].items():
+            archive = next((self.out / metadata['sha256']).glob('alinksec-agent-' + target + '.*'))
+            self.assertFalse((self.out / archive.name).exists())
+            self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), metadata['sha256'])
+
     def test_rejects_mixed_pem_and_unsafe_address(self):
         with self.assertRaises(ValueError):
             prepare(self.root, self.ca, self.out, 'console.example:9443;echo')
