@@ -19,7 +19,7 @@ archive=fixture.create(Path(sys.argv[1]))
 with zipfile.ZipFile(archive) as z:
     files={name:z.read(name) for name in z.namelist()}
 manifest=json.loads(files['alinksec-scap.json'])
-manifest.update(code='ALINKSEC-SCAP-REST-FIXTURE',name='离线标准核查内容',osType=1,osVersionPattern='ubuntu.*')
+manifest.update(code='ALINKSEC-SCAP-REST-FIXTURE',name='离线标准核查内容',osType=1,osVersionPattern='(?i:Ubuntu) 24[.]04.*')
 xml=files['native-ds.xml'].decode('utf-8')
 document=E.fromstring(xml)
 ns='{http://checklists.nist.gov/xccdf/1.2}'

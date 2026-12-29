@@ -73,9 +73,16 @@ test('REV-026 rejects unscoped or mismatched results and prunes stale selections
   requests[3].respond([host('B', 'one'), { ...host('B', 'two'), applicable: false, state: 'stale' }])
   await refresh
   assert.deepEqual(picker.ids, ['one'])
+  assert.equal(picker.removed, 1)
+  const recovered = picker.reload()
+  assert.equal(picker.canSubmit, false)
+  assert.equal(picker.removed, 0)
+  requests[4].respond([host('B', 'one'), host('B', 'two')])
+  await recovered
+  assert.deepEqual(picker.ids, ['one'], 'recovered hosts must not be automatically reselected')
   assert.equal(picker.canSubmit, true)
   const failed = picker.reload()
-  requests[4].fail()
+  requests[5].fail()
   await failed
   assert.equal(picker.error, '服务暂不可用')
   assert.deepEqual(picker.ids, [])

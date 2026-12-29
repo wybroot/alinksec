@@ -94,7 +94,12 @@ try {
   await review.getByRole('button', { name: '批准测试', exact: true }).click()
   await expect(review.getByRole('button', { name: '发布内容', exact: true })).toBeDisabled()
   await expect(review).toContainText('可选适用主机 1 台')
+  async function checkVersionExclusions() {
+    await expect(page.getByRole('option', { name: /SCAP older.*系统版本不匹配/ })).toHaveAttribute('aria-disabled', 'true')
+    await expect(page.getByRole('option', { name: /SCAP unknown.*系统版本未知/ })).toHaveAttribute('aria-disabled', 'true')
+  }
   await review.locator('.el-select__wrapper').click()
+  await checkVersionExclusions()
   await expect(page.getByRole('option', { name: /SCAP windows/ })).toHaveCount(0)
   await expect(page.getByRole('option', { name: /SCAP stale|SCAP unavailable/ })).toHaveCount(0)
   await page.getByRole('option', { name: /SCAP ready/ }).click(); await page.keyboard.press('Escape')
@@ -152,6 +157,7 @@ try {
   await page.getByRole('option', { name: /离线标准核查内容/ }).click()
   await expect(create).toContainText('可选适用主机 1 台')
   await create.locator('.el-select').nth(1).click()
+  await checkVersionExclusions()
   await page.getByRole('option', { name: /SCAP ready/ }).click(); await page.keyboard.press('Escape')
   await create.getByRole('button', { name: '下发核查', exact: true }).click()
   await expect(result.getByText('尚无 Agent 原生结果；终态指令状态不能替代核查证据')).toBeVisible()

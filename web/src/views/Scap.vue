@@ -58,13 +58,8 @@
         </div>
         <template v-if="admin && ['candidate', 'approved', 'published'].includes(selected.status)">
           <el-input v-model="note" type="textarea" maxlength="2000" show-word-limit placeholder="填写审核、测试或发布说明" />
-          <template v-if="selected.status === 'approved'">
-            <el-select v-model="testPicker.ids" multiple filterable :multiple-limit="10" :disabled="saving || testPicker.loading || !!testPicker.error" placeholder="选择适用且就绪的测试主机（最多 10 台）" style="width:100%;margin-top:12px">
-              <el-option v-for="host in testPicker.options" :key="host.agent_id" :label="host.optionLabel" :value="host.agent_id" :disabled="!host.applicable" />
-            </el-select>
-            <p v-if="testPicker.error" role="alert">{{ testPicker.error }} <el-button link type="primary" @click="testPicker.reload">重试加载主机</el-button></p>
-            <p v-else class="hint">{{ testPicker.loading ? '正在核对主机适用性…' : testPicker.summary }}</p>
-          </template>
+          <ScapTargetPicker v-if="selected.status === 'approved'" v-model="testPicker.ids"
+            :picker="testPicker" :disabled="saving" placeholder="选择适用且就绪的测试主机（最多 10 台）" style="margin-top:12px" />
           <div class="toolbar">
             <template v-if="selected.status === 'candidate'">
               <el-button type="primary" :loading="saving" @click="decide('approve')">批准测试</el-button><el-button type="danger" :loading="saving" @click="decide('reject')">拒绝内容</el-button>
@@ -89,11 +84,8 @@
         <el-form-item label="任务名称"><el-input v-model="form.name" maxlength="128" aria-label="任务名称" /></el-form-item>
         <el-form-item label="已发布内容"><el-select v-model="form.packageId" placeholder="选择已发布内容" :disabled="saving" style="width:100%"><el-option v-for="item in packages.filter(p => p.status === 'published')" :key="item.id" :label="`${item.name} · ${item.version}`" :value="item.id" /></el-select></el-form-item>
         <el-form-item label="目标主机">
-          <el-select v-model="formalPicker.ids" multiple filterable :placeholder="form.packageId ? '选择适用且就绪的主机（最多 20 台）' : '请先选择已发布内容'" :multiple-limit="20" :disabled="!form.packageId || saving || formalPicker.loading || !!formalPicker.error" style="width:100%">
-            <el-option v-for="host in formalPicker.options" :key="host.agent_id" :label="host.optionLabel" :value="host.agent_id" :disabled="!host.applicable" />
-          </el-select>
-          <span v-if="formalPicker.error" role="alert">{{ formalPicker.error }} <el-button link type="primary" @click="formalPicker.reload">重试加载主机</el-button></span>
-          <span v-else class="hint">{{ formalPicker.loading ? '正在核对主机适用性…' : formalPicker.summary }}</span>
+          <ScapTargetPicker v-model="formalPicker.ids" :picker="formalPicker" :disabled="saving"
+            placeholder="选择适用且就绪的主机（最多 20 台）" />
         </el-form-item>
       </el-form>
       <template #footer><el-button @click="createVisible = false">取消</el-button><el-button type="primary" :loading="saving" :disabled="!formalPicker.canSubmit" @click="create">下发核查</el-button></template>
@@ -131,6 +123,7 @@ import BaselineUpstreamProvenance from '../components/BaselineUpstreamProvenance
 const route = useRoute()
 import { ElMessage } from 'element-plus'
 import { getUser, fetchScapPackages, fetchScapPackage, importScapPackage, decideScapPackage, fetchScapTargets, fetchScapTasks, fetchScapTask, createScapTask, downloadScap } from '../api'
+import ScapTargetPicker from '../components/ScapTargetPicker.vue'
 import { useScapTargets } from '../composables/useScapTargets'
 
 const admin = computed(() => getUser()?.role === 'admin')
