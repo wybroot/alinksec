@@ -142,15 +142,26 @@ func Apply(workDir, downloadURL, wantSHA, version, commandID string) (string, er
 	prepared = true
 	unlock()
 	locked = false
-	abort := func(cause error) (string, error) {
+	if err := activate(workDir, tx, m); err != nil {
+		return "", err
+	}
+	go func() { time.Sleep(time.Second); os.Exit(0) }()
+	return "upgrade accepted; waiting for new Agent startup and watchdog confirmation", nil
+}
+
+// activate takes ownership after the prepared journal has been fsynced and the
+// caller has released its lock. No replacement occurs before watchdog readiness.
+func activate(workDir string, tx *transaction, m serviceManager) error {
+	id, exe, newPath := tx.ID, tx.Executable, candidatePath(tx)
+	abort := func(cause error) error {
 		release, e := lockUpgrade(workDir)
 		if e != nil {
-			return "", errors.Join(cause, e)
+			return errors.Join(cause, e)
 		}
 		_, e = finish(workDir, tx, Outcome{Message: "upgrade preparation failed; original Agent unchanged: " + cause.Error()}, time.Now())
 		release()
 		cleanup := m.remove(helperPath(workDir, id), workDir)
-		return "", errors.Join(cause, e, cleanup)
+		return errors.Join(cause, e, cleanup)
 	}
 	if err := m.install(helperPath(workDir, id), workDir); err != nil {
 		return abort(err)
@@ -166,48 +177,51 @@ func Apply(workDir, downloadURL, wantSHA, version, commandID string) (string, er
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	unlock, err = lockUpgrade(workDir)
+	unlock, err := lockUpgrade(workDir)
 	if err != nil {
-		return "", err
+		return err
 	}
-	locked = true
+	defer unlock()
 	current, err := loadTransaction(workDir)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if current.ID != id || current.Phase != "prepared" || !time.Now().Before(current.Deadline) {
-		return "", fmt.Errorf("upgrade preparation expired or changed")
+		return fmt.Errorf("upgrade preparation expired or changed")
+	}
+	if err := regularHash(exe, tx.OldHash); err != nil {
+		return err
+	}
+	if err := regularHash(newPath, tx.NewHash); err != nil {
+		return err
 	}
 	// Journal pending before either rename; recovery handles interruption at each
 	// file boundary, including a temporarily absent executable.
 	tx.Phase = "pending"
 	if err := writeJSON(statePath(workDir), tx); err != nil {
-		return "", err
+		return err
 	}
 	oldPath := exe + ".old"
 	if old, err := os.Lstat(oldPath); err == nil {
 		if !old.Mode().IsRegular() {
-			return "", fmt.Errorf("old Agent path is not a regular file")
+			return fmt.Errorf("old Agent path is not a regular file")
 		}
 		if err := os.Remove(oldPath); err != nil {
-			return "", err
+			return err
 		}
 	} else if !os.IsNotExist(err) {
-		return "", err
+		return err
 	}
 	if err := moveExecutable(exe, oldPath); err != nil {
-		return "", fmt.Errorf("backup Agent: %w", err)
+		return fmt.Errorf("backup Agent: %w", err)
 	}
 	if err := moveExecutable(newPath, exe); err != nil {
-		return "", errors.Join(fmt.Errorf("replace Agent: %w", err), moveExecutable(oldPath, exe))
+		return errors.Join(fmt.Errorf("replace Agent: %w", err), moveExecutable(oldPath, exe))
 	}
-	unlock()
-	locked = false
-	go func() { time.Sleep(time.Second); os.Exit(0) }()
-	return "upgrade accepted; waiting for new Agent startup and watchdog confirmation", nil
+	return nil
 }
 
-func copyHelper(src, dst string) error {
+func copyHelper(src, dst string) (err error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -217,6 +231,11 @@ func copyHelper(src, dst string) error {
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			os.Remove(dst)
+		}
+	}()
 	_, err = io.Copy(out, io.LimitReader(in, (256<<20)+1))
 	if err == nil {
 		err = out.Sync()

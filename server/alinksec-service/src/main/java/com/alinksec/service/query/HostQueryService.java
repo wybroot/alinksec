@@ -72,7 +72,9 @@ public class HostQueryService {
                          AND cs.status='complete') AS completed_collections,
                        a.agent_version, a.policy_version, a.maintenance_until, a.status, a.protect_enabled, a.last_heartbeat,
                        a.virus_execution_contract, a.virus_db_version, a.process_action_contract,
-                       a.identity_contract, a.cert_serial,
+                       a.identity_contract, a.cert_serial, a.upgrade_contract,
+                       EXISTS(SELECT 1 FROM t_command u WHERE u.agent_id=a.agent_id
+                           AND u.type='agent_upgrade' AND u.status BETWEEN 0 AND 3) AS upgrade_pending,
                        a.isolation_status, a.isolation_command_id, a.isolation_error, a.isolation_updated_at, a.isolation_contract, a.isolation_automatic, a.isolation_lease_deadline,
                        (SELECT count(*) FROM t_asset_software s WHERE s.agent_id = a.agent_id) AS software_count,
                        (SELECT count(*) FROM t_asset_port p WHERE p.agent_id = a.agent_id) AS port_count,

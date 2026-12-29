@@ -237,6 +237,7 @@ try {
             os_version: 'Ubuntu 24.04',
             arch: 'amd64',
             agent_version: '0.0.4',
+            upgrade_contract: 1,
             policy_version: 'v20261219-09',
             virus_db_version: 'sig-20261219',
             process_action_contract: 1,
@@ -323,8 +324,15 @@ try {
     }
 
     // System routes (BKL-032, BKL-035, REV-016/BKL-037, REV-024)
-    if (method === 'GET' && path === '/api/upgrade/packages') return ok([])
-    if (method === 'GET' && path === '/api/upgrade/versions') return ok([{ agent_version: '0.0.4', count: 1, online_count: 1 }])
+    if (method === 'GET' && path === '/api/upgrade/packages') return ok([
+      { id: 41, platform: 'linux-amd64', version: '0.0.5', sha256: 'a'.repeat(64) },
+      { id: 42, platform: 'linux-arm64', version: '0.0.5', sha256: 'b'.repeat(64) },
+    ])
+    if (method === 'POST' && path === '/api/upgrade/dispatch') {
+      assert.deepEqual(req.postDataJSON(), { packageId: 41, agentIds: ['agent-edge-1'] })
+      return ok({ batchId: 'batch-up-01', queued: 1, onlineCount: 1, offlineCount: 0 })
+    }
+    if (method === 'GET' && path === '/api/upgrade/versions') return ok([{ version: '0.0.4', count: 1, online_count: 1, all_online: true, capable_count: 1 }])
     if (method === 'GET' && path === '/api/upgrade/batches') {
       return ok([
         { batch_id: 'batch-up-01', target_version: '0.0.5', total: 2, done_count: 1, failed_count: 0, pending_count: 1, created_at: '2026-12-19 09:40:00' },
@@ -1011,10 +1019,32 @@ try {
   await shot('hosts-detail-operations.png')
   checks.push('bkl-010-020-026-045-host-detail-manual-pause-config-integrity-and-ip-block')
 
+  await expect(drawer.getByRole('button', { name: '本机更新' })).toBeVisible()
   // 3. BKL-032 / BKL-035 / REV-016 / REV-024: System tabs (upgrade batches, policy sync audit trace, notify test, evidence 120s clock)
   await page.goto(`${base}/system`)
   await page.getByRole('button', { name: '查看升级批次', exact: true }).click()
   await expect(page.locator('.el-tabs__content')).toContainText('batch-up-01')
+  const targetDialog = page.getByRole('dialog', { name: '灰度下发升级' })
+  const startUpgrade = platform => page.getByRole('row').filter({ hasText: platform }).getByRole('button', { name: '灰度下发' }).click()
+  await startUpgrade('linux-arm64')
+  await expect(targetDialog).toContainText('平台不匹配')
+  await expect(targetDialog.getByRole('button', { name: /核对目标/ })).toBeDisabled()
+  await targetDialog.getByRole('button', { name: '取消' }).click()
+  await expect(targetDialog).toBeHidden()
+  await startUpgrade('linux-amd64')
+  await expect(targetDialog).toContainText('在线 · 可升级')
+  await targetDialog.getByRole('row').filter({ hasText: 'edge-ubuntu-01' }).locator('.el-checkbox').click()
+  await targetDialog.getByRole('button', { name: /核对目标/ }).click()
+  await targetDialog.getByRole('button', { name: '移除' }).click()
+  await expect(targetDialog.getByRole('button', { name: /核对目标/ })).toBeDisabled()
+  await targetDialog.locator('thead .el-checkbox').click()
+  await targetDialog.getByRole('button', { name: /核对目标/ }).click()
+  await expect(targetDialog).toContainText('确认更新以下 1 台主机')
+  await shot('system-upgrade-target.png')
+  await targetDialog.getByRole('button', { name: /确认下发/ }).click()
+  await expect(targetDialog).toBeHidden()
+  await expect(page.locator('.el-tabs__content')).toContainText('升级成功')
+  checks.push('bkl-032-upgrade-review-remove-confirm-and-result')
   await page.getByRole('tab', { name: '操作审计', exact: true }).click()
   await page.getByRole('button', { name: '查看同步批次', exact: true }).click()
   const syncDlg = page.getByRole('dialog', { name: '规则变更策略同步批次' })

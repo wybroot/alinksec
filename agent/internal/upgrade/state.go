@@ -55,6 +55,17 @@ func resultPath(workDir, id string) string {
 	return filepath.Join(upgradeDir(workDir), "results", id+".json")
 }
 
+// Keep the journal readable by older Agents during rollback. A locally initiated
+// transaction has no server command and must never be replayed as an ACK.
+func (tx *transaction) local() bool { return tx.CommandID == "local-"+tx.ID }
+
+func (tx *transaction) outcomePath(workDir string) string {
+	if tx.local() {
+		return filepath.Join(upgradeDir(workDir), "local-result.json")
+	}
+	return resultPath(workDir, tx.ID)
+}
+
 func privateDir(path string) error {
 	return securestate.PrivateDir(path)
 }

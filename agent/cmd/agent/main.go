@@ -43,6 +43,8 @@ func main() {
 		err = cmdUninstall(os.Args[2:])
 	case "config":
 		err = cmdConfig(os.Args[2:])
+	case "update-local":
+		err = cmdLocalUpdate(os.Args[2:])
 	case "upgrade-watchdog":
 		fs := flag.NewFlagSet("upgrade-watchdog", flag.ContinueOnError)
 		workDir := fs.String("workdir", defaultWorkDir(), "pending upgrade work directory")
@@ -75,6 +77,7 @@ func usage() {
 	fmt.Print(`alinksec-agent ` + identity.AgentVersion + `
 
 用法:
+  alinksec-agent update-local --agent-id <ID> --from <原版本> --to <目标版本>  仅 Linux 标准服务，在已校验的包目录执行
   alinksec-agent version                                   显示产品版本
   alinksec-agent run       --config <path>  --workdir <dir>   前台运行（开发/容器）
 	  alinksec-agent install   --server <addr> (--token-stdin | --token <code>) --ca-file <ca.pem> [--workdir <dir>]

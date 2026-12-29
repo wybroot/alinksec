@@ -520,8 +520,10 @@ class AuditReliabilityIntegrationTest {
                 "SELECT count(*) FROM t_notify_channel WHERE name = ?", Integer.class, channelName));
 
         // 6. POST /api/upgrade/packages rolls back DB row AND removes uploaded binary; dispatch rolls back commands.
+        byte[] elf = new byte[64];
+        java.nio.ByteBuffer.wrap(elf).putInt(0x7f454c46).put((byte)2).put((byte)1).put(18,(byte)62);
         MockMultipartFile pkgFile = new MockMultipartFile(
-                "file", "agent.bin", "application/octet-stream", "upgrade-bytes".getBytes(StandardCharsets.UTF_8));
+                "file", "agent.bin", "application/octet-stream", elf);
         mvc.perform(multipart("/api/upgrade/packages")
                         .file(pkgFile)
                         .param("version", pkgVersion)

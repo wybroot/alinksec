@@ -18,7 +18,7 @@ import {
   fixRecordStageDisplay,
 } from '../src/utils/fixStatus.js'
 import {
-  upgradeOutcomeMeta,
+  hostPlatform, upgradeBlocker, upgradeOutcomeMeta,
   formatUpgradeDispatchMessage,
 } from '../src/utils/upgradeBatches.js'
 
@@ -209,4 +209,17 @@ test('host signature receipt summarizes the applied mode and download instead of
   const message = JSON.stringify({ mode: 'delta', version: 'v3', downloaded_bytes: 3072, content_sha256: '0'.repeat(64) })
   assert.equal(formatSignatureUpdateStatus({ status: 4, message }), '已完成 · 增量更新 · v3 · 3.0 KiB')
   assert.match(formatSignatureUpdateStatus({ status: 5, message: '校验失败' }), /校验失败/)
+})
+
+test('upgrade selection respects platform, current version, pending commands and watchdog', () => {
+  const host = { osType: 1, arch: 'x86_64', upgradeContract: 1, ver: '0.0.4' }
+  const pkg = { platform: 'linux-amd64', version: '0.0.4+local.1' }
+  assert.equal(upgradeBlocker(host, pkg), '')
+  assert.equal(hostPlatform({ ...host, osType: 2, arch: 'x64' }), 'windows-amd64')
+  assert.equal(hostPlatform({ ...host, arch: 'AARCH64' }), 'linux-arm64')
+  assert.equal(hostPlatform({ ...host, osType: 2, arch: 'arm64' }), '')
+  assert.equal(upgradeBlocker({ ...host, arch: 'arm64' }, pkg), '平台不匹配')
+  assert.equal(upgradeBlocker({ ...host, upgradePending: true }, pkg), '已有升级任务')
+  assert.equal(upgradeBlocker({ ...host, ver: pkg.version }, pkg), '已是目标版本')
+  assert.match(upgradeBlocker({ ...host, upgradeContract: 0 }, pkg), /看护能力/)
 })

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { installPackage, platforms } from '../src/utils/agentInstaller.js'
+import { installPackage, localUpdatePackage, platforms } from '../src/utils/agentInstaller.js'
 
 const origin = 'https://console.example:8443'
 const pkg = { sha256: 'a'.repeat(64), bytes: 12345 }
@@ -50,4 +50,27 @@ test('versioned and legacy commands pin their own archive path and checksum', ()
   assert.equal(result.url, path)
   assert.ok(result.command.includes(path))
   assert.equal(installPackage({ ...manifest, layout: '../other' }, target, origin), null)
+})
+
+test('local updates require an explicit Linux capability, a pinned archive and safe identity', () => {
+  const target = 'linux-amd64'
+  const current = '0.0.4'
+  const agent = 'agent-test_42'
+  const update = { ...manifest, layout: 'sha256', agentVersion: '0.0.4+local.1',
+    packages: Object.fromEntries(Object.keys(platforms).map(k => [k, { ...pkg, localUpdate: 1 }])) }
+  const result = localUpdatePackage(update, target, origin, agent, current)
+  assert.equal(spawnSync('bash', ['-n', '-c', result.command]).status, 0)
+  assert.ok(result.command.includes('/' + pkg.sha256 + '/'))
+  assert.match(result.command, /sha256sum .*tar -xzf .*update-local --agent-id 'agent-test_42' --from '0.0.4' --to '0.0.4[+]local.1'/)
+  assert.doesNotMatch(result.command, /INSTALL-|ENROLL-|install[.]sh|token/)
+  for (const bad of [manifest, { ...update, packages: manifest.packages }, { ...update, layout: undefined }]) {
+    assert.equal(localUpdatePackage(bad, target, origin, agent, current), null)
+  }
+  for (const bad of ['', 'v'.repeat(65), "x';exit", 'a b', 'a\nb']) {
+    assert.equal(localUpdatePackage(update, target, origin, bad, current), null)
+    assert.equal(localUpdatePackage(update, target, origin, agent, bad), null)
+    assert.equal(localUpdatePackage({ ...update, agentVersion: bad }, target, origin, agent, current), null)
+  }
+  assert.equal(localUpdatePackage(update, 'windows-amd64', origin, agent, current), null)
+  assert.equal(localUpdatePackage(update, target, 'http://console.example', agent, current), null)
 })

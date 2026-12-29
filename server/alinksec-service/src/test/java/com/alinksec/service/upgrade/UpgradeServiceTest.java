@@ -53,6 +53,7 @@ class UpgradeServiceTest {
         host("host-1", os, arch);
         when(tokens.issue("host-1", "agent-upgrade", "agent.bin")).thenReturn("token");
         assertEquals(1, service().dispatch(1L, List.of("host-1"), null).get("dispatched"));
+        verify(commands).openBatch(1, true);
         verify(commands).dispatch(eq("host-1"), any(Command.Builder.class), isNull());
     }
 
@@ -114,12 +115,28 @@ class UpgradeServiceTest {
         verifyNoInteractions(jdbc,commands,tokens);
     }
 
+    private static byte[] linuxHeader() {
+        byte[] elf = new byte[64];
+        java.nio.ByteBuffer.wrap(elf).putInt(0x7f454c46).put((byte)2).put((byte)1).put(18,(byte)62);
+        return elf;
+    }
+
+    @Test void rejectWrongNativeArchitectureAndArchives(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        var file=root.resolve("agent");
+        java.nio.file.Files.write(file,linuxHeader());
+        UpgradeService.checkExecutable(file,"linux-amd64");
+        assertThrows(IllegalArgumentException.class,()->UpgradeService.checkExecutable(file,"linux-arm64"));
+        assertThrows(IllegalArgumentException.class,()->UpgradeService.checkExecutable(file,"windows-amd64"));
+        java.nio.file.Files.write(file,new byte[]{80,75,3,4});
+        assertThrows(IllegalArgumentException.class,()->UpgradeService.checkExecutable(file,"linux-amd64"));
+    }
+
     @Test void uploadCannotOverwriteAnExistingArtifact(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
         var props=new AlinkSecProperties();props.getUpgrade().setStorageDir(root.toString());
         var original=root.resolve("1.0-linux-amd64.bin");java.nio.file.Files.writeString(original,"original bytes");
         when(jdbc.queryForObject(anyString(),eq(Integer.class),eq("1.0"),eq("linux-amd64"))).thenReturn(0);
         var service=new UpgradeService(jdbc,commands,props,tokens);
-        assertThrows(java.io.IOException.class,()->service.upload(new ByteArrayInputStream("replacement".getBytes()),"1.0","linux-amd64","",null));
+        assertThrows(java.io.IOException.class,()->service.upload(new ByteArrayInputStream(linuxHeader()),"1.0","linux-amd64","",null));
         assertEquals("original bytes",java.nio.file.Files.readString(original));
         try(var files=java.nio.file.Files.list(root)) { assertEquals(1,files.count()); }
     }

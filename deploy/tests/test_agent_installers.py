@@ -58,6 +58,23 @@ class AgentInstallersTest(unittest.TestCase):
             self.assertFalse((self.out / archive.name).exists())
             self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), metadata['sha256'])
 
+    def test_local_update_requires_matching_linux_builds(self):
+        args = (self.root, self.ca, self.out, 'console.example:9443')
+        version = '0.0.4+local.1'
+        with self.assertRaises(ValueError):
+            prepare(*args, agent_version=version)
+        with self.assertRaises(ValueError):
+            prepare(*args, versioned=True, agent_version="bad version")
+        with self.assertRaises(ValueError):
+            prepare(self.root, self.ca, self.root / 'unsupported', args[3], True, version)
+        for binary in self.root.glob('alinksec-agent-linux-*'):
+            binary.write_bytes(binary.read_bytes() + b'update-local --agent-id ' + version.encode())
+        prepare(*args, versioned=True, agent_version=version)
+        manifest = json.loads((self.out / 'manifest.json').read_text())
+        self.assertEqual(manifest['agentVersion'], version)
+        for name, pkg in manifest['packages'].items():
+            self.assertEqual(pkg.get('localUpdate'), 1 if name.startswith('linux-') else None)
+
     def test_rejects_mixed_pem_and_unsafe_address(self):
         with self.assertRaises(ValueError):
             prepare(self.root, self.ca, self.out, 'console.example:9443;echo')

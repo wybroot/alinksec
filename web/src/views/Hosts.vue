@@ -103,6 +103,7 @@
         <div><span>CPU / 内存</span><strong>{{ percent(curHost.sample?.cpu_percent) }} / {{ percent(curHost.sample?.mem_percent) }}</strong></div>
       </div>
       <p class="snapshot-time">{{ curHost.sample ? '最近采样　' + localTime(curHost.sample.sampled_at) : '等待心跳采样' }}{{ curHost.sample && !fresh(curHost) ? '　·　历史快照' : '' }}</p>
+      <HostUpdate v-if="canManageProcess" :key="curHost.agentId" :host="curHost" />
       <nav class="asset-links">
         <button v-for="[key,label,n] in assetNav" :key="key" @click="jump(key)">{{ label }} <span>{{ n }}</span></button>
       </nav>
@@ -379,6 +380,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { parseTimestamp, heartbeatSeries, percent, uptime } from '../utils/hostTelemetry'
 import * as echarts from 'echarts'
+import HostUpdate from '../components/HostUpdate.vue'
 import HostHardware from '../components/HostHardware.vue'
 import HostGroupMove from '../components/HostGroupMove.vue'
 import HostSelectionColumn from '../components/HostSelectionColumn.vue'

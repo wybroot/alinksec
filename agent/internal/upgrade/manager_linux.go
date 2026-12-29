@@ -20,18 +20,30 @@ const watchdogUnit = "/etc/systemd/system/" + watchdogServiceName + ".service"
 func systemctl(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	b, err := exec.CommandContext(ctx, "systemctl", args...).CombinedOutput()
+	// Parse properties only from stdout. A successful systemctl can also
+	// report diagnostics on stderr, especially on older service managers.
+	cmd := exec.CommandContext(ctx, "systemctl", args...)
+	cmd.Dir = "/"
+	b, err := cmd.Output()
 	if err != nil {
+		if exit, ok := err.(*exec.ExitError); ok && len(exit.Stderr) > 0 {
+			b = exit.Stderr
+		}
 		return "", fmt.Errorf("systemctl %s: %w: %.1024s", strings.Join(args, " "), err, b)
 	}
 	return strings.TrimSpace(string(b)), nil
 }
 func (nativeManager) pid() (int, error) {
-	s, err := systemctl("show", "--property=MainPID", "--value", agentServiceName+".service")
+	s, err := systemctl("show", "--property=MainPID", agentServiceName+".service")
 	if err != nil {
 		return 0, err
 	}
-	return strconv.Atoi(s)
+	// systemd 219 lacks --value. Accept only the requested property.
+	value, ok := strings.CutPrefix(s, "MainPID=")
+	if !ok {
+		return 0, fmt.Errorf("systemctl did not return MainPID")
+	}
+	return strconv.Atoi(value)
 }
 func (m nativeManager) verify(executable string) error {
 	if os.Geteuid() != 0 {
@@ -86,10 +98,14 @@ func (nativeManager) install(helper, workDir string) error {
 	if _, err = systemctl("daemon-reload"); err != nil {
 		return err
 	}
-	if _, err = systemctl("enable", "--now", watchdogServiceName+".service"); err != nil {
+	if _, err = systemctl("enable", watchdogServiceName+".service"); err != nil {
 		return err
 	}
-	return syncDirectory("/etc/systemd/system/multi-user.target.wants")
+	if err := syncDirectory("/etc/systemd/system/multi-user.target.wants"); err != nil {
+		return err
+	}
+	_, err = systemctl("start", watchdogServiceName+".service")
+	return err
 }
 func (nativeManager) remove(helper, workDir string) error {
 	b, err := os.ReadFile(watchdogUnit)

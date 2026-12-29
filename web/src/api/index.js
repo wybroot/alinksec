@@ -494,6 +494,9 @@ export async function fetchHosts({ keyword = '', status = '', groupId = null, pa
     const state = hostConnectionAndIsolation(h)
     return {
       agentId: h.agent_id,
+      osType: Number(h.os_type),
+      upgradeContract: Number(h.upgrade_contract ?? 0),
+      upgradePending: h.upgrade_pending === true || Number(h.upgrade_pending) === 1,
       virusExecutionContract: Number(h.virus_execution_contract || 0),
       virusDbVersion: h.virus_db_version || '',
       policyVersion: h.policy_version || '',

@@ -13,7 +13,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 
 
-def prepare(binaries, ca, output, server, versioned=False):
+def prepare(binaries, ca, output, server, versioned=False, agent_version=None):
     host, _, port = server.rpartition(':')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9a-fA-F:]+\]', host) or not (
             re.fullmatch('[0-9]{1,5}', port) and 1 <= int(port) <= 65535):
@@ -29,6 +29,10 @@ def prepare(binaries, ca, output, server, versioned=False):
     manifest = {'server': server, 'caSha256': hashlib.sha256(ca).hexdigest(), 'packages': {}}
     if versioned:
         manifest["layout"] = "sha256"
+    if agent_version is not None:
+        if not versioned or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,31}', agent_version):
+            raise ValueError('Expected --versioned and a safe Agent version')
+        manifest['agentVersion'] = agent_version
     output.mkdir(parents=True, exist_ok=False)
     (output / 'alinksec-ca.crt').write_bytes(ca)
     packaged_at = int(time.time())
@@ -63,6 +67,10 @@ def prepare(binaries, ca, output, server, versioned=False):
                     package.addfile(entry, io.BytesIO(content))
         manifest['packages'][target] = {'sha256': hashlib.sha256(archive.read_bytes()).hexdigest(),
                                        'bytes': archive.stat().st_size}
+        if agent_version is not None and not windows:
+            if b'update-local --agent-id' not in data or agent_version.encode('ascii') not in data:
+                raise ValueError('Missing local update capability or version in ' + binary)
+            manifest['packages'][target]['localUpdate'] = 1
         if versioned:
             directory = output / manifest['packages'][target]['sha256']
             directory.mkdir(exist_ok=True)
@@ -77,4 +85,5 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--server', required=True)
     parser.add_argument("--versioned", action="store_true", help="Place each archive under its SHA-256 digest")
+    parser.add_argument("--agent-version", help="Enable Linux local update for a versioned compatible Agent build")
     prepare(**vars(parser.parse_args()))
