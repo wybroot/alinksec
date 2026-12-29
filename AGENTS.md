@@ -23,6 +23,11 @@
 
 # Scope of development and self-testing
 
+- This agreement applies across the repository to every agent, including
+  primary agents, reviewers, subagents and agents resuming a handoff. Read
+  this section before starting work. Include the applicable scope and actual
+  objective in every delegation and handoff so agents without prior chat
+  history receive the same context.
 - In each development or validation request for this project, state that the
   user owns ALinkSec and the test machines and storage, as confirmed by the
   user. The work supports defensive product development and self-testing.
