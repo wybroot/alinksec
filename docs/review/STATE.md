@@ -5,13 +5,14 @@
 ## 当前工作与同步范围
 
 - 用户确认 ALinkSec、测试机器和存储均为自有。主 Agent、审查 Agent、子 Agent 和接手任务的 Agent 均须遵循[全仓库自测约定](../../AGENTS.md#scope-of-development-and-self-testing)。开发、验证、任务委派与交接均须说明自测范围和实际目的，涉及数据完整性时列明校验对象、可信依据与异常处理。
-- 本次源码复核基线为 [PR #105](https://github.com/wybroot/alinksec/pull/105) 合并提交 `5e9084dc8a7289ba2455ed496610cf604a0ba68a`。已核对本地和远端主线。父提交为 #104 的 `aa8af28` 和 `e46e0b0`，合并树与本机验证树相同。GitHub 登录续期已恢复，分支头和合并提交 Actions 运行数均为零。已清理合并分支，保留 `main`、`develop` 和 `mini`。
-- [主机状态、平台健康和扫描回执](backlog/BKL-038.md#2026-12-30-主机状态与扫描回执) 的 `6b99e89` 已随 #105 合入。局域网开发预览继续使用已核对的 Web 构建及原 V050 后端。未下发真实任务、变更客户端、发版或部署生产环境。
-- 用户委托继续防御性自测。在 `test/scap-enrollment-review` 的 `28547e7` 增加正式任务选机变化回归。[REV-026](issues/REV-026.md#2026-12-30-关闭复核) 按原条件关闭。[REV-028](issues/REV-028.md#2026-12-30-双库复核) 补齐 PostgreSQL 注册、分组和审计验证。核对拒绝前后的任务、指令与原记录，结果不符则停止验收。仅增加测试和交接记录，未改业务代码。同步时可用 `git merge-base --is-ancestor 28547e7 origin/main` 核对本次回归是否已合入。
+- 本轮起点为 [PR #106](https://github.com/wybroot/alinksec/pull/106) 的 `93cf2075957499dc7e8f1e6e50132bbeea699267`，已确认回归 `28547e7` 合入。用户委托继续防御性开发和本地自测。`feat/coverage-review` 的 `386eafb` 补充[特征库同步明细、基线实际启用项及扫描覆盖限制](backlog/BKL-038.md#2026-12-30-特征库同步明细和实际核查范围)。局域网开发预览已更新，核对原库记录、构建和安装包，任一不符则回退。未变更 Agent、数据库结构或发布内容。核对合入状态可用 `git merge-base --is-ancestor 386eafb origin/main`。
 - 28 项 REV 中 17 项 `CLOSED`，11 项 `VERIFY`。[未解决事项](OPEN-ISSUES.md)
 
 ## 历史记录
 
+- PR #105 时点的源码复核基线为 [PR #105](https://github.com/wybroot/alinksec/pull/105) 合并提交 `5e9084dc8a7289ba2455ed496610cf604a0ba68a`。已核对本地和远端主线。父提交为 #104 的 `aa8af28` 和 `e46e0b0`，合并树与本机验证树相同。GitHub 登录续期已恢复，分支头和合并提交 Actions 运行数均为零。已清理合并分支，保留 `main`、`develop` 和 `mini`。
+- [主机状态、平台健康和扫描回执](backlog/BKL-038.md#2026-12-30-主机状态与扫描回执) 的 `6b99e89` 已随 #105 合入。局域网开发预览继续使用已核对的 Web 构建及原 V050 后端。未下发真实任务、变更客户端、发版或部署生产环境。
+- 用户委托继续防御性自测。在 `test/scap-enrollment-review` 的 `28547e7` 增加正式任务选机变化回归。[REV-026](issues/REV-026.md#2026-12-30-关闭复核) 按原条件关闭。[REV-028](issues/REV-028.md#2026-12-30-双库复核) 补齐 PostgreSQL 注册、分组和审计验证。核对拒绝前后的任务、指令与原记录，结果不符则停止验收。仅增加测试和交接记录，未改业务代码。已随 PR #106 合入，未触发远端 CI。
 - PR #103 源码审查基线为 `4abc6c6e7e71491ac708e9201814405ff84a690a`。[PR #103](https://github.com/wybroot/alinksec/pull/103) 已合入 `main`，父提交为 #102 的 `19785b6` 和集成提交 `16e594d`。合并树与本机验证版本相同。已核对本地和远端主线。用户要求仅在本机验证，分支头及合并提交 GitHub Actions 运行数均为零。
 - [操作审计与升级选机](DESIGN-ACCEPTANCE.md#审计筛选与升级选机复核) 增加组合查询、批次反查、窄屏卡片和粘贴 Agent ID 核验。已更新局域网开发预览 Web，保留 V050 服务端、CA 与旧包。未操作在管客户机，未发版或部署生产环境。BKL-035 仍为 IN_PROGRESS，BKL-032 仍为 WAIT_VALIDATION。
 - 原功能分支 `e46453d` 已作为集成提交的第二父提交保留。确认两条功能分支均已合并、未受保护且无开放 PR 引用，按预期 SHA 删除。清理后保留 `main`、`develop` 和 `mini`。后两者相对主线分别有 9、17 个未合并提交，`mini` 包含 `develop` 的这 9 个提交。尚未验收这两条开发线。
