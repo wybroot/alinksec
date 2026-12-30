@@ -1,6 +1,6 @@
 # 未解决事项索引
 
-更新日期为 2026-12-29。源码基线与证据范围见 [STATE.md](STATE.md)。详细事实、修复提交和验收证据见对应单项卡。
+更新日期为 2026-12-30。源码基线与证据范围见 [STATE.md](STATE.md)。详细事实、修复提交和验收证据见对应单项卡。
 
 | ID | 优先级 | 状态 | 问题与实际影响 |
 | --- | --- | --- | --- |
@@ -13,13 +13,12 @@
 | [REV-023](issues/REV-023.md) | P1 | VERIFY | 已随 PR #79（`2b63d700`，`main` CI `50359173912` 27/27）补齐修复结果先入库收敛为 `ST_DONE` 及 `CommandReliabilityIntegrationTest` 正式加入 PostgreSQL CI，待审阅复核关闭。 |
 | [REV-024](issues/REV-024.md) | P2 | VERIFY | 已随 PR #81（`7c881bcc`，`main` CI `50375808880` 27/27）补齐 120s 心跳实时时钟检查、原因标注、保留用途与失联后自动刷新提示，待审阅复核关闭。 |
 | [REV-025](issues/REV-025.md) | P2 | VERIFY | 已随 PR #81（`7c881bcc`，`main` CI `50375808880` 27/27）在来源详情返回 `receipt_config` 并与候选审核页共享信任配置/暂停/撤回/过期判定，待审阅复核关闭。 |
-| [REV-026](issues/REV-026.md) | P2 | VERIFY | PR #81 已提供按包查询的接口。PR #100 合并后页面仍用 JavaScript 重算版本。PR #101 已合入服务端判定的页面改动，含候选测试、正式核查、重试和失效选择清理。 |
 | [REV-027](issues/REV-027.md) | P2 | VERIFY | 已随 PR #81（`7c881bcc`，`main` CI `50375808880` 27/27）改为受控分页、持久化可重试错误提示与过期旧结果详情一致禁用，待审阅复核关闭。 |
-| [REV-028](issues/REV-028.md) | P2 | VERIFY | 旧向导每次打开发码，已有注册码无法在页面管理。PR #101 已合入临时单机安装、可复用命令、脱敏管理与审计，待其他平台和独立复核。 |
+| [REV-028](issues/REV-028.md) | P2 | VERIFY | 旧向导每次打开发码，已有注册码无法在页面管理。PR #101 已合入临时单机安装、可复用命令、脱敏管理与审计，SQLite 与 PostgreSQL 注册及审计回归均通过，Windows、ARM64、真实 systemd 及严格证书兼容性待验。 |
 
 REV-024～027 的历史浏览器复现证据见 [操作与结果](evidence/2026-12-10-page-scenarios.md)。
 
-共 12 项未关闭，均为 `VERIFY`，0 项 `OPEN`，累计关闭 16 项。PR #78～#82 的首轮实现已合入 `main`。2026-12-29 复核发现 REV-026 仍有前后端判定差异，后续修复和本地验证范围见单项卡。[REV-019 关闭证据](issues/REV-019.md#2026-12-10-关闭复核) · [REV-021 关闭证据](issues/REV-021.md#2026-12-10-关闭复核) · [缺陷总索引](../83-项目复查待修复缺陷.md)
+共 11 项未关闭，均为 `VERIFY`，0 项 `OPEN`，累计关闭 17 项。PR #78～#82 的首轮实现已合入 `main`。[REV-026 关闭证据](issues/REV-026.md#2026-12-30-关闭复核) · [REV-019 关闭证据](issues/REV-019.md#2026-12-10-关闭复核) · [REV-021 关闭证据](issues/REV-021.md#2026-12-10-关闭复核) · [缺陷总索引](../83-项目复查待修复缺陷.md)
 
 ## 既有待办，不重复编号
 
@@ -29,8 +28,8 @@ REV-024～027 的历史浏览器复现证据见 [操作与结果](evidence/2026-
 | BKL-008 | IN_PROGRESS | 已随 PR #88（`cd459f8a`，`main` CI `50494992994` 27/27）在 Agent `filewatch.Status`、服务端 `FileWatchService` 与 `FileWatchStatus.vue` 补齐 `uncovered_roots`（未覆盖根目录）与 `skipped_dirs`（隐藏/超深/预算跳过子目录）端到端审计展示；现场目录范围与队列溢出后实际恢复覆盖仍待补证。 [功能验收](DESIGN-ACCEPTANCE.md#文件事件可选引擎与特征库增量) |
 | BKL-011 | NEEDS_DECISION | Windows Server 2022／2025 的原生处置与恢复通过。现场 RDP／SMB、外部身份源及其他登录类型按启用范围验收。 [功能验收](DESIGN-ACCEPTANCE.md#本地口令检测与-windows-登录防护) |
 | BKL-012 | NEEDS_DECISION | Linux 双架构有限字典和双库结果契约通过。候选及算法更新策略、目标身份源仍待确认。 [功能验收](DESIGN-ACCEPTANCE.md#本地口令检测与-windows-登录防护) |
-| BKL-013／014 | IN_PROGRESS／WAIT_VALIDATION | [本地增量](backlog/BKL-038.md#2026-12-30-主机状态与扫描回执) 补充平台检查项及过期提示。已随 PR #89（`5ca374f4`，`main` CI `50501362610` 首轮 27/27）在 `PlatformHealthService` 与 `PlatformHealthPanel.vue` 补齐 ClamAV / 原生 YARA / SCAP 可选引擎逐态就绪矩阵、默认未启用边界与 Prometheus 指标；交付配置、实际特征效果及业务样本限制仍待现场验收。 [功能验收](DESIGN-ACCEPTANCE.md#文件事件可选引擎与特征库增量) |
-| BKL-015 | IN_PROGRESS | [本地增量](backlog/BKL-038.md#2026-12-30-主机状态与扫描回执) 补充扫描预算与逐主机回执。已随 PR #88（`cd459f8a`，`main` CI `50494992994` 27/27）在 `virusscan/engine.go` 与 `Virus.vue` 对未展开归档（`archive_not_expanded`）、超 2 MiB 前缀截断（`rule_prefix_truncated`）及超 50 MiB 内置规则上限（`rule_size_limit`）显式记录问题项并展示中文边界说明；实机复杂样本与大文件压测待现场复核。 |
+| BKL-013／014 | IN_PROGRESS／WAIT_VALIDATION | [PR #105](backlog/BKL-038.md#2026-12-30-主机状态与扫描回执) 补充平台检查项及过期提示。已随 PR #89（`5ca374f4`，`main` CI `50501362610` 首轮 27/27）在 `PlatformHealthService` 与 `PlatformHealthPanel.vue` 补齐 ClamAV / 原生 YARA / SCAP 可选引擎逐态就绪矩阵、默认未启用边界与 Prometheus 指标；交付配置、实际特征效果及业务样本限制仍待现场验收。 [功能验收](DESIGN-ACCEPTANCE.md#文件事件可选引擎与特征库增量) |
+| BKL-015 | IN_PROGRESS | [PR #105](backlog/BKL-038.md#2026-12-30-主机状态与扫描回执) 补充扫描预算与逐主机回执。已随 PR #88（`cd459f8a`，`main` CI `50494992994` 27/27）在 `virusscan/engine.go` 与 `Virus.vue` 对未展开归档（`archive_not_expanded`）、超 2 MiB 前缀截断（`rule_prefix_truncated`）及超 50 MiB 内置规则上限（`rule_size_limit`）显式记录问题项并展示中文边界说明；实机复杂样本与大文件压测待现场复核。 |
 | BKL-019 | IN_PROGRESS | 已随 PR #88（`cd459f8a`，`main` CI `50494992994` 27/27）在 `VendorAdvisoryService.state()` 与 `Libraries.vue` 聚合展示 `total_cves`、`mapped_rules`、`metadata_only_documents`、`unmapped_document_ratio` 与「仅元数据」标识；目标系统特定发行版映射与厂商签名策略待现场确认。 |
 | BKL-020 | WAIT_VALIDATION | 已随 PR #82（`e6013e1f`）在主机列表/详情补齐逐主机 `virus_db_version` 与最近特征库更新命令状态/时间，双库测试通过，待审阅复核。 [功能验收](DESIGN-ACCEPTANCE.md#主机详情的版本与资源状态) |
 | BKL-021／022 | IN_PROGRESS | 已随 PR #89（`5ca374f4`，`main` CI `50501362610` 首轮 27/27）在 `BaselineComplianceService`/`BaselineCompliance.vue` 补齐 `evidenceSummary`（自动配置核查 vs 纯人工取证与复核进度显式拆分），并新增 `GET /api/baseline/os-matrix` 及 `BaselineTemplates.vue` 系统/发行版基线覆盖矩阵；拟交付系统的现场人工证据与其余发行版原生候选包待验收。 [功能验收](DESIGN-ACCEPTANCE.md#合规规则包与-scap-原生核查) |
@@ -48,7 +47,7 @@ REV-024～027 的历史浏览器复现证据见 [操作与结果](evidence/2026-
 | BKL-037 | IN_PROGRESS | PR #73 与 PR #78（`REV-016`）已合入，`WebhookReceiptIntegrationTest` 已在 SQLite 与 PostgreSQL `schema` CI 中均通过（3/3）；真实机器人收信与现场通道演练待验。 [设计验收](DESIGN-ACCEPTANCE.md#关键审计与告警通知) |
 | BKL-027 | IN_PROGRESS | 已经 PR #74 合入 `main`（`5676566cc8349192b3292be4e87e06765905c910`，合并后 `main` CI `47823682587` 27/27 通过）；200/2000 台规模现场压测待续 |
 | BKL-047 | IN_PROGRESS | 已经 PR #75 合入 `main`（`e60505c0034ad60bbb4bac4055c1d5fa7413a968`，合并后 `main` CI `47835136285` 27/27 通过）；全平台八域保留、归档与引用保护等实现及证据见 [112 号](../112-全平台数据保留生命周期、容量监控与安全归档清理规范.md#4-合并与交接证据)，大规模长周期归档待现场验收 |
-| [BKL-038](backlog/BKL-038.md) | IN_PROGRESS | [本地增量](backlog/BKL-038.md#2026-12-30-主机状态与扫描回执) 补充主机状态刷新和检出定位。PR #101 已合入本轮增量。`97d2df6` 增加社区哈希预览、单次导入、计划及大库发布优化，隔离双库和 Linux x64 Agent 已验证，长期观察及误报复核待续。`b8b9ab8` 避免窗口隐藏时改写历史，Windows 最小化待现场复核。主机分组、注册入组、心跳样本、硬件与网络、特征同步和核查记录增量待复核。原分页能力已经 PR #72 合入 `main`（`5d05d3379cc1358f01b355126af570a26b1ee577`，分支 CI `47714247784` 27/27 通过）；超大数据规模现场验收待续 |
+| [BKL-038](backlog/BKL-038.md) | IN_PROGRESS | [PR #105](backlog/BKL-038.md#2026-12-30-主机状态与扫描回执) 补充主机状态刷新和检出定位。PR #101 已合入本轮增量。`97d2df6` 增加社区哈希预览、单次导入、计划及大库发布优化，隔离双库和 Linux x64 Agent 已验证，长期观察及误报复核待续。`b8b9ab8` 避免窗口隐藏时改写历史，Windows 最小化待现场复核。主机分组、注册入组、心跳样本、硬件与网络、特征同步和核查记录增量待复核。原分页能力已经 PR #72 合入 `main`（`5d05d3379cc1358f01b355126af570a26b1ee577`，分支 CI `47714247784` 27/27 通过）；超大数据规模现场验收待续 |
 | BKL-055 | IN_PROGRESS | 已经 PR #71 合入 `main`（`ac141a98b6c969463be5636858ce2538ca6aed70`，CI `47676831518` 27/27 通过）；多发行版与现场效果验收待续 |
 | BKL-044～046 | WAIT_VALIDATION | `BKL-044` 隔离探针间歇连通根因已定位并随 PR #85（`78e4aa20`，`main` CI `50436335343` 首轮 27/27 通过）修复：PR #83 四元组诊断在 `50426203770`/`50432129982` 连续 3 次确证 GitHub Runner 偶发将 `api.github.com` 解析为回环 `127.0.0.2` 命中预期 `-o lo -j RETURN`，PR #85 强制筛选非回环外部 IPv4:443 探针后 6/6 原生隔离作业首轮全绿；实际系统、规模稳定性和现场外部服务仍待现场验收。 [PR #85](https://github.com/wybroot/alinksec/pull/85) · [系统验收记录](../76-系统适配与规模验收.md#原生稳定性回归) |
 
