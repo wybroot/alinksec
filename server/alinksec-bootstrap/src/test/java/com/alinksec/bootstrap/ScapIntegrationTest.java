@@ -60,7 +60,10 @@ class ScapIntegrationTest {
     @AfterEach void close(){source.destroy();}
     @SuppressWarnings("unchecked") <T>T transactional(T target){var proxy=new ProxyFactory(target);proxy.addAdvice(new TransactionInterceptor(manager,new AnnotationTransactionAttributeSource()));return(T)proxy.getProxy();}
     void ready(String state,String pin){
-        ScapReadiness.heartbeat(jdbc,"linux",RptHeartbeat.newBuilder().setScapContract(1).setScapStatus(JsonUtils.write(Map.of("state",state,"version","5.15","runtime_sha256",pin,"observed_at",System.currentTimeMillis()/1000,"last_issue",""))).build());
+        heartbeat("linux",state,pin);
+    }
+    void heartbeat(String agent,String state,String pin){
+        ScapReadiness.heartbeat(jdbc,agent,RptHeartbeat.newBuilder().setScapContract(1).setScapStatus(JsonUtils.write(Map.of("state",state,"version","5.15","runtime_sha256",pin,"observed_at",System.currentTimeMillis()/1000,"last_issue",""))).build());
     }
     byte[] content(String version)throws Exception{
         String xml="<Benchmark xmlns='http://checklists.nist.gov/xccdf/1.2' id='"+BENCHMARK+"'><Profile id='"+PROFILE+"'/>";
@@ -110,6 +113,43 @@ class ScapIntegrationTest {
         decision(published,"withdraw");assertThrows(IllegalArgumentException.class,()->tasks.create(published.get("id").toString(),List.of("linux"),"Invalid fixture",8L,false));
         assertNotNull(tasks.content(regular));
     }
+    @Test void publishedTaskRechecksChangedTargetsWithoutDisturbingExistingWork() throws Exception {
+        var tested = decision(approved(), "test");
+        String testTask = tested.get("last_test_task").toString();
+        var result = report(testTask);
+        for (int i = 0; i < result.getRulesCount(); i++) {
+            result.setRules(i, result.getRules(i).toBuilder().setResult("pass"));
+        }
+        accept(testTask, result.build());
+        String packageId = decision(packages.detail(tested.get("id").toString()), "publish").get("id").toString();
+        tasks.create(packageId, List.of("linux"), "Existing task", 8L, false);
+        jdbc.update("INSERT INTO t_agent(agent_id,hostname,os_type,os_version,status,machine_id) VALUES('second','Second',1,'ubuntu 24.04',1,'scap-second')");
+        heartbeat("second", "ready", PIN);
+        var selection = List.of("linux", "second");
+        var targets = ScapReadiness.targets(jdbc, packageId);
+        assertEquals(2, targets.size());
+        assertTrue(targets.stream().allMatch(row -> Boolean.TRUE.equals(row.get("applicable"))));
+
+        var existingTasks = jdbc.queryForList("SELECT * FROM t_scap_task ORDER BY id");
+        var existingHosts = jdbc.queryForList("SELECT * FROM t_scap_task_agent ORDER BY task_id,agent_id");
+        var existingCommands = List.copyOf(sent);
+        Runnable verifyRejected = () -> {
+            assertThrows(IllegalArgumentException.class,
+                    () -> tasks.create(packageId, selection, "Changed selection", 8L, false));
+            assertEquals(existingTasks, jdbc.queryForList("SELECT * FROM t_scap_task ORDER BY id"));
+            assertEquals(existingHosts, jdbc.queryForList("SELECT * FROM t_scap_task_agent ORDER BY task_id,agent_id"));
+            assertEquals(existingCommands, sent);
+        };
+        jdbc.update("UPDATE t_agent SET os_version='debian 12' WHERE agent_id='second'");
+        verifyRejected.run();
+        jdbc.update("UPDATE t_agent SET os_version='ubuntu 24.04' WHERE agent_id='second'");
+        jdbc.update("UPDATE t_scap_status SET observed_at=observed_at-100000 WHERE agent_id='second'");
+        verifyRejected.run();
+        heartbeat("second", "ready", PIN);
+        String retry = tasks.create(packageId, selection, "Refreshed selection", 8L, false);
+        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM t_scap_task_agent WHERE task_id=?", Integer.class, retry));
+        assertEquals(existingCommands.size() + 2, sent.size());
+    }
     @Test void staleUnavailableAndCrossHostEvidenceCannotBecomePublishedResults()throws Exception{
         var approved=approved();ready("unavailable",PIN);assertThrows(IllegalArgumentException.class,()->decision(approved,"test"));
         ready("ready",PIN);jdbc.update("UPDATE t_scap_status SET observed_at=observed_at-100000");assertThrows(IllegalArgumentException.class,()->decision(approved,"test"));ready("ready",PIN);
@@ -143,7 +183,7 @@ class ScapIntegrationTest {
         jdbc.update("INSERT INTO t_agent(agent_id,hostname,os_type,os_version,status,machine_id) VALUES('linux-stale','Linux stale',1,'ubuntu 24.04',1,'scap-stale')");
         jdbc.update("INSERT INTO t_agent(agent_id,hostname,os_type,os_version,status,machine_id) VALUES('win-host','Windows host',2,'Windows Server 2022',1,'scap-win')");
         for(String id:List.of("linux-22","linux-unknown","linux-stale","win-host")){
-            ScapReadiness.heartbeat(jdbc,id,RptHeartbeat.newBuilder().setScapContract(1).setScapStatus(JsonUtils.write(Map.of("state","ready","version","5.15","runtime_sha256",PIN,"observed_at",System.currentTimeMillis()/1000,"last_issue",""))).build());
+            heartbeat(id,"ready",PIN);
         }
         jdbc.update("UPDATE t_scap_status SET observed_at=observed_at-100000 WHERE agent_id='linux-stale'");
         String packageId=approved.get("id").toString();
