@@ -4,11 +4,11 @@
 
 ## 当前工作与同步范围
 
-- 用户确认 ALinkSec、测试机器和存储均为自有。主 Agent、审查 Agent、子 Agent 和接手任务的 Agent 均须遵循[全仓库自测约定](../../AGENTS.md#scope-of-development-and-self-testing)。开发、验证、任务委派与交接均须说明自测范围和实际目的，涉及数据完整性时列明校验对象、可信依据与异常处理。
-- 2026-12-31 用户明确改派把控 Agent 兼任实现，后续可直接开发并本地验证。本轮从 [PR #112](https://github.com/wybroot/alinksec/pull/112) 的 `d7f28e39b7fdda31ee1a7b25816e1f854504fb0c` 起步。自有环境仅作防御性开发与自测，不产出攻击工具。核对临时证书的签发 CA、公钥、用途和重启前后的 SHA-256，任一不符即停止验收。
-- `test/strict-pki-and-signature-receipts` 的源码提交 `ae94d4518037c60953bd6c9983ed98b2a7c6d234` 已推送，记录时 [PR #113](https://github.com/wybroot/alinksec/pull/113) 待合并。恢复时先执行 `git fetch origin` 和 `git merge-base --is-ancestor ae94d45 origin/main` 核实是否已合入。按用户要求只做本地验证。
-- [REV-028 新证书](issues/REV-028.md#2026-12-31-新签发证书的严格校验) 通过严格校验和双向 TLS。旧 CA 和旧叶证书不会自动更换。未更新开发服、发布内容或 Agent，未向真实主机派发任务。[BKL-038 回执复核](backlog/BKL-038.md#2026-12-31-更正特征库最新回执判断) 确认后续成功指令会取代繁忙标志，已更正此前误判。
-- 28 项 REV 中 17 项 `CLOSED`，11 项 `VERIFY`。[未解决事项](OPEN-ISSUES.md)
+- 用户确认 ALinkSec、测试机器和存储均为自有。本轮继续按防御性开发和自测范围工作，不产出攻击工具。数据完整性以每个版本绑定的签名凭据、来源配置指纹和有效期为参考，发现不符即停止采用或重试。
+- fix/upstream-review-state 的实现提交 153da4756595ab25f9ea85f967a3427e51f31e11 已完成本地验证，文档和状态更新待提交。恢复时先核对 main 与该提交的祖先关系。只做本地验证，不触发 CI。
+- REV-025 已按原三项条件关闭。基线来源、基线模板和 SCAP 审核页共享失效判定，服务端按版本自身凭据阻止无效重试。窄屏来源页直接显示版本状态和历史记录。
+- 本轮没有更换开发服 PKI、发布内容或 Agent，没有向真实主机派发任务。开发服 Docker 预览恢复运行，局域网 HTTPS 和 h2 通过，在线主机保持同步。
+- 28 项 REV 中 18 项 CLOSED，10 项 VERIFY。[未解决事项](OPEN-ISSUES.md)
 
 ## 历史记录
 
