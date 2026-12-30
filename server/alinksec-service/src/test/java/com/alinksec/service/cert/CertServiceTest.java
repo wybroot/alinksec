@@ -3,6 +3,15 @@ package com.alinksec.service.cert;
 import com.alinksec.service.config.AlinkSecProperties;
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier;
+import org.bouncycastle.asn1.x509.BasicConstraints;
+import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.KeyPurposeId;
+import org.bouncycastle.asn1.x509.KeyUsage;
+import org.bouncycastle.asn1.x509.SubjectKeyIdentifier;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateHolder;
+import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.openssl.PEMParser;
 import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter;
@@ -11,10 +20,13 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.StringReader;
 import java.io.StringWriter;
+import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
@@ -26,18 +38,99 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.security.spec.PKCS8EncodedKeySpec;
+import java.util.Date;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CertServiceTest {
 
     @TempDir Path temp;
+
+    @Test
+    void newChainIdentifiesKeysAndPreservesMaterialOnRestart() throws Exception {
+        AlinkSecProperties props = initialized("fresh");
+        var before = materialSnapshot(props);
+        var service = new CertService(props);
+        service.init();
+        assertMaterialUnchanged(before);
+
+        X509Certificate ca = service.caCert();
+        byte[] issuerId = assertSubjectKeyIdentifier(ca);
+        assertTrue(ca.getBasicConstraints() >= 0);
+        assertTrue(ca.getKeyUsage()[5]);
+        X509Certificate server = parseCert(Files.readString(service.serverCertFile().toPath()));
+        assertLeaf(server, ca, issuerId, KeyPurposeId.id_kp_serverAuth);
+        var client = parseCert(service.issueClientCert("agent-test").certPem());
+        assertLeaf(client, ca, issuerId, KeyPurposeId.id_kp_clientAuth);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void restoredCaUsesExistingIdentifierOrDerivesMissingOneWithoutRewritingCa(boolean customId) throws Exception {
+        var props = new AlinkSecProperties();
+        Path dir = Files.createDirectory(temp.resolve("certs"));
+        props.getServer().setCertDir(dir.toString());
+        props.getServer().setWebTlsDir(temp.resolve("web").toString());
+        var generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(new ECGenParameterSpec("secp256r1"));
+        var keys = generator.generateKeyPair();
+        var name = new X500Name("CN=Restored CA");
+        long now = System.currentTimeMillis();
+        var builder = new JcaX509v3CertificateBuilder(name, BigInteger.ONE,
+                new Date(now - 60_000), new Date(now + 86_400_000), name, keys.getPublic());
+        builder.addExtension(Extension.basicConstraints, true, new BasicConstraints(true));
+        builder.addExtension(Extension.keyUsage, true, new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign));
+        var utils = new JcaX509ExtensionUtils();
+        var expected = customId ? utils.createTruncatedSubjectKeyIdentifier(keys.getPublic())
+                : utils.createSubjectKeyIdentifier(keys.getPublic());
+        if (customId) builder.addExtension(Extension.subjectKeyIdentifier, false, expected);
+        try (var cert = new JcaPEMWriter(Files.newBufferedWriter(dir.resolve("ca.crt")));
+             var key = new JcaPEMWriter(Files.newBufferedWriter(dir.resolve("ca.key")))) {
+            cert.writeObject(builder.build(new JcaContentSignerBuilder("SHA256withECDSA").build(keys.getPrivate())));
+            key.writeObject(keys.getPrivate());
+        }
+        var before = materialSnapshot(props);
+        var service = new CertService(props);
+        service.init();
+        assertLeaf(parseCert(Files.readString(service.serverCertFile().toPath())), service.caCert(),
+                expected.getKeyIdentifier(), KeyPurposeId.id_kp_serverAuth);
+        var client = parseCert(service.issueClientCert("agent-restored").certPem());
+        assertLeaf(client, service.caCert(), expected.getKeyIdentifier(), KeyPurposeId.id_kp_clientAuth);
+        assertMaterialUnchanged(before);
+    }
+
+    private static X509Certificate parseCert(String pem) throws Exception {
+        return (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(
+                new ByteArrayInputStream(pem.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static byte[] assertSubjectKeyIdentifier(X509Certificate cert) throws Exception {
+        var extensions = new JcaX509CertificateHolder(cert).getExtensions();
+        assertNotNull(extensions.getExtension(Extension.subjectKeyIdentifier));
+        assertFalse(extensions.getExtension(Extension.subjectKeyIdentifier).isCritical());
+        var id = SubjectKeyIdentifier.fromExtensions(extensions).getKeyIdentifier();
+        assertArrayEquals(new JcaX509ExtensionUtils().createSubjectKeyIdentifier(cert.getPublicKey()).getKeyIdentifier(), id);
+        return id;
+    }
+
+    private static void assertLeaf(X509Certificate cert, X509Certificate ca, byte[] issuerId,
+                                   KeyPurposeId purpose) throws Exception {
+        cert.verify(ca.getPublicKey());
+        assertEquals(-1, cert.getBasicConstraints());
+        assertEquals(List.of(purpose.getId()), cert.getExtendedKeyUsage());
+        assertSubjectKeyIdentifier(cert);
+        var extensions = new JcaX509CertificateHolder(cert).getExtensions();
+        assertNotNull(extensions.getExtension(Extension.authorityKeyIdentifier));
+        assertFalse(extensions.getExtension(Extension.authorityKeyIdentifier).isCritical());
+        assertArrayEquals(issuerId, AuthorityKeyIdentifier.fromExtensions(extensions).getKeyIdentifier());
+    }
 
     @Test
     void rejectsMismatchedCaKeyBeforeIssuingCertificatesOrPublishingTls() throws Exception {
@@ -127,8 +220,7 @@ class CertServiceTest {
         CertService restored = new CertService(props);
         restored.init();
         var issued = restored.issueClientCert("agent-test");
-        var cert = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(
-                new ByteArrayInputStream(issued.certPem().getBytes(StandardCharsets.UTF_8)));
+        var cert = parseCert(issued.certPem());
         cert.verify(restored.caCert().getPublicKey());
         try (PEMParser parser = new PEMParser(new StringReader(issued.keyPem()))) {
             var keyInfo = (PrivateKeyInfo) parser.readObject();
@@ -190,9 +282,9 @@ class CertServiceTest {
         var issued = service.issueClientCertFromCsr("agent-expected-1", csrPem);
         assertTrue(issued.keyPem() == null);
         assertTrue(issued.expiresAtMs() > System.currentTimeMillis());
-        var cert = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(
-                new ByteArrayInputStream(issued.certPem().getBytes(StandardCharsets.UTF_8)));
-        cert.verify(service.caCert().getPublicKey());
+        var cert = parseCert(issued.certPem());
+        assertLeaf(cert, service.caCert(), assertSubjectKeyIdentifier(service.caCert()), KeyPurposeId.id_kp_clientAuth);
+        assertArrayEquals(kp.getPublic().getEncoded(), cert.getPublicKey().getEncoded());
         assertTrue(cert.getSubjectX500Principal().getName().contains("CN=agent-expected-1"));
         assertFalse(cert.getSubjectX500Principal().getName().contains("spoofed-agent"));
 

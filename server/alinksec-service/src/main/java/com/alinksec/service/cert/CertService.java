@@ -1,7 +1,11 @@
 package com.alinksec.service.cert;
 
 import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.ExtendedKeyUsage;
+import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.KeyPurposeId;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
@@ -13,7 +17,6 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.bouncycastle.operator.jcajce.JcaContentVerifierProviderBuilder;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequest;
-import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
@@ -289,9 +292,16 @@ public class CertService {
         X500Name subject = new X500Name("CN=" + agentId + ", O=ALinkSec, OU=Agent");
         JcaX509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(
                 caCert, newSerial(), notBefore(), notAfter(props.getServer().getAgentCertDays()), subject, publicKey);
-        builder.addExtension(org.bouncycastle.asn1.x509.Extension.extendedKeyUsage, false,
-                new org.bouncycastle.asn1.x509.ExtendedKeyUsage(
-                        new org.bouncycastle.asn1.x509.KeyPurposeId[]{org.bouncycastle.asn1.x509.KeyPurposeId.id_kp_clientAuth}));
+        return signLeaf(builder, publicKey, KeyPurposeId.id_kp_clientAuth);
+    }
+
+    private X509Certificate signLeaf(JcaX509v3CertificateBuilder builder, PublicKey publicKey,
+                                     KeyPurposeId purpose) throws Exception {
+        var identifiers = new JcaX509ExtensionUtils();
+        builder.addExtension(Extension.subjectKeyIdentifier, false, identifiers.createSubjectKeyIdentifier(publicKey));
+        // Prefer the active CA's SKI, deriving the identifier from its public key for legacy CAs.
+        builder.addExtension(Extension.authorityKeyIdentifier, false, identifiers.createAuthorityKeyIdentifier(caCert));
+        builder.addExtension(Extension.extendedKeyUsage, false, new ExtendedKeyUsage(purpose));
         ContentSigner signer = new JcaContentSignerBuilder("SHA256withECDSA").build(caPrivateKey);
         return new JcaX509CertificateConverter().getCertificate(builder.build(signer));
     }
@@ -317,9 +327,11 @@ public class CertService {
         X500Name subject = new X500Name("CN=ALinkSec Platform CA, O=ALinkSec");
         JcaX509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(
                 subject, newSerial(), notBefore(), notAfter(3650), subject, keyPair.getPublic());
-        builder.addExtension(org.bouncycastle.asn1.x509.Extension.basicConstraints, true,
+        builder.addExtension(Extension.subjectKeyIdentifier, false,
+                new JcaX509ExtensionUtils().createSubjectKeyIdentifier(keyPair.getPublic()));
+        builder.addExtension(Extension.basicConstraints, true,
                 new org.bouncycastle.asn1.x509.BasicConstraints(true));
-        builder.addExtension(org.bouncycastle.asn1.x509.Extension.keyUsage, true,
+        builder.addExtension(Extension.keyUsage, true,
                 new org.bouncycastle.asn1.x509.KeyUsage(
                         org.bouncycastle.asn1.x509.KeyUsage.keyCertSign | org.bouncycastle.asn1.x509.KeyUsage.cRLSign));
         ContentSigner signer = new JcaContentSignerBuilder("SHA256withECDSA").build(keyPair.getPrivate());
@@ -335,12 +347,8 @@ public class CertService {
         JcaX509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(
                 caCert, newSerial(), notBefore(), notAfter(3650), subject, keyPair.getPublic());
         org.bouncycastle.asn1.x509.GeneralNames names = buildSans();
-        builder.addExtension(org.bouncycastle.asn1.x509.Extension.subjectAlternativeName, false, names);
-        builder.addExtension(org.bouncycastle.asn1.x509.Extension.extendedKeyUsage, false,
-                new org.bouncycastle.asn1.x509.ExtendedKeyUsage(
-                        new org.bouncycastle.asn1.x509.KeyPurposeId[]{org.bouncycastle.asn1.x509.KeyPurposeId.id_kp_serverAuth}));
-        ContentSigner signer = new JcaContentSignerBuilder("SHA256withECDSA").build(caPrivateKey);
-        serverCert = new JcaX509CertificateConverter().getCertificate(builder.build(signer));
+        builder.addExtension(Extension.subjectAlternativeName, false, names);
+        serverCert = signLeaf(builder, keyPair.getPublic(), KeyPurposeId.id_kp_serverAuth);
         writePem(dir.resolve("server.crt"), serverCert);
         writePem(dir.resolve("server.key"), keyPair.getPrivate());
     }
