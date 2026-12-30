@@ -45,6 +45,10 @@ const errors = []
 const unexpected = []
 const auditQueries = []
 let failAudit = false
+let failHealth = false
+let failEvidence = false
+let overviewMode = 'initial'
+let findingsHost = ''
 let releaseAudit
 
 let enrollmentCreates = 0
@@ -255,7 +259,9 @@ try {
     }
     if (method === 'GET' && path === '/api/hosts/agent-edge-1') {
       return ok({
-        agent_id: 'agent-edge-1',
+        agent_id: overviewMode === 'mismatch' ? 'wrong-agent' : 'agent-edge-1',
+        hardware: { cpuModel: 'Fixture Processor', logicalCpus: 8, physicalCores: 4, memoryBytes: 8 * 2 ** 30, interfaces: [] },
+        resources: { receivedAt: Date.now(), memoryUsed: 2 ** 30, traffic: {} },
         hostname: 'edge-ubuntu-01',
         ip: '192.0.2.11',
         group_id: edgeHostGroup.id,
@@ -265,7 +271,7 @@ try {
         arch: 'amd64',
         agent_version: '0.0.4',
         policy_version: 'v20261219-09',
-        virus_db_version: 'sig-20261219',
+        virus_db_version: overviewMode === 'initial' ? 'sig-20261219' : 'sig-new',
         process_action_contract: 1,
         isolation_contract: 1,
         status: 1,
@@ -302,7 +308,10 @@ try {
     if (method === 'GET' && path === '/api/hosts/agent-edge-1/software') {
       return route.fulfill({ json: { code: 0, data: [] }, headers: { 'X-Total-Count': '0' } })
     }
-    if (method === 'GET' && ['/api/hosts/agent-edge-1/ports', '/api/hosts/agent-edge-1/accounts', '/api/hosts/agent-edge-1/containers', '/api/hosts/agent-edge-1/disks'].includes(path)) {
+    if (method === 'GET' && path === '/api/hosts/agent-edge-1/disks') {
+      return ok([{ mount: '/data', total_bytes: 1000, used_bytes: 920 }, { mount: '/empty', total_bytes: 2000, used_bytes: null }])
+    }
+    if (method === 'GET' && ['/api/hosts/agent-edge-1/ports', '/api/hosts/agent-edge-1/accounts', '/api/hosts/agent-edge-1/containers'].includes(path)) {
       return ok([])
     }
     if (method === 'GET' && path === '/api/hosts/agent-edge-1/processes') {
@@ -447,13 +456,15 @@ try {
       return ok({ id: '11111111-1111-4111-8111-111111111111', agent_id: body.agentId, kind: body.kind, state: 'pending', reason: body.reason, created_at: Date.now() })
     }
     if (method === 'GET' && path === '/api/ops/health') {
+      if (failHealth) return route.fulfill({ json: { code: 500, msg: '巡检暂时不可用' } })
       return ok({
         checkedAt: new Date().toISOString(),
         mode: 'single',
-        overall: 'ok',
+        overall: 'degraded',
         externalWatchdogRequired: true,
         checks: {
-          database: { title: '数据库', status: 'ok', summary: '正常', reason: 'ok', runbook: '—' },
+          database: { title: '数据库', status: 'ok', summary: '数据库响应正常', reason: 'ok', runbook: '—' },
+          backup: { title: '备份', status: 'external', summary: '由外部系统执行', reason: 'external', runbook: '—' },
           certificates: {
             title: 'Agent 身份与证书到期',
             status: 'degraded',
@@ -600,7 +611,10 @@ try {
     if (method === 'GET' && path === '/api/virus/stats') {
       return ok({ findings30d: 0, quarantined: 0, todo: 0, realtime: { realtime_enabled: 1, realtime_action: 'quarantine' } })
     }
-    if (method === 'GET' && path === '/api/virus/findings') return ok({ list: [], total: 0 })
+    if (method === 'GET' && path === '/api/virus/findings') {
+      findingsHost = url.searchParams.get('agentId') || ''
+      return ok({ list: [], total: 0 })
+    }
     if (method === 'GET' && path === '/api/virus/db') {
       return ok([{ db_version: 'sig-20261219', imported_at: '2026-12-19T10:00:00Z', hash_count: 100, rule_count: 12 }])
     }
@@ -613,6 +627,7 @@ try {
             id: 88,
             task_no: 'VS-20261219-88',
             name: '全盘合规抽检',
+            scope: JSON.stringify({ time_limit_sec: 7200, max_files: 100000, max_total_bytes: 21474836480 }),
             mode: 2,
             scan_engine: 'builtin',
             progress: 100,
@@ -626,7 +641,10 @@ try {
       })
     }
     if (method === 'GET' && path === '/api/virus/tasks/88/evidence') {
+      if (failEvidence) return route.fulfill({ json: { code: 500, msg: '回执暂时不可用' } })
       return ok([
+        { agent_id: 'node-complete', state: 'complete', late: 0 },
+        { agent_id: 'node-late', state: 'complete', late: 1 },
         {
           agent_id: 'agent-edge-1',
           state: 'partial',
@@ -1016,6 +1034,21 @@ try {
   await expect(drawer).toContainText('隔离对账待人工复核 1 / 损坏元数据 0')
   await expect(drawer).toContainText('副本恢复受阻')
   await expect(drawer).toContainText('本机安全处置指令记录')
+  await expect(drawer).toContainText('Fixture Processor')
+  await expect(drawer.locator('.peak-disk')).toContainText('/data')
+  await expect(drawer.locator('.peak-disk')).toContainText('92%')
+  const refreshHost = drawer.getByRole('button', { name: '刷新主机状态' })
+  await expect(drawer).toContainText('sig-20261219')
+  overviewMode = 'mismatch'
+  await refreshHost.click()
+  await expect(drawer).toContainText('状态刷新失败')
+  await expect(drawer).not.toContainText('sig-new')
+  overviewMode = 'current'
+  await refreshHost.click()
+  await expect(drawer).toContainText('sig-new')
+  await expect(drawer).not.toContainText('状态刷新失败')
+  await shot('host-hardware.png')
+  checks.push('host-mount-peak-and-verified-status-refresh')
   await drawer.getByRole('button', { name: '封禁 IP', exact: true }).click()
   const ipDlg = page.getByRole('dialog', { name: '人工封禁来源 IP' })
   await ipDlg.getByPlaceholder('如：203.0.113.55').fill('127.0.0.1')
@@ -1035,6 +1068,12 @@ try {
   checks.push('bkl-010-020-026-045-host-detail-manual-pause-config-integrity-and-ip-block')
 
   await expect(drawer.getByRole('button', { name: '本机更新' })).toBeVisible()
+  await drawer.getByRole('button', { name: '查看本机检出' }).click()
+  await expect(page).toHaveURL(/virus\?agentId=agent-edge-1/)
+  await expect.poll(() => findingsHost).toBe('agent-edge-1')
+  await page.getByRole('button', { name: '查看全部主机' }).click()
+  await expect.poll(() => findingsHost).toBe('')
+  checks.push('host-finding-scope-and-reset')
   // 3. BKL-032 / BKL-035 / REV-016 / REV-024: System tabs (upgrade batches, policy sync audit trace, notify test, evidence 120s clock)
   await page.goto(`${base}/system`)
   await page.getByRole('button', { name: '查看升级批次', exact: true }).click()
@@ -1175,6 +1214,24 @@ try {
   await page.getByRole('tab', { name: '平台健康', exact: true }).click()
   const healthPane = page.getByRole('tabpanel', { name: '平台健康' })
   await expect(healthPane).toContainText('可选引擎就绪矩阵')
+  await healthPane.getByRole('button', { name: /需关注/ }).click()
+  await expect(healthPane).not.toContainText('数据库响应正常')
+  await expect(healthPane).toContainText('触发在线换证')
+  await healthPane.getByRole('button', { name: /全部检查/ }).click()
+  await expect(healthPane).toContainText('数据库响应正常')
+  failHealth = true
+  await healthPane.getByRole('button', { name: '刷新状态', exact: true }).click()
+  await expect(healthPane).toContainText('以下为上次成功读取的快照')
+  await expect(healthPane).not.toContainText('平台存在降级项')
+  failHealth = false
+  await healthPane.getByRole('button', { name: '刷新状态', exact: true }).click()
+  await expect(healthPane).toContainText('平台存在降级项')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(healthPane.locator('.check-cards article')).toHaveCount(3)
+  await shot('health-mobile.png')
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await expect(healthPane.locator('.check-cards')).toHaveCount(0)
+  checks.push('platform-component-filter-stale-and-retry')
   await expect(healthPane).toContainText('ClamAV 病毒引擎')
   await expect(healthPane).toContainText('原生 YARA 规则引擎')
   await expect(healthPane).toContainText('端到端时延观测')
@@ -1320,7 +1377,23 @@ try {
   const evDlg = page.getByRole('dialog', { name: '逐主机扫描证据' })
   await expect(evDlg).toContainText('仅检查文件前 2MiB（尾部未做内置规则匹配）')
   await expect(evDlg).toContainText('压缩归档未展开内部文件（仅检查归档文件本身）')
-  await evDlg.locator('.el-dialog__headerbtn').click()
+  await expect(evDlg).toContainText('100,000 个文件 / 20.0 GiB')
+  await evDlg.getByText('仅未完成或迟到').click()
+  await expect(evDlg.locator('.evidence-item')).toHaveCount(2)
+  await expect(evDlg).toContainText('node-late')
+  await evDlg.getByPlaceholder('按 Agent ID 搜索回执').fill('edge')
+  await expect(evDlg.locator('.evidence-item')).toHaveCount(1)
+  await shot('virus-evidence.png')
+  failEvidence = true
+  await evDlg.getByRole('button', { name: '刷新回执' }).click()
+  await expect(evDlg).toContainText('回执暂时不可用')
+  await expect(evDlg).not.toContainText('此任务没有可复核')
+  failEvidence = false
+  await evDlg.getByRole('button', { name: '刷新回执' }).click()
+  await evDlg.getByRole('button', { name: '查看该主机全部检出' }).click()
+  await expect.poll(() => findingsHost).toBe('agent-edge-1')
+  await expect(page.getByPlaceholder('完整 Agent ID')).toHaveValue('agent-edge-1')
+  checks.push('scan-budget-host-late-evidence-retry-and-pivot')
   checks.push('bkl-015-virus-evidence-archive-and-prefix-truncation-labels')
 
   // 10. BKL-019: Libraries vendor advisories dialog surfaces metadata-only unmapped ratio & badge

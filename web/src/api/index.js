@@ -895,7 +895,7 @@ export const hasVirusSignatures = db => !!db?.db_version && Number(db.hash_count
 export const fetchVirusStats = () => get('/api/virus/stats')
 export const fetchVirusVersions = () => get('/api/virus/db')
 
-export async function fetchVirus(status, { page = 1, size = 20 } = {}) {
+export async function fetchVirus(status, { page = 1, size = 20, agentId = '' } = {}) {
   const params = new URLSearchParams({
     page: String(Math.max(1, Number(page) || 1)),
     size: String(Math.max(1, Math.min(Number(size) || 20, 100))),
@@ -903,13 +903,18 @@ export async function fetchVirus(status, { page = 1, size = 20 } = {}) {
   if (status !== '' && status !== null && status !== undefined) {
     params.set('status', String(status))
   }
+  if (agentId.trim()) params.set('agentId', agentId.trim())
   const [stats, findings, dbVersions] = await Promise.all([
     fetchVirusStats(),
     get(`/api/virus/findings?${params.toString()}`),
     fetchVirusVersions(),
   ])
   const db = (dbVersions || [])[0]
-  const list = findings?.list || []
+  if (!Array.isArray(findings?.list)) throw new Error('检出列表格式异常')
+  const list = findings.list
+  if (agentId.trim() && list.some(row => row.agent_id !== agentId.trim())) {
+    throw new Error('检出记录与所选主机不一致，请重新查询')
+  }
   return {
     db: {
       usable: hasVirusSignatures(db),
@@ -927,7 +932,7 @@ export async function fetchVirus(status, { page = 1, size = 20 } = {}) {
     },
     findingsTotal: Number(findings?.total ?? list.length),
     findings: list.map((f) => ({
-      id: f.id,
+      id: f.id, taskId: f.task_id,
       path: f.path,
       name: f.name,
       engine: f.engine,

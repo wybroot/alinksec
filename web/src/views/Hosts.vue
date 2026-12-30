@@ -59,7 +59,7 @@
         <template #default="{row}">
           <div v-if="fresh(row)" class="usage">
             <div v-for="[label, value] in [['CPU', row.sample.cpu_percent], ['内存', row.sample.mem_percent]]" :key="label">
-              {{ label }}<meter min="0" max="100" :value="value || 0" :class="{missing:value == null}" />{{ percent(value) }}
+              {{ label }}<meter min="0" max="100" :value="validPercent(value) ? value : 0" :class="{missing:!validPercent(value)}" />{{ percent(value) }}
             </div>
           </div>
           <span v-else class="subline">{{ row.sample ? '采样已过期' : '等待采样' }}</span>
@@ -103,6 +103,11 @@
         <div><span>CPU / 内存</span><strong>{{ percent(curHost.sample?.cpu_percent) }} / {{ percent(curHost.sample?.mem_percent) }}</strong></div>
       </div>
       <p class="snapshot-time">{{ curHost.sample ? '最近采样　' + localTime(curHost.sample.sampled_at) : '等待心跳采样' }}{{ curHost.sample && !fresh(curHost) ? '　·　历史快照' : '' }}</p>
+      <div class="profile-tools">
+        <el-button link type="primary" :loading="resourcesPending" @click="refreshResources">刷新主机状态</el-button>
+        <el-button link type="primary" @click="router.push({ path: '/virus', query: { agentId: curHost.agentId } })">查看本机检出</el-button>
+        <span v-if="resourcesFailed" role="alert">状态刷新失败，版本与回执可能已过期</span>
+      </div>
       <HostUpdate v-if="canManageProcess" :key="curHost.agentId" :host="curHost" />
       <nav class="asset-links">
         <button v-for="[key,label,n] in assetNav" :key="key" @click="jump(key)">{{ label }} <span>{{ n }}</span></button>
@@ -113,6 +118,13 @@
       <HostHardware :key="detailVersion" :hardware="softwareInventory.hardware" :resources="softwareInventory.resources"
         :online="curHost.connectionStatus === 'online'" :now="resourcesNow" :windows="Number(softwareInventory.os_type) === 2"
         :failed="resourcesFailed" />
+      <button v-if="peakDisk" class="peak-disk" type="button" @click="jump('disks')">
+        <span>已采集挂载点中使用率最高 <b>{{ peakDisk.mount }}</b></span>
+        <strong :class="{ warning: peakDisk.usage >= 90 }">{{ percent(peakDisk.usage) }}</strong>
+        <span>已用 {{ formatAssetBytes(peakDisk.used_bytes) }} / {{ formatAssetBytes(peakDisk.total_bytes) }}</span>
+        <span>{{ diskSnapshot?.status === 'complete' ? '采集于' : '历史记录' }} {{ localTime(diskSnapshot?.succeeded_collected_at) }}</span>
+        <b>查看挂载 →</b>
+      </button>
       <el-descriptions class="host-attributes" :column="narrow ? 1 : 2" :label-width="narrow ? 90 : 114" border size="small">
         <el-descriptions-item label="系统内核">{{ curHost.kernel || '未上报' }}</el-descriptions-item>
         <el-descriptions-item label="首次注册">{{ localTime(softwareInventory.created_at) }}</el-descriptions-item>
@@ -308,8 +320,8 @@
         <el-table v-if="disks.length" :data="disks" size="small" max-height="220">
           <el-table-column prop="mount" label="挂载点" min-width="130" show-overflow-tooltip />
           <el-table-column label="使用率" min-width="150">
-            <template #default="{row}"><el-progress v-if="row.total_bytes > 0 && row.used_bytes != null"
-              :percentage="Math.min(100, Math.round(100 * row.used_bytes / row.total_bytes))" :color="row.used_bytes > row.total_bytes * .9 ? '#d78120' : '#108978'" /><span v-else>未知</span></template>
+            <template #default="{row}"><el-progress v-if="diskUsage(row) != null"
+              :percentage="Math.round(diskUsage(row))" :color="diskUsage(row) >= 90 ? '#d78120' : '#108978'" /><span v-else>未知</span></template>
           </el-table-column>
           <el-table-column prop="fs_type" label="文件系统" width="100" />
           <el-table-column label="总容量" width="100"><template #default="{ row }">{{ formatAssetBytes(row.total_bytes) }}</template></el-table-column>
@@ -378,7 +390,7 @@
 import { computed, onMounted, onBeforeUnmount, reactive, ref, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { parseTimestamp, heartbeatSeries, percent, uptime } from '../utils/hostTelemetry'
+import { parseTimestamp, heartbeatSeries, percent, uptime, recentResources, validPercent, diskUsage, busiestMount } from '../utils/hostTelemetry'
 import * as echarts from 'echarts'
 import HostUpdate from '../components/HostUpdate.vue'
 import HostHardware from '../components/HostHardware.vue'
@@ -494,6 +506,8 @@ const containers = ref([])
 const processes = ref([])
 const ports = ref([])
 const disks = ref([])
+const peakDisk = computed(() => busiestMount(disks.value))
+const diskSnapshot = computed(() => softwareInventory.value.collections?.find(c => c.category === 'disks'))
 const assetError = ref('')
 const failedAssets = ref([])
 const accounts = ref([]), riskyOnly = ref(false), processFilter = ref('')
@@ -505,7 +519,7 @@ const visibleProcesses = computed(() => {
 const narrow = ref(window.innerWidth < 740)
 const summary = ref({}), updated = ref(''), refreshError = ref('')
 const localTime = value => parseTimestamp(value)?.toLocaleString('zh-CN', { hour12: false }) || '—'
-const fresh = row => row.connectionStatus === 'online' && row.sample && Date.now() - row.sample.sampled_at < 90000
+const fresh = row => row.connectionStatus === 'online' && row.sample && recentResources(row.sample.sampled_at, resourcesNow.value)
 const profileRoot = ref(null)
 const assetNav = computed(() => [
   ['overview', '概览'], ['hardware', '硬件与网络'], ['assets', '采集状态'], ['software', '软件', softwareTotalDisplay.value], ['processes', '进程', softwareInventory.value.process_count ?? processes.value.length],
@@ -670,7 +684,7 @@ function renderTrend() {
 
 const metricPoints = (metrics = {}) => {
   const values = result => new Map((result?.[0]?.values || [])
-    .filter(([, v]) => v != null && Number.isFinite(Number(v)))
+    .filter(([ts, v]) => Number.isFinite(Number(ts)) && v != null && v !== '' && validPercent(Number(v)))
     .map(([ts, value]) => [Number(ts), Number(value)]))
   const cpu = values(metrics.cpu)
   const mem = values(metrics.mem)
@@ -793,25 +807,32 @@ const armUninstall = async row => {
 
 const resourcesNow = ref(Date.now())
 const resourcesFailed = ref(false)
-let resourcesPending = false
+const resourcesPending = ref(false)
 let detailVersion = 0
 
 async function refreshResources() {
   resourcesNow.value = Date.now()
-  if (!drawer.value || document.visibilityState !== 'visible' || resourcesPending) return
+  if (!drawer.value || document.visibilityState !== 'visible' || resourcesPending.value) return
   const id = curHost.agentId, version = detailVersion
-  if (!id || !softwareInventory.value.agent_id) return
-  resourcesPending = true
+  if (!id || (!softwareInventory.value.agent_id && !resourcesFailed.value)) return
+  resourcesPending.value = true
   try {
     const data = await fetchHostOverview(id)
     if (!drawer.value || version !== detailVersion || id !== curHost.agentId) return
-    softwareInventory.value.resources = data.resources
-    softwareInventory.value.hardware = data.hardware
+    if (data?.agent_id !== id) throw new Error('主机标识不一致')
+    // Collection state stays paired with the last full asset list.
+    const inventory = softwareInventory.value
+    for (const key of ['agent_id', 'resources', 'hardware', 'policy_version', 'virus_db_version',
+      'latest_signature_update', 'agent_resource', 'config_integrity']) inventory[key] = data[key]
+    if (Array.isArray(data.samples)) {
+      history = data.samples
+      renderTrend()
+    }
     resourcesFailed.value = false
   } catch {
     if (version === detailVersion) resourcesFailed.value = true
   } finally {
-    resourcesPending = false
+    if (version === detailVersion) resourcesPending.value = false
   }
 }
 let softwareVersion = 0
@@ -838,6 +859,7 @@ const searchSoftware = () => loadSoftwarePage(1)
 
 const openHost = async (row, anchor = 'overview') => {
   const version = ++detailVersion
+  resourcesPending.value = false
   const currentSoftware = ++softwareVersion
   Object.assign(curHost, row)
   curHostGroupId.value = row.groupId ?? null
@@ -868,6 +890,7 @@ const openHost = async (row, anchor = 'overview') => {
   try {
     const data = await fetchHostDetail(row.agentId, { partial:true })
     if (version !== detailVersion || curHost.agentId !== row.agentId) return
+    if (data.detail?.agent_id && data.detail.agent_id !== row.agentId) throw new Error('主机标识不一致')
     failedAssets.value = data.failed
     if (data.failed.length) {
       const labels = assetCategories.filter(([key]) => data.failed.includes(key)).map(([, name]) => name)
@@ -1065,6 +1088,14 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.profile-tools,.peak-disk { display:flex; gap:8px 16px; align-items:center; flex-wrap:wrap; font-size:13px; }
+.profile-tools { margin:0 0 12px; }
+.profile-tools .el-button { margin:0; }
+.profile-tools span,.peak-disk .warning { color:#a24a12; }
+.peak-disk { width:100%; text-align:left; border:1px solid #dce8ed; padding:12px 16px; margin-bottom:14px; border-radius:10px; background:#f6fafb; color:#546c7a; cursor:pointer; overflow-wrap:anywhere; }
+.peak-disk strong,.peak-disk b { color:#125e59; }
+.peak-disk b:last-child { margin-left:auto; }
+.peak-disk:hover { border-color:#188a80; }
 .page-actions .el-icon,.filters .el-icon { margin-right:5px; }
 .filters .el-input { width:260px; }
 .filters .el-select { width:156px; }

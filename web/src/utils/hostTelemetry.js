@@ -7,8 +7,10 @@ export function parseTimestamp(value) {
   return Number.isFinite(date.getTime()) ? date : null
 }
 
+export const validPercent = value => Number.isFinite(value) && value >= 0 && value <= 100
+
 export function percent(value) {
-  return Number.isFinite(value) && value >= 0 && value <= 100 ? Number(value.toFixed(1)) + '%' : '—'
+  return validPercent(value) ? Number(value.toFixed(1)) + '%' : '—'
 }
 
 export function uptime(seconds) {
@@ -25,14 +27,16 @@ export function heartbeatSeries(samples = [], now = Date.now()) {
   const end = Math.floor(now / 60000)
   for (const s of samples) {
     const minute = Math.floor(s.sampled_at / 60000)
-    if (minute > end - 60 && minute <= end) minutes.set(minute, s)
+    if (minute > end - 60 && minute <= end && (!minutes.has(minute) || minutes.get(minute).sampled_at < s.sampled_at)) minutes.set(minute, s)
   }
   const result = { labels: [], cpu: [], mem: [] }
   for (let i = end - 59; i <= end; i++) {
     const s = minutes.get(i)
     result.labels.push(new Date(i * 60000).toTimeString().slice(0, 5))
-    result.cpu.push(s?.cpu_percent ?? null)
-    result.mem.push(s?.mem_percent ?? null)
+    for (const metric of ['cpu', 'mem']) {
+      const value = s?.[metric + '_percent']
+      result[metric].push(validPercent(value) ? value : null)
+    }
   }
   return result
 }
@@ -49,4 +53,21 @@ export function hostInterfaces(hardware, resources) {
 
 export function recentResources(sampledAt, now) {
   return Number.isFinite(sampledAt) && sampledAt > now - 90000 && sampledAt <= now + 30000
+}
+
+// Mounts may refer to the same device. Never add their capacities together.
+export function diskUsage(row) {
+  const total = row?.total_bytes
+  const used = row?.used_bytes
+  if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(used) || used < 0 || used > total) return null
+  return used / total * 100
+}
+
+export function busiestMount(disks) {
+  let peak = null
+  for (const disk of disks) {
+    const usage = diskUsage(disk)
+    if (usage != null && (!peak || usage > peak.usage)) peak = { ...disk, usage }
+  }
+  return peak
 }
