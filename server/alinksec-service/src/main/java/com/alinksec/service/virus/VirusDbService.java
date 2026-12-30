@@ -6,8 +6,6 @@ import com.alinksec.service.library.LibraryProperties;
 import com.alinksec.service.library.SignaturePackage;
 import com.alinksec.service.config.AlinkSecProperties;
 import com.alinksec.service.download.AgentDownloadTokenService;
-import com.alinksec.proto.CmdSignatureUpdate;
-import com.alinksec.proto.Command;
 import com.alinksec.service.command.CommandService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -137,7 +135,7 @@ public class VirusDbService {
 
     /**
      * 心跳版本比对触发更新（docs/05 §1.2）：Agent db_version 落后/未装时下发更新指令。
-     * Agent 幂等（版本一致 ACK DONE），故重复下发无害。
+     * 同一主机已有相同版本和包摘要的在途指令时，复用该指令。
      */
     public void pushIfOutdated(String agentId, String agentDbVersion) {
         Map<String, Object> latest = latestDb();
@@ -153,12 +151,8 @@ public class VirusDbService {
     }
 
     private void dispatchUpdate(String agentId, Map<String, Object> db) {
-        commandService.dispatch(agentId, Command.newBuilder()
-                .setSignatureUpdate(CmdSignatureUpdate.newBuilder()
-                        .setDbVersion((String) db.get("db_version"))
-                        .setDownloadUrl(downloadUrl(agentId, (String) db.get("package_key")))
-                        .setSha256((String) db.get("sha256"))),
-                null);
+        commandService.dispatchSignatureUpdate(agentId, (String) db.get("db_version"), (String) db.get("sha256"),
+                () -> downloadUrl(agentId, (String) db.get("package_key")));
     }
 
     private Map<String, Object> latestDb() {

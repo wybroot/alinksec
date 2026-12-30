@@ -613,7 +613,8 @@ try {
       const state = url.searchParams.get('state'), page = Number(url.searchParams.get('page'))
       const rows = Array.from({ length: 21 }, (_, i) => ({
         agent_id: 'test-agent-' + i, hostname: 'first-host-' + i, ip: '192.0.2.' + (i + 1),
-        virus_db_version: i ? 'older' : '', sync_state: i ? 'different' : 'missing', update_status: 4,
+        virus_db_version: i ? 'older' : '', sync_state: i ? 'different' : 'missing',
+        update_status: i === 1 ? 5 : 4, update_busy: i === 1 ? 1 : 0,
       })).filter(row => (state === 'attention' || state === row.sync_state) && row.hostname.includes(url.searchParams.get('keyword')))
       return ok({ total: rows.length, list: rows.slice((page - 1) * 20, page * 20), version: 'sig-20261219', usable: true })
     }
@@ -1305,7 +1306,7 @@ try {
   await expect(page.getByText('系统与基线标准覆盖矩阵')).toBeVisible()
   await page.getByRole('button', { name: '核查纳管主机系统覆盖', exact: true }).click()
   await expect(page.getByText('Rocky Linux 9.4')).toBeVisible()
-  await expect(page.getByText('无匹配模板（需导入适用候选包）')).toBeVisible()
+  await expect(page.getByText('暂无匹配的已发布模板')).toBeVisible()
   await expect(page.getByText('每台 25 项可核查')).toBeVisible()
   await page.getByText('仅看未匹配系统').click()
   await expect(page.locator('.matrix-row')).toHaveCount(1)
@@ -1328,6 +1329,12 @@ try {
   await catalog.locator('summary').filter({ hasText: '4 项可核查' }).click()
   await expect(catalog).toContainText('非完整合规基线')
   await expect(catalog.getByText(/ICMP 广播回显忽略参数/)).toBeVisible()
+  await expect(catalog.locator('section')).toHaveCount(3)
+  await catalog.locator('summary').filter({ hasText: '6 项可核查' }).click()
+  await expect(catalog.getByText(/UID 0 账户恰好为 root/)).toBeVisible()
+  await expect(catalog.getByText('/etc/shadow 属主和属组为 0，权限上限 0000')).toBeVisible()
+  await catalog.locator('summary').filter({ hasText: '3 项可核查' }).click()
+  await expect(catalog.getByText('/var/log/wtmp 属主为 0，属组为 utmp，权限上限 0664')).toBeVisible()
   checks.push('baseline-catalog-centos7')
 
   // 7. REV-025: Baseline upstreams rotated trust config reports 信任配置已变更 instead of 有效
@@ -1402,6 +1409,7 @@ try {
   await expect(sync.locator('article')).toHaveCount(20)
   await expect(sync.locator('article').first()).toContainText('未报版本')
   await expect(sync.locator('article').first()).toContainText('已完成')
+  await expect(sync.locator('article').nth(1)).toContainText('当时已有更新在执行')
   await sync.locator('.btn-next').click()
   await expect(sync.locator('article')).toHaveCount(1)
   await expect(sync).toContainText('first-host-20')

@@ -450,6 +450,52 @@ class CommandReliabilityIntegrationTest {
         assertEquals(2, jdbc.queryForObject("SELECT status FROM t_fix_record WHERE task_id = ?", Integer.class, inFlightTask));
     }
 
+    @Test void concurrentSignatureTriggersShareOneCommandUntilTerminalOrAbandoned() throws Exception {
+        var sender = new RecordingSender(false);
+        var commands = commandService(sender);
+        String version = prefix + "-release", sha = "a".repeat(64);
+        createdDbVersions.add(version);
+        jdbc.update("INSERT INTO t_virus_db(db_version,package_key,sha256,hash_count,rule_count) VALUES(?,?,?,1,0)",
+                version, version + ".zip", sha);
+        var issued = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.function.Supplier<String> url = () -> "https://console.example/db?token=" + issued.incrementAndGet();
+        var start = new CountDownLatch(1);
+        java.util.concurrent.Callable<String> trigger = () -> {
+            start.await();
+            return tx.execute(s -> commands.dispatchSignatureUpdate(agentId, version, sha, url));
+        };
+        String first;
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var publication = executor.submit(trigger);
+            var heartbeat = executor.submit(trigger);
+            start.countDown();
+            first = publication.get(10, TimeUnit.SECONDS);
+            assertEquals(first, heartbeat.get(10, TimeUnit.SECONDS));
+        }
+        for (int i = 0; i < 100 && sender.sent.isEmpty(); i++) Thread.sleep(20);
+        assertEquals(1, sender.sent.size());
+        assertEquals(first, trigger.call());
+        for (int status : List.of(2, 3)) {
+            jdbc.update("UPDATE t_command SET status=?,acked_at=CURRENT_TIMESTAMP WHERE cmd_id=?", status, first);
+            assertEquals(first, trigger.call());
+        }
+        assertEquals(1, issued.get());
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM t_command WHERE agent_id=? AND type='signature_update'",
+                Integer.class, agentId));
+        jdbc.update("UPDATE t_command SET acked_at=? WHERE cmd_id=?", dialect.timestampBefore(java.time.Duration.ofMinutes(20)), first);
+        tx.executeWithoutResult(s -> {
+            String retry = commands.dispatchSignatureUpdate(agentId, version, sha, url);
+            assertNotEquals(first, retry);
+            assertEquals(retry, commands.dispatchSignatureUpdate(agentId, version, sha, url));
+            jdbc.update("UPDATE t_command SET status=5 WHERE cmd_id=?", retry);
+            String next = commands.dispatchSignatureUpdate(agentId, version, sha, url);
+            assertNotEquals(retry, next);
+            assertNotEquals(next, commands.dispatchSignatureUpdate(agentId, version, "b".repeat(64), url));
+            assertNotEquals(next, commands.dispatchSignatureUpdate(agentId, version + "-new", sha, url));
+            s.setRollbackOnly();
+        });
+    }
+
     @Test void serverRetriesRefreshVolatileDeliveryFieldsWhileKeepingCommandIdentityStable() throws Exception {
         var sender = new RecordingSender(false);
         var commands = commandService(sender);

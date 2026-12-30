@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "name": "ALinkSec CentOS 7 audit and login log metadata checks",
+    "version": "1",
+    "url": "https://github.com/wybroot/alinksec/blob/main/deploy/baseline/centos7-log-metadata-definitions.json"
+  },
+  "platforms": {
+    "linux": {
+      "code": "ALINKSEC-CENTOS7-LOG-METADATA",
+      "name": "CentOS 7 审计与登录日志权限参考核查",
+      "standard": "ALinkSec 基础核查（非完整合规基线）",
+      "product": "CentOS 7 · 需 /var/log/audit 目录、btmp 和 wtmp 文件、本地 utmp 组及 procfs",
+      "osType": 1,
+      "osVersionPattern": "^[Cc][Ee][Nn][Tt][Oo][Ss] 7(\\.[0-9]+){0,2}$",
+      "version": "1",
+      "items": [
+        {
+          "code": "ALINKSEC-CENTOS7-LOG-METADATA-001",
+          "ruleId": "ALINKSEC-CENTOS7-LOG-METADATA-001",
+          "name": "/var/log/audit 属主为 0，属组为 0，权限上限 0700",
+          "category": "安全审计",
+          "severity": 2,
+          "check": {
+            "type": "linux_log_metadata",
+            "target": "/var/log/audit",
+            "operator": "subset",
+            "perm": "0700",
+            "owner": "0",
+            "group": "0",
+            "timeout_ms": 5000
+          },
+          "remediation": "仅核对固定路径的当前元数据，不读取日志内容。请确认实际日志路径、服务状态及轮转策略。路径缺失、链接、类型错误、ACL 无法确认或存在扩展 ACL 时记为执行异常。权限超出上限或属主属组不符时记为不通过，不提供自动修复。"
+        },
+        {
+          "code": "ALINKSEC-CENTOS7-LOG-METADATA-002",
+          "ruleId": "ALINKSEC-CENTOS7-LOG-METADATA-002",
+          "name": "/var/log/btmp 属主为 0，属组为 utmp，权限上限 0660",
+          "category": "安全审计",
+          "severity": 2,
+          "check": {
+            "type": "linux_log_metadata",
+            "target": "/var/log/btmp",
+            "operator": "subset",
+            "perm": "0660",
+            "owner": "0",
+            "group": "utmp",
+            "timeout_ms": 5000
+          },
+          "remediation": "仅核对固定路径的当前元数据，不读取日志内容。请确认实际日志路径、服务状态及轮转策略。路径缺失、链接、类型错误、ACL 无法确认或存在扩展 ACL 时记为执行异常。权限超出上限或属主属组不符时记为不通过，不提供自动修复。"
+        },
+        {
+          "code": "ALINKSEC-CENTOS7-LOG-METADATA-003",
+          "ruleId": "ALINKSEC-CENTOS7-LOG-METADATA-003",
+          "name": "/var/log/wtmp 属主为 0，属组为 utmp，权限上限 0664",
+          "category": "安全审计",
+          "severity": 1,
+          "check": {
+            "type": "linux_log_metadata",
+            "target": "/var/log/wtmp",
+            "operator": "subset",
+            "perm": "0664",
+            "owner": "0",
+            "group": "utmp",
+            "timeout_ms": 5000
+          },
+          "remediation": "仅核对固定路径的当前元数据，不读取日志内容。请确认实际日志路径、服务状态及轮转策略。路径缺失、链接、类型错误、ACL 无法确认或存在扩展 ACL 时记为执行异常。权限超出上限或属主属组不符时记为不通过，不提供自动修复。"
+        }
+      ],
+      "unsupported": []
+    }
+  }
+}

@@ -2,6 +2,7 @@ package com.alinksec.service.command;
 
 import com.alinksec.proto.Command;
 import com.alinksec.proto.CmdPolicySync;
+import com.alinksec.proto.CmdSignatureUpdate;
 import com.alinksec.proto.CmdVulnFix;
 import com.alinksec.proto.FixItem;
 import com.alinksec.proto.RptAck;
@@ -221,6 +222,26 @@ public class CommandService {
         );
         activeBatch.set(batch);
         return batch;
+    }
+
+    /** Publication, scheduled delivery and heartbeat can race before the next version report. */
+    @Transactional
+    public String dispatchSignatureUpdate(String agentId, String version, String sha256, Supplier<String> downloadUrl) {
+        for (var row : repository.activeSignatureUpdates(agentId)) {
+            Command existing;
+            try {
+                existing = rebuild(row);
+            } catch (IllegalStateException | IllegalArgumentException invalid) {
+                // A corrupt historical payload cannot prove a matching delivery.
+                continue;
+            }
+            var update = existing.getSignatureUpdate();
+            if (existing.hasSignatureUpdate() && version.equals(update.getDbVersion()) && sha256.equals(update.getSha256())) {
+                return existing.getCmdId();
+            }
+        }
+        return dispatch(agentId, Command.newBuilder().setSignatureUpdate(CmdSignatureUpdate.newBuilder()
+                .setDbVersion(version).setSha256(sha256).setDownloadUrl(downloadUrl.get())), null);
     }
 
     /**

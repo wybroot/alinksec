@@ -29,6 +29,40 @@ class BaselinePackageToolsTest(unittest.TestCase):
             self.assertFalse(any("fix_spec" in item for item in document["items"]))
             self.assertEqual(hashlib.sha256(self.definitions.read_bytes()).hexdigest(), document["source"]["sha256"])
 
+    def test_centos7_candidates_are_reproducible_read_only_and_independent(self):
+        root = ROOT / "deploy/baseline"
+        codes, checks = set(), {}
+        for name, count in (("centos7", 4), ("centos7-identity", 6), ("centos7-log-metadata", 3)):
+            definitions = root / f"{name}-definitions.json"
+            package = BUILDER.build(definitions, "linux")
+            self.assertEqual(package, json.loads((root / "packages" / name / "linux-baseline.json").read_text()))
+            self.assertEqual(hashlib.sha256(definitions.read_bytes()).hexdigest(), package["source"]["sha256"])
+            self.assertEqual(1, package["osType"])
+            self.assertRegex("CentOS 7.9.2009", package["osVersionPattern"])
+            self.assertNotRegex("CentOS 8", package["osVersionPattern"])
+            self.assertEqual(count, len(package["items"]))
+            for item in package["items"]:
+                self.assertNotIn("fix_spec", item)
+                self.assertEqual(item["code"], item["ruleId"])
+                self.assertNotIn(item["code"], codes)
+                codes.add(item["code"])
+                check = item["check"]
+                if name == "centos7":
+                    continue
+                self.assertNotIn("cmd", check)
+                if check["type"] == "local_accounts":
+                    checks[check["option"]] = check["expected"]
+                else:
+                    self.assertEqual(("subset", "0"), (check["operator"], check["owner"]))
+                    checks[check["target"]] = (check["perm"], check["group"])
+        self.assertEqual({
+            "empty_password": "0", "uid0_accounts": "root",
+            "/etc/passwd": ("0644", "0"), "/etc/group": ("0644", "0"),
+            "/etc/shadow": ("0000", "0"), "/etc/gshadow": ("0000", "0"),
+            "/var/log/audit": ("0700", "0"), "/var/log/btmp": ("0660", "utmp"),
+            "/var/log/wtmp": ("0664", "utmp"),
+        }, checks)
+
     def test_review_accounts_for_every_legacy_rule_without_silent_coverage(self):
         definitions = ROOT / "deploy/baseline/reviewed-linux-definitions.json"
         review = json.loads(definitions.read_text())["review"]["rules"]

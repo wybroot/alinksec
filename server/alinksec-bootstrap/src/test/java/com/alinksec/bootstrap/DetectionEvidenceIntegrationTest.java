@@ -76,6 +76,12 @@ class DetectionEvidenceIntegrationTest {
             assertEquals("different", row.get("sync_state"));
             assertEquals(4, ((Number) row.get("update_status")).intValue());
             assertFalse(row.containsKey("payload"));
+            assertEquals(0, ((Number) row.get("update_busy")).intValue());
+            jdbc.update("UPDATE t_command SET status=5,result=? WHERE cmd_id=?",
+                    JsonUtils.write(Map.of("code", 2, "message", "特征库更新进行中")), cmd);
+            var busy = (Map<?,?>) ((List<?>) query.signatureHosts("all", b, 1, 10).get("list")).get(0);
+            assertEquals(1, ((Number) busy.get("update_busy")).intValue());
+            assertFalse(busy.containsKey("result"));
             assertEquals(1, ((List<?>) query.signatureHosts("synced", a, 1, 10).get("list")).size());
             assertEquals(1, ((List<?>) query.signatureHosts("all", needle, 2, 1).get("list")).size());
             assertEquals(List.of(), query.signatureHosts("all", needle, 3, 1).get("list"));

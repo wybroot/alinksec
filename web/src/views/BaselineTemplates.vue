@@ -14,10 +14,10 @@
     <div v-if="admin" class="panel import-panel">
       <label>自定义候选模板包 <input type="file" accept=".json,application/json" @change="file = $event.target.files[0]" /></label>
       <el-button type="primary" :disabled="!file" :loading="busy" @click="importFile(file)">导入候选版本</el-button>
-      <p>也可从随版模板目录选择。CentOS 7 基础包只观察 4 项内核参数，不能作为完整等保结论。</p>
+      <p>随版目录中的 CentOS 7 只读检查分为内核参数 4 项、本地账户与身份文件 6 项、日志权限 3 项。请按主机环境分别审核。</p>
     </div>
     <div class="panel"><h3>已发布模板 · 系统覆盖</h3>
-      <el-table :data="templates" stripe empty-text="尚无已发布模板，请导入并审核相应系统的模板包">
+      <el-table :data="templates" stripe empty-text="尚无已发布模板，请在下方查看候选版本或从随版目录导入">
         <el-table-column prop="name" label="模板" min-width="230" />
         <el-table-column label="系统" width="100"><template #default="{ row }">{{ os(row.os_type) }}</template></el-table-column>
         <el-table-column prop="version" label="版本" width="90" />
@@ -49,8 +49,8 @@
               <small>{{ row.matched_templates.join('、') }}</small>
             </div>
             <div v-else class="matrix-gap">
-              <strong>无匹配模板（需导入适用候选包）</strong>
-              <small>{{ row.version_reported === false ? '请先核对 Agent 的系统版本上报' : '请核对适用范围，导入后还需审核、测试和发布' }}</small>
+              <strong>暂无匹配的已发布模板</strong>
+              <small>{{ row.version_reported === false ? '请先核对 Agent 的系统版本上报' : '请先查看候选与历史版本，核对适用范围和审核进度' }}</small>
             </div>
             <el-button v-if="row.coverage_status !== 'covered'" link type="primary" @click="openCatalog(row.os_type)">查看同系统目录</el-button>
           </section>

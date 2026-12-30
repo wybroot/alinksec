@@ -153,13 +153,18 @@ public class VirusQueryService {
                 filtered AS (SELECT * FROM hosts WHERE %s),
                 paged AS (SELECT * FROM filtered ORDER BY agent_id LIMIT ? OFFSET ?)
                 SELECT summary.total, d.db_version AS target_version, d.features, p.*,
-                       c.status AS update_status, c.created_at AS update_created_at, c.finished_at AS update_finished_at
+                       c.status AS update_status, c.created_at AS update_created_at, c.finished_at AS update_finished_at,
+                       CASE WHEN %s THEN 0
+                            WHEN c.status=5 AND CAST(%s AS TEXT)='2' AND %s='特征库更新进行中'
+                            THEN 1 ELSE 0 END AS update_busy
                 FROM (SELECT count(*) AS total FROM filtered) summary
                 LEFT JOIN latest d ON TRUE LEFT JOIN paged p ON TRUE
                 LEFT JOIN t_command c ON c.id=(SELECT max(u.id) FROM t_command u
                                                WHERE u.agent_id=p.agent_id AND u.type='signature_update')
                 ORDER BY p.agent_id
-                """.formatted(condition), args.toArray());
+                """.formatted(condition, database.isSqlite() ? "NOT json_valid(c.result)" : "FALSE",
+                        database.jsonTextValue("c.result", "code"),
+                        database.jsonTextValue("c.result", "message")), args.toArray());
         var first = rows.get(0);
         Map<String, Object> result = new HashMap<>();
         result.put("total", first.get("total"));
