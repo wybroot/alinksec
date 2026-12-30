@@ -3,11 +3,11 @@
     <div class="ops-toolbar">
       <div>
         <h3>平台运维健康与自监控</h3>
-        <p class="hint">实时核查数据库、磁盘容量、队列积压、审计落库、引擎就绪与备份状态；平台失联依赖宿主机独立看门狗从外部告警。</p>
+        <p class="hint">当前页可见时每 30 秒读取状态。手动巡检会同步更新告警。</p>
       </div>
       <div class="ops-actions">
-        <el-button :loading="loading" :disabled="checking" @click="refresh">刷新状态</el-button>
-        <el-button type="primary" :loading="checking" :disabled="loading" @click="runCheckNow">立即巡检并更新告警</el-button>
+        <el-button :loading="loading" :disabled="checking || retentionRunning" @click="refresh()">刷新状态</el-button>
+        <el-button type="primary" :loading="checking" :disabled="loading || retentionRunning" @click="refresh(true)">立即巡检并更新告警</el-button>
       </div>
     </div>
 
@@ -16,9 +16,9 @@
 
     <template v-if="data">
       <el-alert
-        :title="overallTitle(data.overall)"
-        :description="`最近巡检：${fmtTime(data.checkedAt)} · 运行模式：${data.mode === 'cluster' ? '多副本集群' : '单实例'}`"
-        :type="overallAlertType(data.overall)"
+        :title="error ? '刷新失败，以下为上次成功读取的快照' : overallTitle(data.overall)"
+        :description="`状态采样：${fmtTime(data.checkedAt)} · 运行模式：${data.mode === 'cluster' ? '多副本集群' : '单实例'}`"
+        :type="error ? 'warning' : overallAlertType(data.overall)"
         :closable="false"
         show-icon
         style="margin-bottom:12px"
@@ -27,12 +27,25 @@
         v-if="data.externalWatchdogRequired"
         type="info"
         :closable="false"
-        title="独立外部发现边界"
-        description="当平台进程退出、端口不可达或数据库完全宕机时，应用内部无法发送告警；请在宿主机部署并启用 deploy/health_watchdog.py（systemd: alinksec-watchdog.timer）以独立通道外发故障/恢复通知与死人开关心跳。"
+        title="平台失联告警"
+        description="平台失联时内部告警可能无法送达。请在宿主机启用独立监控 alinksec-watchdog.timer，核对外部通知通道。"
         style="margin-bottom:16px"
       />
 
-      <el-table :data="rows" stripe size="small" empty-text="暂无检查项">
+      <div class="check-summary" aria-label="组件检查筛选">
+        <button v-for="filter in filters" :key="filter.key" type="button" :aria-pressed="filter.key === selected"
+          @click="selected = filter.key"><span>{{ filter.label }}</span><b>{{ filter.count }}</b></button>
+      </div>
+      <div v-if="compact" class="check-cards">
+        <p v-if="!visibleRows.length">当前条件下没有检查项</p>
+        <article v-for="row in visibleRows" :key="row.title">
+          <header><strong>{{ row.title }}</strong><el-tag size="small" :type="tagType(row.status)">{{ statusLabel(row.status) }}</el-tag></header>
+          <p>{{ row.summary }}</p>
+          <small v-if="row.reason">{{ row.reason }}</small>
+          <p v-if="row.runbook && row.runbook !== '—'">{{ row.runbook }}</p>
+        </article>
+      </div>
+      <el-table v-else :data="visibleRows" stripe size="small" empty-text="当前条件下没有检查项">
         <el-table-column prop="title" label="检查域" min-width="150" />
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
@@ -240,8 +253,8 @@
             <p class="hint">覆盖审计、告警、原始日志、指令、历史任务、报表快照、取证与临时物料；引用保护对象不会被误删，归档失败不删库。</p>
           </div>
           <div class="ops-actions">
-            <el-button size="small" :loading="retentionRunning" @click="runRetention(true)">试算清理 (Dry-Run)</el-button>
-            <el-button size="small" type="warning" :loading="retentionRunning" @click="runRetention(false)">立即执行归档清理</el-button>
+            <el-button size="small" :loading="retentionRunning" :disabled="loading || checking || !!error" @click="runRetention(true)">试算清理 (Dry-Run)</el-button>
+            <el-button size="small" type="warning" :loading="retentionRunning" :disabled="loading || checking || !!error" @click="runRetention(false)">立即执行归档清理</el-button>
           </div>
         </div>
 
@@ -306,11 +319,15 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { fetchOpsDispatchStatus, fetchOpsHealth, fetchOpsRetention, triggerOpsHealthCheck, triggerOpsRetentionRun } from '../api'
 
+const props = defineProps({ active: { type: Boolean, default: true } })
+const viewport = window.matchMedia('(max-width: 760px)')
+const compact = ref(viewport.matches)
+const updateViewport = () => { compact.value = viewport.matches }
 const router = useRouter()
 const locateHost = row => {
   const kw = row?.hostname || row?.ip || row?.agentId || ''
@@ -328,12 +345,22 @@ const dispatchError = ref('')
 const retentionError = ref('')
 let alive = true
 
+const selected = ref('all')
 const rows = computed(() => {
   const checks = data.value?.checks || {}
-  return ['database', 'disk', 'queue', 'audit', 'engines', 'certificates', 'backup', 'retention']
-    .map(key => checks[key])
-    .filter(Boolean)
+  const order = ['database', 'disk', 'queue', 'audit', 'engines', 'certificates', 'backup', 'retention']
+  const keys = new Set([...order, ...Object.keys(checks)])
+  return [...keys].map(key => checks[key]).filter(Boolean)
 })
+const matches = (row, key) => {
+  if (key === 'all') return true
+  if (key === 'attention') return !['ok', 'external'].includes(row.status)
+  return row.status === key
+}
+const filters = computed(() => [
+  ['all', '全部检查'], ['attention', '需关注'], ['ok', '正常'], ['external', '外部接管'],
+].map(([key, label]) => ({ key, label, count: rows.value.filter(row => matches(row, key)).length })))
+const visibleRows = computed(() => rows.value.filter(row => matches(row, selected.value)))
 const optionalEngines = computed(() => Array.isArray(data.value?.optionalEngines) ? data.value.optionalEngines : [])
 const latencyTelemetry = computed(() => Array.isArray(data.value?.latencyTelemetry) ? data.value.latencyTelemetry : [])
 const assetFreshness = computed(() => Array.isArray(data.value?.assetFreshness) ? data.value.assetFreshness : [])
@@ -388,7 +415,7 @@ const priorityLabel = p => {
 
 const overallTitle = status => ({
   ok: '平台运维健康正常',
-  degraded: '平台存在降级项（已触发或待触发中危告警）',
+  degraded: '平台存在降级项，请查看需关注的检查',
   critical: '平台存在严重异常（请立即排查）'
 }[status] || '平台状态未知')
 
@@ -425,7 +452,10 @@ async function refreshDispatch() {
     const res = await fetchOpsDispatchStatus()
     if (alive) dispatchData.value = res
   } catch (e) {
-    if (alive) dispatchError.value = e?.message || '读取指令调度状态失败'
+    if (alive) {
+      dispatchData.value = null
+      dispatchError.value = e?.message || '读取指令调度状态失败'
+    }
   }
 }
 
@@ -435,7 +465,10 @@ async function refreshRetention() {
     const res = await fetchOpsRetention()
     if (alive) retentionData.value = res
   } catch (e) {
-    if (alive) retentionError.value = e?.message || '读取数据保留状态失败'
+    if (alive) {
+      retentionData.value = null
+      retentionError.value = e?.message || '读取数据保留状态失败'
+    }
   }
 }
 
@@ -455,42 +488,54 @@ async function runRetention(dryRun) {
   }
 }
 
-async function refresh() {
-  loading.value = true
-  error.value = ''
+async function refresh(notify = false) {
+  if (loading.value || checking.value || retentionRunning.value) return
+  const pending = notify ? checking : loading
+  pending.value = true
   try {
-    const res = await fetchOpsHealth()
-    if (alive) data.value = res
+    const res = await (notify ? triggerOpsHealthCheck() : fetchOpsHealth())
+    if (!alive) return
+    if (!res?.checkedAt || !Object.keys(res.checks || {}).length) throw new Error('平台健康数据不完整')
+    data.value = res
+    error.value = ''
+    if (notify) ElMessage.success('已完成平台巡检')
     await Promise.all([refreshDispatch(), refreshRetention()])
   } catch (e) {
     if (alive) error.value = e?.message || '读取平台健康状态失败'
   } finally {
-    if (alive) loading.value = false
+    pending.value = false
   }
 }
 
-async function runCheckNow() {
-  checking.value = true
-  error.value = ''
-  try {
-    const res = await triggerOpsHealthCheck()
-    if (alive) {
-      data.value = res
-      ElMessage.success('已完成巡检并同步告警状态')
-    }
-    await Promise.all([refreshDispatch(), refreshRetention()])
-  } catch (e) {
-    if (alive) error.value = e?.message || '触发巡检失败'
-  } finally {
-    if (alive) checking.value = false
-  }
+function refreshVisible() {
+  if (props.active && document.visibilityState === 'visible') refresh()
 }
 
-onMounted(refresh)
-onBeforeUnmount(() => { alive = false })
+let timer
+watch(() => props.active, refreshVisible)
+onMounted(() => {
+  viewport.addEventListener('change', updateViewport)
+  document.addEventListener('visibilitychange', refreshVisible)
+  timer = setInterval(refreshVisible, 30000)
+  refreshVisible()
+})
+onBeforeUnmount(() => {
+  alive = false
+  clearInterval(timer)
+  viewport.removeEventListener('change', updateViewport)
+  document.removeEventListener('visibilitychange', refreshVisible)
+})
 </script>
 
 <style scoped>
+.check-summary { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin:16px 0; }
+.check-summary button { display:flex; align-items:center; justify-content:space-between; background:#f5f8fa; color:#466270; cursor:pointer; font-size:13px; padding:10px 14px; border-radius:9px; border:1px solid #e0e9ee; }
+.check-summary button[aria-pressed=true] { border-color:#128776; color:#076558; background:#eaf8f5; }
+.check-summary b { font-size:20px; }
+.check-cards article { border-bottom:1px solid #e0e9ee; padding:12px 0; font-size:13px; overflow-wrap:anywhere; }
+.check-cards header { display:flex; gap:8px; justify-content:space-between; }
+.check-cards p { margin:6px 0; line-height:1.6; color:#435768; }
+@media(max-width:760px) { .check-summary { grid-template-columns:repeat(2,minmax(0,1fr)); } .ops-actions .el-button { margin:0; } }
 .ops-health-panel { min-width: 0; }
 .ops-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; flex-wrap: wrap; }
 .ops-actions { display: flex; gap: 8px; flex-wrap: wrap; }

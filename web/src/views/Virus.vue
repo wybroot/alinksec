@@ -40,17 +40,24 @@
       </div>
     </div>
     <div class="panel task-panel">
-      <el-tabs v-model="tab" @tab-change="onTabChange">
+      <el-tabs v-model="tab">
         <el-tab-pane label="检出处置" name="findings">
+          <div v-if="activeHost" class="host-filter">
+            <span>仅查看主机 <strong>{{ activeHost }}</strong> 的全部任务和其他来源检出，顶部统计仍为全平台。</span>
+            <el-button link type="primary" @click="filterHost('')">查看全部主机</el-button>
+          </div>
           <div class="toolbar">
-            <el-select v-model="statusFilter" placeholder="处置状态" clearable style="width:130px" @change="onStatusFilterChange">
+            <el-input v-model="findingHost" placeholder="完整 Agent ID" style="width:205px" clearable @keyup.enter="filterHost(findingHost)" @clear="filterHost('')" />
+            <el-button @click="filterHost(findingHost)">筛选主机</el-button>
+            <el-select v-model="statusFilter" placeholder="处置状态" clearable style="width:130px" @change="showHostFindings">
               <el-option label="待处置" value="0" /><el-option label="已隔离" value="1" /><el-option label="已删除" value="2" /><el-option label="已恢复" value="3" /></el-select>
             <div class="spacer"></div>
             <el-button v-if="canWrite" type="danger" plain :disabled="!canBatch('todo')" @click="act(selIds(), 'quarantine')">批量隔离（{{ selFindings.length }}）</el-button>
             <el-button v-if="canWrite" type="danger" plain :disabled="!canBatch('todo')" @click="act(selIds(), 'delete')">批量删除</el-button>
             <el-button v-if="canWrite" plain :disabled="!selFindings.length || selFindings.length > 32 || selFindings.some(f => f.pending)" @click="act(selIds(), 'whitelist')">批量加白</el-button>
           </div>
-          <el-table :data="findings" empty-text="当前条件下暂无检出记录" stripe @selection-change="s => selFindings = s">
+          <el-alert v-if="loadError" title="无法确认当前条件下的检出记录，请刷新概况重试" type="warning" :closable="false" />
+          <el-table v-else v-loading="findingsLoading" :data="findings" empty-text="当前条件下暂无检出记录" stripe @selection-change="s => selFindings = s">
             <el-table-column type="selection" width="42" />
             <el-table-column label="文件路径" min-width="230">
               <template #default="{ row }">
@@ -66,7 +73,13 @@
             <el-table-column label="级别" width="80">
               <template #default="{ row }"><el-tag size="small" :type="sevType(row.sev)" :effect="row.sev === 'critical' ? 'dark' : 'light'">{{ sevLabel(row.sev) }}</el-tag></template>
             </el-table-column>
-            <el-table-column prop="host" label="主机" width="130" />
+            <el-table-column label="主机 / 任务" min-width="150">
+              <template #default="{ row }">
+                <el-button link type="primary" @click="filterHost(row.agentId)">{{ row.host }}</el-button>
+                <div class="digest" v-if="row.host !== row.agentId">{{ row.agentId }}</div>
+                <div v-if="row.taskId" class="digest">任务 #{{ row.taskId }}</div>
+              </template>
+            </el-table-column>
             <el-table-column label="状态" width="180">
               <template #default="{ row }">
                 <el-tag size="small" :type="statusTag(row.status).type" effect="plain">{{ statusTag(row.status).label }}</el-tag>
@@ -98,9 +111,15 @@
         </el-tab-pane>
 
         <el-tab-pane label="扫描任务" name="tasks">
-          <el-table :data="tasks" empty-text="尚无扫描任务" stripe>
+          <div class="toolbar">
+            <span class="coverage-note">执行中的任务每 5 秒刷新。请打开逐主机证据核对未覆盖范围。</span>
+            <div class="spacer"></div><el-button :loading="tasksLoading" @click="loadTasks">刷新任务</el-button>
+          </div>
+          <el-table v-if="!tabError" v-loading="tasksLoading" :data="tasks" empty-text="尚无扫描任务" stripe>
             <el-table-column prop="taskNo" label="任务号" width="180"><template #default="{ row }"><span class="mono">{{ row.taskNo }}</span></template></el-table-column>
-            <el-table-column prop="name" label="任务名" min-width="160" />
+            <el-table-column label="任务名" min-width="160">
+              <template #default="{ row }">{{ row.name }}<div class="digest">任务 #{{ row.id }}</div></template>
+            </el-table-column>
             <el-table-column label="引擎" width="100"><template #default="{ row }">{{ engineLabel(row.engine) }}</template></el-table-column>
             <el-table-column label="模式" width="90">
               <template #default="{ row }">
@@ -161,6 +180,7 @@
   <!-- 发起扫描对话框 -->
   <el-dialog v-model="scanDlg" :title="'发起' + modeLabel(scanForm.mode) + '扫描'" width="min(560px, calc(100vw - 24px))">
     <el-form label-width="96px">
+      <el-form-item label="任务名称"><el-input v-model.trim="scanForm.name" maxlength="128" show-word-limit placeholder="选填，便于追踪扫描结果" /></el-form-item>
       <el-form-item label="扫描引擎"><el-select v-model="scanForm.engine" @change="changeEngine" style="width:100%"><el-option label="内置特征库" value="builtin" /><el-option label="ClamAV" value="clamav" /><el-option label="原生 YARA" value="yara" /></el-select></el-form-item>
       <el-alert v-if="scanForm.engine === 'builtin' && !db.usable" :closable="false" type="warning" title="无可用内置特征或读取失败，请先核对特征库，或切换到已就绪的独立引擎。" />
       <p v-if="scanForm.engine === 'yara'" class="coverage-note">仅可选择原生 YARA 就绪的主机；单文件最多 20 MiB，不解包压缩内容。任务固定每台主机的原生版本及规则源码 SHA256，提交时重新检查状态。</p>
@@ -214,16 +234,31 @@
     </template>
   </el-dialog>
 
-  <el-dialog v-model="detail.visible" :title="detail.kind === 'evidence' ? '逐主机扫描证据' : '文件处置历史'" width="min(860px, calc(100vw - 24px))">
+  <el-dialog v-model="detail.visible" @close="detail.serial++" :title="detail.kind === 'evidence' ? '逐主机扫描证据' : '文件处置历史'" width="min(860px, calc(100vw - 24px))">
+    <div class="toolbar receipt-toolbar">
+      <strong v-if="detail.task">#{{ detail.id }} · {{ detail.task.name }}</strong>
+      <span v-else>检出记录 #{{ detail.id }}</span>
+      <el-button :loading="detail.loading" @click="refreshDetail">刷新回执</el-button>
+    </div>
+    <p v-if="detail.task" class="coverage-note">{{ detail.task.budget }}</p>
     <el-alert v-if="detail.error" :title="detail.error" type="error" :closable="false" />
-    <p v-if="detail.loading">正在读取证据…</p>
+    <p v-else-if="detail.loading && !detail.rows.length">正在读取证据…</p>
     <template v-else-if="detail.kind === 'evidence'">
       <p class="coverage-note">完成仅表示声明范围内的扫描结束。未检查、读取错误和预算限制请逐项核对；迟到回报保留原任务状态。</p>
-      <div v-for="item in detail.rows" :key="item.agent_id" class="evidence-item">
+      <div v-if="detail.rows.length" class="toolbar receipt-toolbar">
+        <el-input v-model="evidenceHost" placeholder="按 Agent ID 搜索回执" clearable style="width:205px" />
+        <el-checkbox v-model="attentionOnly">仅未完成或迟到</el-checkbox>
+        <span>已显示 {{ visibleEvidence.length }} / {{ detail.rows.length }} 台</span>
+      </div>
+      <p v-if="detail.rows.length && !visibleEvidence.length">没有符合条件的回执</p>
+      <div v-for="item in visibleEvidence" :key="item.agent_id" class="evidence-item">
         <strong>{{ item.agent_id }}</strong> · {{ evidenceLabel(item.state) }} <el-tag v-if="Number(item.late) === 1" size="small" type="warning">迟到证据</el-tag>
+        <el-button v-if="item.agent_id" link type="primary" @click="filterHost(item.agent_id)">查看该主机全部检出</el-button>
+        <p class="digest">回报时间 {{ fmt(item.received_at) }}</p>
         <p class="digest">固定版本：{{ item.expected_engine_version || '旧任务未记录' }}</p>
         <template v-if="item.evidence && typeof item.evidence === 'object'">
-          <p>已扫描 {{ item.evidence.files_scanned || 0 }}，跳过 {{ item.evidence.files_skipped || 0 }}，失败 {{ item.evidence.files_failed || 0 }}；读取 {{ item.evidence.bytes_read || 0 }} 字节。</p>
+          <p>已扫描 {{ item.evidence.files_scanned ?? '—' }}，跳过 {{ item.evidence.files_skipped ?? '—' }}，失败 {{ item.evidence.files_failed ?? '—' }}；读取 {{ item.evidence.bytes_read ?? '—' }} 字节。</p>
+          <p v-if="item.evidence.budget_exhausted" class="action-failure">达到扫描预算，部分范围未覆盖</p>
           <p class="digest">{{ engineLabel(item.evidence.scan_engine || 'builtin') }} · 执行版本 {{ item.evidence.db_version || '未报告' }}；证据摘要 {{ item.evidence_sha256 || '未收到回报' }}</p>
           <p v-if="item.evidence.error" class="action-failure">{{ item.evidence.error }}</p>
           <p v-for="(issue, index) in item.evidence.issues || []" :key="index" class="digest">{{ issue.path || '任务范围' }}：{{ issueLabel(issue.code) }}</p>
@@ -248,7 +283,9 @@
 </template>
 
 <script setup>
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { scanBudgetLabel, reviewEvidence } from '../utils/scanReview'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   fetchVirus, fetchVirusStats, fetchVirusTasks, fetchVirusWhitelist, createVirusTask, virusAct,
@@ -268,7 +305,13 @@ const canWrite = role === 'admin' || role === 'operator'
 const loadError = ref(''), tabError = ref('')
 const policyLoaded = ref(false)
 const realtime = reactive({ enabled: false, action: 'quarantine', saving: false })
-const detail = reactive({ visible: false, kind: '', loading: false, rows: [], error: '', serial: 0 })
+const route = useRoute(), router = useRouter()
+const activeHost = computed(() => typeof route.query.agentId === 'string' ? route.query.agentId.trim() : '')
+const findingHost = ref(activeHost.value)
+const findingsLoading = ref(false), tasksLoading = ref(false)
+const evidenceHost = ref(''), attentionOnly = ref(false)
+const visibleEvidence = computed(() => reviewEvidence(detail.rows, evidenceHost.value, attentionOnly.value))
+const detail = reactive({ visible: false, id: null, task: null, kind: '', loading: false, rows: [], error: '', serial: 0 })
 const db = reactive({ version: '—', updated: '—', hashCount: '—', ruleCount: '—' })
 const stats = reactive({ findings30d: '—', quarantined: '—', todo: '—' })
 const findings = ref([])
@@ -319,7 +362,7 @@ const taskStatusLabel = (s) => ({ 1: '执行中', 2: '限定范围完成', 3: '�
 const evidenceLabel = s => ({ pending: '待回报', complete: '限定范围完成', partial: '部分覆盖', failed: '失败', timeout: '超时' }[s] || '覆盖未知')
 const actionLabel = s => ({ quarantine: '隔离', quarantined: '自动隔离', alert_only: '检出告警', delete: '删除', restore: '恢复', whitelist: '加白' }[s] || s)
 const actionStateLabel = s => ({ observed: '首次检出证据', pending: '待确认', succeeded: '已确认成功', failed: '失败', timeout: '超时，结果未确认', committed: '策略已保存' }[s] || s)
-const issueLabel = s => ({ unreadable: '无法读取', root_unavailable: '扫描路径不可用', read_failed_or_changed: '读取失败或文件发生变化', budget_exhausted: '达到扫描预算', no_signatures: '没有有效特征', signature_version_changed: '特征库版本已变化', depth_limit: '目录深度超过上限', oversize: '文件超过大小上限', report_path_limit: '路径超过报告长度上限', rule_prefix_truncated: '仅检查文件前 2MiB（尾部未做内置规则匹配）', rule_size_limit: '超过内置规则 50MiB 上限（仅完成 SHA-256 校验）', archive_not_expanded: '压缩归档未展开内部文件（仅检查归档文件本身）' }[s] || (s.startsWith('yara_') ? yaraIssueLabel(s) : clamavIssueLabel(s)))
+const issueLabel = s => typeof s !== 'string' ? '未知原因' : ({ unreadable: '无法读取', root_unavailable: '扫描路径不可用', read_failed_or_changed: '读取失败或文件发生变化', budget_exhausted: '达到扫描预算', no_signatures: '没有有效特征', signature_version_changed: '特征库版本已变化', depth_limit: '目录深度超过上限', oversize: '文件超过大小上限', report_path_limit: '路径超过报告长度上限', rule_prefix_truncated: '仅检查文件前 2MiB（尾部未做内置规则匹配）', rule_size_limit: '超过内置规则 50MiB 上限（仅完成 SHA-256 校验）', archive_not_expanded: '压缩归档未展开内部文件（仅检查归档文件本身）' }[s] || (s.startsWith('yara_') ? yaraIssueLabel(s) : clamavIssueLabel(s)))
 
 const fmt = (iso) => iso ? String(iso).replace('T', ' ').slice(0, 16) : '—'
 
@@ -330,64 +373,100 @@ let tasksGen = 0
 
 const loadFindings = async (refreshPolicy = true) => {
   const gen = ++findingsGen
+  findingsLoading.value = true
   try {
-  const res = await fetchVirus(statusFilter.value, { page: findingsPage.value, size: findingsSize })
-  if (gen !== findingsGen) return
-  Object.assign(db, res.db)
-  Object.assign(stats, res.stats)
-  findings.value = res.findings
-  findingsTotal.value = Number(res.findingsTotal ?? res.findings.length)
-  selFindings.value = []
-  if (refreshPolicy === true || !policyLoaded.value) {
-    policyLoaded.value = true
-    realtime.enabled = Number(res.stats.realtime.realtime_enabled) === 1
-    realtime.action = res.stats.realtime.realtime_action || 'quarantine'
+    const res = await fetchVirus(statusFilter.value, { page: findingsPage.value, size: findingsSize, agentId: activeHost.value })
+    if (gen !== findingsGen) return
+    Object.assign(db, res.db)
+    Object.assign(stats, res.stats)
+    findings.value = res.findings
+    findingsTotal.value = Number(res.findingsTotal ?? res.findings.length)
+    selFindings.value = []
+    if (refreshPolicy === true || !policyLoaded.value) {
+      policyLoaded.value = true
+      realtime.enabled = Number(res.stats.realtime.realtime_enabled) === 1
+      realtime.action = res.stats.realtime.realtime_action || 'quarantine'
+    }
+    loadError.value = ''
+  } catch (e) {
+    if (gen !== findingsGen) return
+    db.usable = null
+    selFindings.value = []
+    findings.value = []
+    findingsTotal.value = 0
+    loadError.value = e?.message || '读取检测数据失败'
+  } finally {
+    if (gen === findingsGen) findingsLoading.value = false
   }
-  loadError.value = ''
-  } catch (e) { if (gen === findingsGen) { db.usable = null; loadError.value = e?.message || '读取检测数据失败' } }
 }
 
-const onStatusFilterChange = () => {
+function filterHost(id) {
+  const agentId = String(id || '').trim()
+  detail.visible = false
+  statusFilter.value = ''
+  findingHost.value = agentId
+  if (agentId === activeHost.value) {
+    showHostFindings()
+  } else {
+    router.replace({ query: { ...route.query, agentId: agentId || undefined } })
+  }
+}
+
+watch(activeHost, id => {
+  findingHost.value = id
+  showHostFindings()
+})
+
+function showHostFindings() {
+  ++findingsGen
+  selFindings.value = []
+  findings.value = []
   findingsPage.value = 1
-  loadFindings(false)
+  if (tab.value === 'findings') loadFindings(false)
+  else tab.value = 'findings'
 }
 
 const loadTasks = async () => {
   const gen = ++tasksGen
+  tasksLoading.value = true
   try {
-  const data = await fetchVirusTasks(tasksPage.value, tasksSize)
-  if (gen !== tasksGen) return
-  const list = data?.list || []
-  tasksTotal.value = Number(data?.total ?? list.length)
-  tasks.value = list.map(t => ({
-    id: t.id, totalHosts: Number(t.total_hosts || 0), completeHosts: Number(t.complete_hosts || 0),
-    taskNo: t.task_no,
-    name: t.name,
-    mode: Number(t.mode), engine: t.scan_engine || 'builtin',
-    progress: Number(t.progress || 0),
-    findings: Number(t.findings || 0),
-    status: Number(t.status),
-    createdAt: fmt(t.created_at),
-  }))
-  tabError.value = ''
+    const data = await fetchVirusTasks(tasksPage.value, tasksSize)
+    if (gen !== tasksGen) return
+    if (!Array.isArray(data?.list)) throw new Error('扫描任务列表格式异常')
+    const list = data.list
+    tasksTotal.value = Number(data?.total ?? list.length)
+    tasks.value = list.map(t => ({
+      id: t.id, totalHosts: Number(t.total_hosts || 0), completeHosts: Number(t.complete_hosts || 0),
+      taskNo: t.task_no, budget: scanBudgetLabel(t.scope),
+      name: t.name,
+      mode: Number(t.mode), engine: t.scan_engine || 'builtin',
+      progress: Number(t.progress || 0),
+      findings: Number(t.findings || 0),
+      status: Number(t.status),
+      createdAt: fmt(t.created_at),
+    }))
+    tabError.value = ''
   } catch (e) { if (gen === tasksGen) tabError.value = e?.message || '读取任务失败' }
+  finally { if (gen === tasksGen) tasksLoading.value = false }
 }
 
 const loadWhitelist = async () => {
   try {
-  const list = await fetchVirusWhitelist()
-  whitelist.value = (list || []).map(w => ({
-    id: w.id, type: w.type, value: w.value, remark: w.remark || '', createdAt: fmt(w.created_at),
-  }))
-  } catch (e) { tabError.value = e?.message || '读取白名单失败' }
+    const list = await fetchVirusWhitelist()
+    whitelist.value = (list || []).map(w => ({
+      id: w.id, type: w.type, value: w.value, remark: w.remark || '', createdAt: fmt(w.created_at),
+    }))
+  } catch (e) { if (tab.value === 'whitelist') tabError.value = e?.message || '读取白名单失败' }
 }
 
-const onTabChange = (name) => {
+watch(tab, name => {
+  ++tasksGen
+  tasksLoading.value = false
   tabError.value = ''
   if (name === 'tasks') loadTasks()
   else if (name === 'whitelist') loadWhitelist()
-  else loadFindings()
-}
+  else loadFindings(false)
+})
 
 /* ---------- 扫描任务 ---------- */
 
@@ -414,7 +493,7 @@ const changeEngine = async () => {
 const openScan = async (mode) => {
   try {
     agents.value = await fetchAgentsForSelect()
-    scanForm.value = { agentIds: [], mode, pathsText: '', engine: 'builtin' }
+    scanForm.value = { agentIds: [], mode, name: '', pathsText: '', engine: 'builtin' }
     changeEngine()
     scanDlg.value = true
   } catch (e) { ElMessage.error(e.message || '主机状态加载失败') }
@@ -422,18 +501,19 @@ const openScan = async (mode) => {
 
 const submitScan = async () => {
   const form = scanForm.value
-  if (engineLoading.value || (form.engine === 'builtin' && !db.usable)) return
+  if (scanSubmitting.value || engineLoading.value || (form.engine === 'builtin' && !db.usable)) return
   if (form.agentIds.some(id => !agents.value.some(a => a.id === id && eligible(a)))) return ElMessage.warning('目标主机当前不可用，请重新选择')
   if (!form.agentIds.length) return ElMessage({ message: '请选择目标主机', type: 'warning' })
   const paths = form.pathsText.split('\n').map(p => p.trim()).filter(Boolean)
   if (form.mode === 3 && !paths.length) return ElMessage({ message: '自定义扫描需填写路径', type: 'warning' })
   scanSubmitting.value = true
   try {
-    await createVirusTask(form.agentIds, form.mode, paths, undefined, form.engine)
+    await createVirusTask(form.agentIds, form.mode, form.mode === 3 ? paths : [], form.name || undefined, form.engine)
     scanDlg.value = false
     msg('扫描任务已下发，结果将实时上报')
-    tab.value = 'tasks'
-    setTimeout(loadTasks, 3000)
+    tasksPage.value = 1
+    if (tab.value === 'tasks') loadTasks()
+    else tab.value = 'tasks'
   } catch (e) {
     ElMessage({ message: e?.message || '任务创建失败', type: 'error' })
   } finally {
@@ -456,7 +536,7 @@ const act = async (ids, action) => {
     if (warnings[action]) await ElMessageBox.confirm(warnings[action], `确认${labels[action]}`, { type: 'warning' })
     await virusAct(ids, action)
     msg(action === 'whitelist' ? '白名单策略已保存，已有证据保留' : `已提交${labels[action]}（${ids.length} 项），等待每个文件的回执`)
-    loadFindings()
+    loadFindings(false)
   } catch (e) {
     if (e !== 'cancel' && e?.message) ElMessage({ message: e.message, type: 'error' })
   }
@@ -552,27 +632,50 @@ const saveRealtime = async () => {
   catch (e) { ElMessage.error(e?.message || '保存周期策略失败') }
   finally { realtime.saving = false }
 }
-const showDetail = async (kind, id) => {
+async function refreshDetail() {
+  if (detail.loading || !detail.visible) return
   const serial = ++detail.serial
-  Object.assign(detail, { visible: true, kind, loading: true, rows: [], error: '' })
-  try { const rows = await (kind === 'evidence' ? fetchVirusTaskEvidence(id) : fetchVirusActionHistory(id)); if (serial === detail.serial) detail.rows = rows || [] }
-  catch (e) { if (serial === detail.serial) detail.error = e?.message || '读取证据失败' }
-  finally { if (serial === detail.serial) detail.loading = false }
+  detail.loading = true
+  detail.error = ''
+  try {
+    const fetchRows = detail.kind === 'evidence' ? fetchVirusTaskEvidence : fetchVirusActionHistory
+    const rows = await fetchRows(detail.id)
+    if (!Array.isArray(rows)) throw new Error('回执数据格式异常')
+    if (serial === detail.serial) detail.rows = rows
+  } catch (e) {
+    if (serial === detail.serial) {
+      detail.rows = []
+      detail.error = e?.message || '读取证据失败'
+    }
+  } finally {
+    if (serial === detail.serial) detail.loading = false
+  }
 }
-const showEvidence = row => showDetail('evidence', row.id)
-const showHistory = row => showDetail('history', row.id)
+function showDetail(kind, row) {
+  evidenceHost.value = ''
+  attentionOnly.value = false
+  Object.assign(detail, { visible: true, kind, id: row.id, task: kind === 'evidence' ? row : null, loading: false, rows: [] })
+  refreshDetail()
+}
+const showEvidence = row => showDetail('evidence', row)
+const showHistory = row => showDetail('history', row)
 let poll, syncTimer
 onMounted(() => {
   loadFindings()
   poll = setInterval(() => {
-    if (tab.value === 'tasks' && tasks.value.some(t => t.status === 1)) loadTasks()
-    if (tab.value === 'findings' && findings.value.some(f => f.pending)) loadFindings(false)
+    if (document.visibilityState !== 'visible') return
+    if (detail.visible && detail.rows.some(r => r.state === 'pending')) refreshDetail()
+    if (tab.value === 'tasks' && !tasksLoading.value && tasks.value.some(t => t.status === 1)) loadTasks()
+    if (tab.value === 'findings' && !findingsLoading.value && findings.value.some(f => f.pending)) loadFindings(false)
   }, 5000)
 })
 onUnmounted(() => { clearInterval(poll); clearInterval(syncTimer); ++detail.serial; ++engineSerial })
 </script>
 
 <style scoped>
+.host-filter,.receipt-toolbar { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:10px 14px; background:#eff7f6; color:#265b58; font-size:13px; border-radius:8px; margin-bottom:12px; overflow-wrap:anywhere; }
+.evidence-item .el-button { margin-left:8px; }
+.evidence-item p { margin:6px 0; }
 .coverage-note { font-size: 12px; color: #64748b; line-height: 1.8; }
 .digest { font-size: 11px; color: #64748b; overflow-wrap: anywhere; white-space: normal; }
 .action-failure { color: #b91c1c; font-size: 12px; }

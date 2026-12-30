@@ -52,3 +52,25 @@ test('join by device name, preserve disconnected adapters and handle unpaired le
   assert.equal(recentResources(95000, 100000), true)
   assert.equal(recentResources(131000, 100000), false)
 })
+
+test('disk peak compares valid mount snapshots without summing duplicate volumes', async () => {
+  const { busiestMount, diskUsage } = await import('../src/utils/hostTelemetry.js')
+  const { formatAssetBytes } = await import('../src/utils/asset-collection.js')
+  const disks = [{ mount: '/', total_bytes: 200, used_bytes: 100 }, { mount: '/data', total_bytes: 100, used_bytes: 92 }]
+  assert.equal(busiestMount(disks).mount, '/data')
+  assert.equal(busiestMount([]), null)
+  assert.equal(diskUsage({ total_bytes: 100, used_bytes: 0 }), 0)
+  for (const used of [null, undefined, -1, NaN, 101]) assert.equal(diskUsage({ total_bytes: 100, used_bytes: used }), null)
+  assert.equal(formatAssetBytes(null), '未知')
+  assert.equal(formatAssetBytes(0), '0 B')
+})
+
+test('newest sample wins within a minute and invalid readings leave gaps', () => {
+  const now = Date.parse('2026-12-30T08:10:24Z')
+  const points = heartbeatSeries([
+    { sampled_at: now, cpu_percent: 0, mem_percent: 103 },
+    { sampled_at: now - 2000, cpu_percent: 10, mem_percent: 51 },
+  ], now)
+  assert.equal(points.cpu.at(-1), 0)
+  assert.equal(points.mem.at(-1), null)
+})

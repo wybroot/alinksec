@@ -19,6 +19,7 @@ export const collectionEmptyLabel = (state, completeLabel) => state?.status === 
   ? completeLabel : '暂无可用记录；不能据此判断资产为空'
 
 export const formatAssetBytes = value => {
+  if (value == null || value === '') return '未知'
   const bytes = Number(value)
   if (!Number.isFinite(bytes) || bytes < 0) return '未知'
   for (const [unit, size] of [['TiB', 2 ** 40], ['GiB', 2 ** 30], ['MiB', 2 ** 20], ['KiB', 2 ** 10]]) {
