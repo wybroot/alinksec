@@ -5,13 +5,14 @@
 ## 当前工作与同步范围
 
 - 用户确认 ALinkSec、测试机器和存储均为自有。主 Agent、审查 Agent、子 Agent 和接手任务的 Agent 均须遵循[全仓库自测约定](../../AGENTS.md#scope-of-development-and-self-testing)。开发、验证、任务委派与交接均须说明自测范围和实际目的，涉及数据完整性时列明校验对象、可信依据与异常处理。
-- 本轮起点为 [PR #107](https://github.com/wybroot/alinksec/pull/107) 的 `2a5735f11ecd68bcf7fa5841f44778c7beb788f5`，已确认 `386eafb` 合入。用户委托在自有开发环境防御性自测，已授权单次社区特征同步。按预览快照核对分片、入库和发布内容及主机回报，异常即停止验收。1 台已同步，CentOS 7 的 3 个候选包共 13 项待审核。未开启定时同步或派发核查。
-- [验证及剩余范围](backlog/BKL-038.md#2026-12-30-社区特征同步和-centos-7-候选) 对应 PR #108，`435af07` 已随合并提交 `b1de3bae54e8aafc3a0e90ede6ce7cd2a328e38e` 合入 `main`。开发预览已更新。恢复时通过 `git merge-base --is-ancestor 435af07 origin/main` 核对。按用户要求仅本地验证。
+- 2026-12-31 用户明确改派把控 Agent 兼任实现，后续可直接开发并本地验证。本轮从 [PR #112](https://github.com/wybroot/alinksec/pull/112) 的 `d7f28e39b7fdda31ee1a7b25816e1f854504fb0c` 起步。自有环境仅作防御性开发与自测，不产出攻击工具。核对临时证书的签发 CA、公钥、用途和重启前后的 SHA-256，任一不符即停止验收。
+- `test/strict-pki-and-signature-receipts` 的源码提交 `ae94d4518037c60953bd6c9983ed98b2a7c6d234` 已推送，记录时 [PR #113](https://github.com/wybroot/alinksec/pull/113) 待合并。恢复时先执行 `git fetch origin` 和 `git merge-base --is-ancestor ae94d45 origin/main` 核实是否已合入。按用户要求只做本地验证。
+- [REV-028 新证书](issues/REV-028.md#2026-12-31-新签发证书的严格校验) 通过严格校验和双向 TLS。旧 CA 和旧叶证书不会自动更换。未更新开发服、发布内容或 Agent，未向真实主机派发任务。[BKL-038 回执复核](backlog/BKL-038.md#2026-12-31-更正特征库最新回执判断) 确认后续成功指令会取代繁忙标志，已更正此前误判。
 - 28 项 REV 中 17 项 `CLOSED`，11 项 `VERIFY`。[未解决事项](OPEN-ISSUES.md)
-- 2026-12-31 复核确认严格 X.509 链仍缺少 AKI/SKI。CertServiceTest 6/6 通过，但现有单测未覆盖严格扩展校验。已同步主机的历史特征更新繁忙回执与当前同步状态存在展示歧义。两项均只记录审查证据，未修改业务实现。
 
 ## 历史记录
 
+- [PR #108](https://github.com/wybroot/alinksec/pull/108) 的 `435af07` 已随 `b1de3ba` 合入。按用户授权执行[单次社区特征同步](backlog/BKL-038.md#2026-12-30-社区特征同步和-centos-7-候选)，1 台已同步，定时同步关闭。CentOS 7 的 3 个候选包共 13 项仍待审核，未下发核查。PR #109 至 #112 只更新审查记录。
 - 上轮起点为 [PR #106](https://github.com/wybroot/alinksec/pull/106) 的 `93cf2075957499dc7e8f1e6e50132bbeea699267`，已确认回归 `28547e7` 合入。用户委托继续防御性开发和本地自测。`feat/coverage-review` 的 `386eafb` 补充[特征库同步明细、基线实际启用项及扫描覆盖限制](backlog/BKL-038.md#2026-12-30-特征库同步明细和实际核查范围)。局域网开发预览已更新，核对原库记录、构建和安装包，任一不符则回退。未变更 Agent、数据库结构或发布内容。核对合入状态可用 `git merge-base --is-ancestor 386eafb origin/main`。
 - PR #105 时点的源码复核基线为 [PR #105](https://github.com/wybroot/alinksec/pull/105) 合并提交 `5e9084dc8a7289ba2455ed496610cf604a0ba68a`。已核对本地和远端主线。父提交为 #104 的 `aa8af28` 和 `e46e0b0`，合并树与本机验证树相同。GitHub 登录续期已恢复，分支头和合并提交 Actions 运行数均为零。已清理合并分支，保留 `main`、`develop` 和 `mini`。
 - [主机状态、平台健康和扫描回执](backlog/BKL-038.md#2026-12-30-主机状态与扫描回执) 的 `6b99e89` 已随 #105 合入。局域网开发预览继续使用已核对的 Web 构建及原 V050 后端。未下发真实任务、变更客户端、发版或部署生产环境。
@@ -24,7 +25,7 @@
 
 ## 下一步
 
-1. REV-028 仍待 Windows、ARM64、真实 systemd 安装与严格证书兼容验证。其他 10 项按 [未解决事项](OPEN-ISSUES.md) 的单项条件继续复核，保留各项现场边界。
+1. REV-028 仍待 Windows、ARM64、真实 systemd 安装及存量证书轮换的现场验证。其他 10 项按 [未解决事项](OPEN-ISSUES.md) 的单项条件继续复核，保留各项现场边界。
 2. 第 25～27 项现场验收（真机系统适配、规模与长稳压测、真实外部通知机器人与现场安全源/补丁演练）按用户决定延期，第 28 项在当前全新部署范围不适用；后续版本发布与生产部署需等待用户独立指示。 [现场交付条件](../80-发版准备与现场交付.md#现场待验收记录)
 
 同步前按 [恢复顺序](README.md#恢复顺序) 核对工作区、当前分支及本地未合并提交。
