@@ -7,8 +7,9 @@
         <el-button v-if="canImport" type="primary" plain :loading="uploading" @click="cveInput.click()">导入漏洞库</el-button>
       </div>
     </div>
+    <SignatureHosts v-model="syncVisible" :version="state.signature?.db_version" />
     <div class="panel">
-      <div class="toolbar"><strong>当前有效库</strong><el-button link :loading="loading" @click="load">刷新</el-button><div class="spacer"></div><el-button link type="primary" @click="$router.push('/virus')">查看主机同步情况 →</el-button></div>
+      <div class="toolbar"><strong>当前有效库</strong><el-button link :loading="loading" @click="load">刷新</el-button><div class="spacer"></div><el-button link type="primary" @click="syncVisible = true">查看主机同步情况 →</el-button></div>
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
       <template v-if="!error">
         <CommunityHashes v-for="source in state.sources?.filter(s => s.type === 'community-sha256')" :key="source.id"
@@ -254,6 +255,8 @@
 </template>
 
 <script setup>
+import SignatureHosts from '../components/SignatureHosts.vue'
+const syncVisible = ref(false)
 import { confirmSignatureImport } from '../utils/signatureImport'
 import { onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'

@@ -33,9 +33,9 @@
 <script setup>
 import { computed, ref } from 'vue'
 const visible = defineModel()
-const props = defineProps({ packages: Array, admin: Boolean, busy: Boolean })
+const props = defineProps({ packages: Array, admin: Boolean, busy: Boolean, initialPlatform: Number })
 const emit = defineEmits(['open', 'import'])
-const search = ref(''), platform = ref(0)
+const search = ref(''), platform = ref(props.initialPlatform || 0)
 const documents = import.meta.glob('../../../deploy/baseline/packages/**/*.json', { eager: true, query: '?raw', import: 'default' })
 const priority = code => code.endsWith('-BASE') ? 0 : code.startsWith('ALINKSEC-MLPS2') ? 1 : 2
 const entries = Object.values(documents).map(raw => ({ ...JSON.parse(raw), raw }))

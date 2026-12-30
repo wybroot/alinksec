@@ -32,64 +32,66 @@ public class BaselineQueryService {
 
     /** 系统与基线标准覆盖矩阵（BKL-022）：区分已发布模板匹配主机与未覆盖发行版/版本。 */
     public Map<String, Object> osCoverageMatrix() {
-        List<Map<String, Object>> enabledTemplates = jdbc.queryForList("""
-                SELECT id, code, name, standard, os_type, version, item_count, os_version_pattern
-                FROM t_baseline_template WHERE enabled = TRUE ORDER BY id
+        var enabledTemplates = jdbc.queryForList("""
+                SELECT t.code, t.os_type, t.os_version_pattern,
+                       (SELECT count(*) FROM t_baseline_item i WHERE i.template_id=t.id AND i.enabled) AS checks
+                FROM t_baseline_template t WHERE t.enabled ORDER BY t.id
                 """);
-        record CompiledTemplate(int osType, String code, String name, String standard, com.google.re2j.Pattern pattern) {}
-        List<CompiledTemplate> compiled = new java.util.ArrayList<>();
-        for (Map<String, Object> tpl : enabledTemplates) {
-            int osType = ((Number) tpl.get("os_type")).intValue();
-            String raw = tpl.get("os_version_pattern") == null ? "" : tpl.get("os_version_pattern").toString().trim();
-            com.google.re2j.Pattern pat = null;
-            if (!raw.isEmpty()) {
-                try { pat = com.google.re2j.Pattern.compile(raw); } catch (RuntimeException ignored) { pat = null; }
+        record Template(int os, String code, int checks, com.google.re2j.Pattern pattern) {}
+        List<Template> compiled = new java.util.ArrayList<>();
+        List<String> invalid = new java.util.ArrayList<>(), empty = new java.util.ArrayList<>();
+        for (var template : enabledTemplates) {
+            String code = (String) template.get("code");
+            int checks = ((Number) template.get("checks")).intValue();
+            if (checks == 0) {
+                empty.add(code);
+                continue;
             }
-            compiled.add(new CompiledTemplate(osType, String.valueOf(tpl.get("code")), String.valueOf(tpl.get("name")), String.valueOf(tpl.getOrDefault("standard", "")), pat));
+            String raw = (String) template.get("os_version_pattern");
+            try {
+                // Match the unmodified version just as BaselinePackageFormat.applies does.
+                compiled.add(new Template(((Number) template.get("os_type")).intValue(), code, checks,
+                        raw == null ? null : com.google.re2j.Pattern.compile(raw)));
+            } catch (com.google.re2j.PatternSyntaxException e) {
+                invalid.add(code);
+            }
         }
-
-        List<Map<String, Object>> hosts = jdbc.queryForList("""
-                SELECT agent_id, os_type, COALESCE(os_version, '') AS os_version
-                FROM t_agent WHERE deleted = FALSE AND status <> 4 ORDER BY os_type, os_version, agent_id
+        var groups = jdbc.queryForList("""
+                SELECT os_type, COALESCE(os_version, '') AS os_version, count(*) AS host_count
+                FROM t_agent WHERE deleted = FALSE AND status <> 4
+                GROUP BY os_type, COALESCE(os_version, '') ORDER BY os_type, os_version
                 """);
-        Map<String, Map<String, Object>> groups = new java.util.LinkedHashMap<>();
-        int coveredTotal = 0;
-        for (Map<String, Object> host : hosts) {
-            int osType = ((Number) host.get("os_type")).intValue();
-            String osVersion = String.valueOf(host.getOrDefault("os_version", "")).trim();
-            String displayVersion = osVersion.isEmpty() ? "未上报版本" : osVersion;
+        long total = 0, covered = 0;
+        for (var row : groups) {
+            int os = ((Number) row.get("os_type")).intValue();
+            String version = (String) row.get("os_version");
+            long hosts = ((Number) row.get("host_count")).longValue();
             List<String> matched = new java.util.ArrayList<>();
-            for (CompiledTemplate ct : compiled) {
-                if (ct.osType() != osType) continue;
-                if (ct.pattern() == null || ct.pattern().matches(osVersion)) {
-                    matched.add(ct.code());
+            int checks = 0;
+            for (var template : compiled) {
+                if (template.os() == os && (template.pattern() == null || template.pattern().matches(version))) {
+                    matched.add(template.code());
+                    checks += template.checks();
                 }
             }
-            boolean covered = !matched.isEmpty();
-            if (covered) coveredTotal++;
-            String key = osType + "|" + displayVersion;
-            Map<String, Object> row = groups.computeIfAbsent(key, k -> {
-                Map<String, Object> entry = new java.util.LinkedHashMap<>();
-                entry.put("os_type", osType);
-                entry.put("os_version", displayVersion);
-                entry.put("host_count", 0);
-                entry.put("covered_hosts", 0);
-                entry.put("uncovered_hosts", 0);
-                entry.put("matched_templates", matched);
-                entry.put("coverage_status", covered ? "covered" : "uncovered");
-                return entry;
-            });
-            row.put("host_count", ((Number) row.get("host_count")).intValue() + 1);
-            if (covered) row.put("covered_hosts", ((Number) row.get("covered_hosts")).intValue() + 1);
-            else row.put("uncovered_hosts", ((Number) row.get("uncovered_hosts")).intValue() + 1);
+            total += hosts;
+            if (checks > 0) covered += hosts;
+            row.put("version_reported", !version.isBlank());
+            if (version.isBlank()) row.put("os_version", "未上报版本");
+            row.put("covered_hosts", checks > 0 ? hosts : 0);
+            row.put("uncovered_hosts", checks > 0 ? 0 : hosts);
+            row.put("matched_templates", matched);
+            row.put("enabled_checks", checks);
+            row.put("coverage_status", checks > 0 ? "covered" : "uncovered");
         }
-
         Map<String, Object> result = new java.util.LinkedHashMap<>();
         result.put("published_templates", enabledTemplates.size());
-        result.put("total_hosts", hosts.size());
-        result.put("covered_hosts", coveredTotal);
-        result.put("uncovered_hosts", Math.max(0, hosts.size() - coveredTotal));
-        result.put("distro_matrix", List.copyOf(groups.values()));
+        result.put("invalid_patterns", invalid);
+        result.put("empty_templates", empty);
+        result.put("total_hosts", total);
+        result.put("covered_hosts", covered);
+        result.put("uncovered_hosts", total - covered);
+        result.put("distro_matrix", groups);
         result.put("built_in_scope", List.of(
                 Map.of("platform", "Ubuntu 24.04 LTS", "os_type", 1, "standard", "GB/T 22239-2019 (L2/L3)", "status", "built_in_pack", "note", "内置等保 2.0 完整宿主检查包，需审核、测试后发布"),
                 Map.of("platform", "Windows 10/11、Server 2019/2022/2025", "os_type", 2, "standard", "GB/T 22239-2019 (L2/L3)", "status", "built_in_pack", "note", "内置等保 2.0 宿主检查包，含本地安全策略与审计边界"),
