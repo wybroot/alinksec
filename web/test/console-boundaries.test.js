@@ -1,4 +1,6 @@
 import test from 'node:test'
+import { effectScope, ref } from 'vue'
+import { useUpstreamReview } from '../src/composables/useUpstreamReview.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
@@ -87,6 +89,30 @@ test('REV-025 baseline upstream status stays aligned across upstreams page and p
   assert.equal(upstreamsVue.includes('upstreamReleaseStatus'), true)
   assert.equal(upstreamsVue.includes('upstreamSourceTrustMismatch'), true)
   assert.equal(provenanceVue.includes('upstreamReleaseStatus'), true)
+})
+
+test('REV-025 missing provenance fields never make an upstream version valid', () => {
+  const active = { configured: true, remote_status: 'active', receipt_config: 'k', source_config: 'k', expires_at: Date.now() + 60000 }
+  for (const field of Object.keys(active)) {
+    assert.equal(upstreamReleaseStatus({ ...active, [field]: undefined }).code, 'unverified', field)
+  }
+  assert.equal(upstreamReleaseStatus(active, null, active.expires_at).code, 'expired')
+})
+
+test('REV-025 rechecks expiry before adoption even if a background tab delayed its timer', t => {
+  const scope = effectScope()
+  const now = Date.now()
+  const active = { configured: 1, remote_status: 'active', receipt_config: 'k', source_config: 'k', expires_at: now + 60_000 }
+  const pkg = ref({ upstream: [active, { ...active, expires_at: now + 120_000 }] })
+  try {
+    const gate = scope.run(() => useUpstreamReview(pkg, ref(true)))
+    assert.equal(gate.blocked.value, false)
+    t.mock.method(Date, 'now', () => active.expires_at)
+    for (const action of ['approve', 'test', 'publish']) assert.match(gate.refusal(action), /过期/)
+    for (const action of ['withdraw', 'reject']) assert.equal(gate.refusal(action), '')
+    pkg.value = { upstream: [] }
+    assert.equal(gate.blocked.value, false)
+  } finally { scope.stop() }
 })
 
 test('REV-026 SCAP targets require a matching package decision and explain exclusions', () => {
