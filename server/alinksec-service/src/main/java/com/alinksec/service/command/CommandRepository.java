@@ -58,6 +58,23 @@ public class CommandRepository {
                 """, cmdId, agentId, type, payloadJson, ST_PENDING, issuedBy, priority, batchId, batchIndex, notBeforeMs);
     }
 
+    /** Serialize lookup and enqueue per host, including across server instances. */
+    List<Map<String, Object>> activeSignatureUpdates(String agentId) {
+        // SQLite uses IMMEDIATE write transactions. PostgreSQL needs the host row lock
+        // even when the queue is empty. Heartbeat already holds this same lock.
+        if (!database.isSqlite()) {
+            jdbc.queryForList("SELECT agent_id FROM t_agent WHERE agent_id=? FOR UPDATE", agentId);
+        }
+        // Received/running entries may lose their terminal ACK on disconnect.
+        // Allow the Agent's 10 minute download deadline plus installation time.
+        return jdbc.queryForList("""
+                SELECT cmd_id, payload FROM t_command
+                WHERE agent_id=? AND type='signature_update'
+                  AND (status IN (0,1) OR (status IN (2,3) AND COALESCE(acked_at,sent_at,created_at)>=?))
+                ORDER BY id DESC
+                """, agentId, database.timestampBefore(Duration.ofMinutes(15)));
+    }
+
     public int markSent(String cmdId) {
         return jdbc.update("UPDATE t_command SET status = ?,sent_at=CURRENT_TIMESTAMP WHERE cmd_id = ? AND status = ?",
                 ST_SENT, cmdId, ST_PENDING);

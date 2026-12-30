@@ -217,15 +217,28 @@ class BaselinePackageIntegrationTest {
         while (!java.nio.file.Files.exists(repo.resolve("deploy/baseline"))) repo = repo.getParent();
         agent("centos7", 1, "centos 7.8.2003");
         agent("centos8", 1, "centos 8.5");
-        var pkg = imported((ObjectNode) JsonUtils.mapper().readTree(
-                repo.resolve("deploy/baseline/packages/centos7/linux-baseline.json").toFile()));
-        assertEquals("candidate", pkg.get("status"));
-        packages.review(id(pkg), true, "Check four running kernel settings", 7L);
-        assertThrows(IllegalArgumentException.class, () -> test(id(pkg), "centos8"));
-        long task = test(id(pkg), "centos7");
-        assertEquals(4, jdbc.queryForObject("SELECT count(*) FROM t_baseline_task_expected WHERE task_id=?", Integer.class, task));
-        results.onResult("centos7", report(task, "centos7", false));
-        packages.publish(id(pkg), "Protocol fixture only", 7L);
+        agent("unknown", 1, "");
+        for (var pack : Map.of("centos7", 4, "centos7-identity", 6, "centos7-log-metadata", 3).entrySet()) {
+            var pkg = imported((ObjectNode) JsonUtils.mapper().readTree(
+                    repo.resolve("deploy/baseline/packages/" + pack.getKey() + "/linux-baseline.json").toFile()));
+            assertEquals("candidate", pkg.get("status"));
+            assertThrows(IllegalArgumentException.class, () -> test(id(pkg), "centos7"));
+            packages.review(id(pkg), true, "Check scope and platform", 7L);
+            for (String host : List.of("ubuntu", "centos8", "windows", "unknown", "rocky")) {
+                assertThrows(IllegalArgumentException.class, () -> test(id(pkg), host));
+            }
+            long task = test(id(pkg), "centos7");
+            assertEquals(pack.getValue(), jdbc.queryForObject(
+                    "SELECT count(*) FROM t_baseline_task_expected WHERE task_id=?", Integer.class, task));
+            results.onResult("centos7", report(task, "centos7", false));
+            packages.publish(id(pkg), "Protocol fixture only", 7L);
+        }
+        var matrix = query.osCoverageMatrix();
+        assertEquals(1L, matrix.get("covered_hosts"));
+        var match = ((List<?>) matrix.get("distro_matrix")).stream().map(row -> (Map<?,?>) row)
+                .filter(row -> "centos 7.8.2003".equals(row.get("os_version"))).findFirst().orElseThrow();
+        assertEquals(13, match.get("enabled_checks"));
+        assertEquals(3, ((List<?>) match.get("matched_templates")).size());
     }
 
     @Test void checkedInCandidatesKeepUnsupportedRulesAndExcludeUnknownVersions() throws Exception {

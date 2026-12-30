@@ -1,0 +1,119 @@
+{
+  "code": "ALINKSEC-CENTOS7-IDENTITY",
+  "name": "CentOS 7 本地账户与身份文件参考核查",
+  "standard": "ALinkSec 基础核查（非完整合规基线）",
+  "product": "CentOS 7 · 需 root 读取本地账户文件并确认 ACL，采用 UID/GID 0 和严格的 shadow 权限参考",
+  "osType": 1,
+  "osVersionPattern": "^[Cc][Ee][Nn][Tt][Oo][Ss] 7(\\.[0-9]+){0,2}$",
+  "version": "1",
+  "items": [
+    {
+      "code": "ALINKSEC-CENTOS7-IDENTITY-001",
+      "ruleId": "ALINKSEC-CENTOS7-IDENTITY-001",
+      "name": "本地 passwd/shadow 不含空口令字段",
+      "category": "身份鉴别",
+      "severity": 4,
+      "check": {
+        "type": "local_accounts",
+        "target": "/etc/shadow",
+        "option": "empty_password",
+        "operator": "eq",
+        "expected": "0",
+        "timeout_ms": 5000
+      },
+      "remediation": "核对本地 passwd 与 shadow 的空口令字段和引用关系。锁定标记不算空值，不回传口令字段，不能据此判断 PAM 是否允许登录。不覆盖外部身份源。文件不可读、记录异常或读取期间发生变化时记为执行异常，不提供自动修复。"
+    },
+    {
+      "code": "ALINKSEC-CENTOS7-IDENTITY-002",
+      "ruleId": "ALINKSEC-CENTOS7-IDENTITY-002",
+      "name": "/etc/passwd 属主和属组为 0，权限上限 0644",
+      "category": "访问控制",
+      "severity": 3,
+      "check": {
+        "type": "local_identity_file",
+        "target": "/etc/passwd",
+        "perm": "0644",
+        "owner": "0",
+        "group": "0",
+        "operator": "subset",
+        "timeout_ms": 5000
+      },
+      "remediation": "按允许的权限位核对普通文件，包括特殊权限位。缺失、链接、扩展访问 ACL 或无法确认时记为执行异常。请结合认证工具和本机授权策略人工复核，不提供自动修复。"
+    },
+    {
+      "code": "ALINKSEC-CENTOS7-IDENTITY-003",
+      "ruleId": "ALINKSEC-CENTOS7-IDENTITY-003",
+      "name": "/etc/shadow 属主和属组为 0，权限上限 0000",
+      "category": "访问控制",
+      "severity": 4,
+      "check": {
+        "type": "local_identity_file",
+        "target": "/etc/shadow",
+        "perm": "0000",
+        "owner": "0",
+        "group": "0",
+        "operator": "subset",
+        "timeout_ms": 5000
+      },
+      "remediation": "按允许的权限位核对普通文件，包括特殊权限位。缺失、链接、扩展访问 ACL 或无法确认时记为执行异常。请结合认证工具和本机授权策略人工复核，不提供自动修复。"
+    },
+    {
+      "code": "ALINKSEC-CENTOS7-IDENTITY-004",
+      "ruleId": "ALINKSEC-CENTOS7-IDENTITY-004",
+      "name": "/etc/group 属主和属组为 0，权限上限 0644",
+      "category": "访问控制",
+      "severity": 3,
+      "check": {
+        "type": "local_identity_file",
+        "target": "/etc/group",
+        "perm": "0644",
+        "owner": "0",
+        "group": "0",
+        "operator": "subset",
+        "timeout_ms": 5000
+      },
+      "remediation": "按允许的权限位核对普通文件，包括特殊权限位。缺失、链接、扩展访问 ACL 或无法确认时记为执行异常。请结合认证工具和本机授权策略人工复核，不提供自动修复。"
+    },
+    {
+      "code": "ALINKSEC-CENTOS7-IDENTITY-005",
+      "ruleId": "ALINKSEC-CENTOS7-IDENTITY-005",
+      "name": "/etc/gshadow 属主和属组为 0，权限上限 0000",
+      "category": "访问控制",
+      "severity": 4,
+      "check": {
+        "type": "local_identity_file",
+        "target": "/etc/gshadow",
+        "perm": "0000",
+        "owner": "0",
+        "group": "0",
+        "operator": "subset",
+        "timeout_ms": 5000
+      },
+      "remediation": "按允许的权限位核对普通文件，包括特殊权限位。缺失、链接、扩展访问 ACL 或无法确认时记为执行异常。请结合认证工具和本机授权策略人工复核，不提供自动修复。"
+    },
+    {
+      "code": "ALINKSEC-CENTOS7-IDENTITY-006",
+      "ruleId": "ALINKSEC-CENTOS7-IDENTITY-006",
+      "name": "本地 passwd 的 UID 0 账户恰好为 root",
+      "category": "身份鉴别",
+      "severity": 4,
+      "check": {
+        "type": "local_accounts",
+        "target": "/etc/passwd",
+        "option": "uid0_accounts",
+        "operator": "eq",
+        "expected": "root",
+        "timeout_ms": 5000
+      },
+      "remediation": "核对本地 passwd 中 UID 为 0 的账户是否只有 root。请人工确认其他管理授权。不覆盖外部身份源。文件不可读、记录异常或读取期间发生变化时记为执行异常，不提供自动修复。"
+    }
+  ],
+  "unsupported": [],
+  "schemaVersion": 1,
+  "source": {
+    "name": "ALinkSec CentOS 7 local identity checks",
+    "version": "1",
+    "url": "https://github.com/wybroot/alinksec/blob/main/deploy/baseline/centos7-identity-definitions.json",
+    "sha256": "ce6ced9276f0539ee8546829ffec46315332cf807e82cc55d5cf0695e4ef75ec"
+  }
+}

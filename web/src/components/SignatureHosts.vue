@@ -26,7 +26,7 @@
             <strong class="state" :class="row.sync_state">{{ labels[row.sync_state] }}</strong>
             <small>上报版本 {{ row.virus_db_version || '—' }}</small>
           </div>
-          <div>最近更新 · {{ receipt(row) }}<small>心跳 {{ time(row.last_heartbeat) }}</small></div>
+          <div>最近指令 · {{ receipt(row) }}<small>心跳 {{ time(row.last_heartbeat) }}</small></div>
           <el-button link type="primary" @click="locate(row)">定位主机</el-button>
         </article>
       </section>
@@ -55,7 +55,8 @@ const size = 20
 let serial = 0, keyword = ''
 const time = value => parseTimestamp(value)?.toLocaleString('zh-CN', { hour12: false }) || '—'
 const receipt = row => formatSignatureUpdateStatus(row.update_status == null ? null : {
-  status: row.update_status, created_at: row.update_created_at, finished_at: row.update_finished_at,
+  status: row.update_status, message: row.update_busy === 1 ? '当时已有更新在执行' : '',
+  created_at: row.update_created_at, finished_at: row.update_finished_at,
 })
 function locate(row) {
   visible.value = false
