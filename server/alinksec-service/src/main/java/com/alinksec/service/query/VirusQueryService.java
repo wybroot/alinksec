@@ -99,19 +99,78 @@ public class VirusQueryService {
                 "SELECT count(*) FROM t_virus_finding WHERE status IN (1,2)", Long.class));
         result.put("todo",jdbc.queryForObject("SELECT count(*) FROM t_virus_finding WHERE status=0",Long.class));
         result.put("realtime",jdbc.queryForMap("SELECT realtime_enabled,realtime_action,revision FROM t_virus_state WHERE id=1"));
-        result.put("distribution", jdbc.queryForMap("""
-                SELECT count(*) AS total,
-                       count(CASE WHEN a.status=1 THEN 1 END) AS online,
-                       count(CASE WHEN a.status=1 AND d.db_version=a.virus_db_version
-                                       AND d.hash_count+d.rule_count>0 THEN 1 END) AS synced,
-                       count(CASE WHEN a.status=1 AND COALESCE(a.virus_db_version,'')='' THEN 1 END) AS missing
-                FROM t_agent a LEFT JOIN t_virus_db d ON d.id=(SELECT max(id) FROM t_virus_db)
-                WHERE a.deleted=FALSE AND a.status<>4
-                """));
-        result.put("latestDb", jdbc.queryForList("""
-                SELECT db_version, hash_count, rule_count, imported_at
-                FROM t_virus_db ORDER BY id DESC LIMIT 1
-                """));
+        var distribution = jdbc.queryForMap("""
+                WITH latest AS (SELECT db_version, hash_count, rule_count, imported_at
+                                FROM t_virus_db ORDER BY id DESC LIMIT 1)
+                SELECT d.db_version, d.hash_count, d.rule_count, d.imported_at, totals.*
+                FROM (SELECT count(*) AS total,
+                             count(CASE WHEN a.status=1 THEN 1 END) AS online,
+                             count(CASE WHEN a.status=1 AND v.db_version=a.virus_db_version
+                                        AND v.hash_count+v.rule_count>0 THEN 1 END) AS synced,
+                             count(CASE WHEN a.status=1 AND COALESCE(a.virus_db_version,'')='' THEN 1 END) AS missing
+                      FROM t_agent a LEFT JOIN latest v ON TRUE
+                      WHERE a.deleted=FALSE AND a.status<>4) totals LEFT JOIN latest d ON TRUE
+                """);
+        Map<String, Object> latest = new HashMap<>();
+        for (String field : List.of("db_version", "hash_count", "rule_count", "imported_at")) {
+            latest.put(field, distribution.remove(field));
+        }
+        result.put("distribution", distribution);
+        result.put("latestDb", latest.get("db_version") == null ? List.of() : List.of(latest));
+        return result;
+    }
+
+    /** Use one statement so counts, reported versions and the release refer to the same snapshot. */
+    public Map<String, Object> signatureHosts(String state, String keyword, int page, int size) {
+        String condition = switch (state) {
+            case "attention" -> "sync_state IN ('missing','different','unavailable')";
+            case "all" -> "1=1";
+            case "missing", "different", "synced", "offline", "unavailable" -> "sync_state=?";
+            default -> throw new IllegalArgumentException("未知的特征库同步状态");
+        };
+        if (keyword.length() > 128) throw new IllegalArgumentException("主机关键词最多 128 个字符");
+        size = Math.max(1, Math.min(size, 100));
+        String search = "%" + keyword.strip().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+        List<Object> args = new ArrayList<>(List.of(search, search, search));
+        if (condition.contains("?")) args.add(state);
+        args.add(size);
+        args.add(com.alinksec.common.web.PageBounds.offset(Math.max(1, page), size));
+        var rows = jdbc.queryForList("""
+                WITH latest AS (SELECT db_version, hash_count + rule_count AS features
+                                FROM t_virus_db ORDER BY id DESC LIMIT 1),
+                hosts AS (
+                    SELECT a.agent_id, a.hostname, a.ip, a.last_heartbeat, a.virus_db_version,
+                           CASE WHEN a.status<>1 THEN 'offline'
+                                WHEN COALESCE(d.features,0)=0 THEN 'unavailable'
+                                WHEN COALESCE(a.virus_db_version,'')='' THEN 'missing'
+                                WHEN a.virus_db_version=d.db_version THEN 'synced'
+                                ELSE 'different' END AS sync_state
+                    FROM t_agent a LEFT JOIN latest d ON TRUE
+                    WHERE a.deleted=FALSE AND a.status<>4
+                      AND (lower(a.hostname) LIKE lower(?) ESCAPE '!' OR lower(a.ip) LIKE lower(?) ESCAPE '!'
+                           OR lower(a.agent_id) LIKE lower(?) ESCAPE '!')
+                ),
+                filtered AS (SELECT * FROM hosts WHERE %s),
+                paged AS (SELECT * FROM filtered ORDER BY agent_id LIMIT ? OFFSET ?)
+                SELECT summary.total, d.db_version AS target_version, d.features, p.*,
+                       c.status AS update_status, c.created_at AS update_created_at, c.finished_at AS update_finished_at
+                FROM (SELECT count(*) AS total FROM filtered) summary
+                LEFT JOIN latest d ON TRUE LEFT JOIN paged p ON TRUE
+                LEFT JOIN t_command c ON c.id=(SELECT max(u.id) FROM t_command u
+                                               WHERE u.agent_id=p.agent_id AND u.type='signature_update')
+                ORDER BY p.agent_id
+                """.formatted(condition), args.toArray());
+        var first = rows.get(0);
+        Map<String, Object> result = new HashMap<>();
+        result.put("total", first.get("total"));
+        result.put("version", first.get("target_version"));
+        result.put("usable", first.get("features") instanceof Number n && n.longValue() > 0);
+        for (var row : rows) {
+            row.remove("total");
+            row.remove("target_version");
+            row.remove("features");
+        }
+        result.put("list", rows.stream().filter(row -> row.get("agent_id") != null).toList());
         return result;
     }
 

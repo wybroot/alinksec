@@ -895,6 +895,24 @@ export const hasVirusSignatures = db => !!db?.db_version && Number(db.hash_count
 export const fetchVirusStats = () => get('/api/virus/stats')
 export const fetchVirusVersions = () => get('/api/virus/db')
 
+export async function fetchSignatureHosts(state, keyword, page, size) {
+  const params = new URLSearchParams({ state, keyword, page, size })
+  const result = await get('/api/virus/signature-hosts?' + params)
+  const states = ['synced', 'different', 'missing', 'unavailable', 'offline']
+  const matches = value => state === 'all' || state === value ||
+    (state === 'attention' && ['different', 'missing', 'unavailable'].includes(value))
+  if (!Array.isArray(result?.list) || !Number.isSafeInteger(result.total) || result.total < 0 ||
+      typeof result.usable !== 'boolean' || (result.usable && !result.version) ||
+      result.list.length !== Math.min(size, Math.max(0, result.total - (page - 1) * size)) ||
+      new Set(result.list.map(row => row?.agent_id)).size !== result.list.length ||
+      result.list.some(row => !row?.agent_id || !states.includes(row.sync_state) || !matches(row.sync_state) ||
+        (row.sync_state !== 'offline' && row.sync_state !== (!result.usable ? 'unavailable'
+          : !row.virus_db_version ? 'missing' : row.virus_db_version === result.version ? 'synced' : 'different')))) {
+    throw new Error('同步明细与版本或筛选条件不一致，请刷新重试')
+  }
+  return result
+}
+
 export async function fetchVirus(status, { page = 1, size = 20, agentId = '' } = {}) {
   const params = new URLSearchParams({
     page: String(Math.max(1, Number(page) || 1)),
@@ -904,12 +922,11 @@ export async function fetchVirus(status, { page = 1, size = 20, agentId = '' } =
     params.set('status', String(status))
   }
   if (agentId.trim()) params.set('agentId', agentId.trim())
-  const [stats, findings, dbVersions] = await Promise.all([
+  const [stats, findings] = await Promise.all([
     fetchVirusStats(),
     get(`/api/virus/findings?${params.toString()}`),
-    fetchVirusVersions(),
   ])
-  const db = (dbVersions || [])[0]
+  const db = (stats?.latestDb ?? await fetchVirusVersions())?.[0]
   if (!Array.isArray(findings?.list)) throw new Error('检出列表格式异常')
   const list = findings.list
   if (agentId.trim() && list.some(row => row.agent_id !== agentId.trim())) {

@@ -46,7 +46,7 @@ const unexpected = []
 const auditQueries = []
 let failAudit = false
 let failHealth = false
-let failEvidence = false
+let failEvidence = false, failMatrix = false, failSync = false
 let overviewMode = 'initial'
 let findingsHost = ''
 let releaseAudit
@@ -516,13 +516,14 @@ try {
       return ok([{ id: 10, code: 'ALINKSEC-MLPS2-L2-LINUX', name: '等保 2.0 2级 · Linux', os_type: 1, version: '1.0', os_version_pattern: '(?i)^ubuntu 24\\.04.*$', item_count: 25, enabled: true }])
     }
     if (method === 'GET' && path === '/api/baseline/os-matrix') {
+      if (failMatrix) return route.fulfill({ json: { code: 500, msg: '矩阵暂时不可用' } })
       return ok({
         published_templates: 1,
         total_hosts: 2,
         covered_hosts: 1,
         uncovered_hosts: 1,
         distro_matrix: [
-          { os_type: 1, os_version: 'Ubuntu 24.04.1 LTS', host_count: 1, covered_hosts: 1, uncovered_hosts: 0, matched_templates: ['ALINKSEC-MLPS2-L2-LINUX'], coverage_status: 'covered' },
+          { os_type: 1, os_version: 'Ubuntu 24.04.1 LTS', host_count: 1, covered_hosts: 1, uncovered_hosts: 0, enabled_checks: 25, matched_templates: ['ALINKSEC-MLPS2-L2-LINUX'], coverage_status: 'covered' },
           { os_type: 1, os_version: 'Rocky Linux 9.4', host_count: 1, covered_hosts: 0, uncovered_hosts: 1, matched_templates: [], coverage_status: 'uncovered' },
         ],
       })
@@ -607,6 +608,15 @@ try {
     }
     if (method === 'GET' && path === '/api/baseline/scap/tasks') return ok({ items: [], total: 0 })
 
+    if (method === 'GET' && path === '/api/virus/signature-hosts') {
+      if (failSync) return route.fulfill({ json: { code: 500, msg: '同步明细暂时不可用' } })
+      const state = url.searchParams.get('state'), page = Number(url.searchParams.get('page'))
+      const rows = Array.from({ length: 21 }, (_, i) => ({
+        agent_id: 'test-agent-' + i, hostname: 'first-host-' + i, ip: '192.0.2.' + (i + 1),
+        virus_db_version: i ? 'older' : '', sync_state: i ? 'different' : 'missing', update_status: 4,
+      })).filter(row => (state === 'attention' || state === row.sync_state) && row.hostname.includes(url.searchParams.get('keyword')))
+      return ok({ total: rows.length, list: rows.slice((page - 1) * 20, page * 20), version: 'sig-20261219', usable: true })
+    }
     // Virus routes (BKL-015)
     if (method === 'GET' && path === '/api/virus/stats') {
       return ok({ findings30d: 0, quarantined: 0, todo: 0, realtime: { realtime_enabled: 1, realtime_action: 'quarantine' } })
@@ -633,8 +643,8 @@ try {
             progress: 100,
             findings: 0,
             status: 2,
-            total_hosts: 1,
-            complete_hosts: 1,
+            total_hosts: 3,
+            complete_hosts: 2,
             created_at: '2026-12-19T10:05:00Z',
           },
         ],
@@ -643,8 +653,8 @@ try {
     if (method === 'GET' && path === '/api/virus/tasks/88/evidence') {
       if (failEvidence) return route.fulfill({ json: { code: 500, msg: '回执暂时不可用' } })
       return ok([
-        { agent_id: 'node-complete', state: 'complete', late: 0 },
-        { agent_id: 'node-late', state: 'complete', late: 1 },
+        { agent_id: 'node-complete', state: 'complete', late: 0, evidence: { files_skipped: 1 } },
+        { agent_id: 'node-late', state: 'complete', late: 1, evidence: { files_skipped: 0 } },
         {
           agent_id: 'agent-edge-1',
           state: 'partial',
@@ -1296,6 +1306,21 @@ try {
   await page.getByRole('button', { name: '核查纳管主机系统覆盖', exact: true }).click()
   await expect(page.getByText('Rocky Linux 9.4')).toBeVisible()
   await expect(page.getByText('无匹配模板（需导入适用候选包）')).toBeVisible()
+  await expect(page.getByText('每台 25 项可核查')).toBeVisible()
+  await page.getByText('仅看未匹配系统').click()
+  await expect(page.locator('.matrix-row')).toHaveCount(1)
+  await page.getByRole('button', { name: '查看同系统目录' }).click()
+  const scopedCatalog = page.getByRole('dialog', { name: '随版模板目录' })
+  await expect(scopedCatalog.locator('.el-radio-button.is-active')).toHaveText('Linux')
+  await scopedCatalog.locator('.el-dialog__headerbtn').click()
+  failMatrix = true
+  await page.getByRole('button', { name: '核查纳管主机系统覆盖' }).click()
+  await expect(page.getByText('矩阵暂时不可用')).toBeVisible()
+  await expect(page.locator('.matrix-row')).toHaveCount(0)
+  failMatrix = false
+  await page.getByRole('button', { name: '核查纳管主机系统覆盖' }).click()
+  await expect(page.locator('.matrix-row')).toHaveCount(1)
+  await shot('matrix.png')
   checks.push('bkl-022-baseline-os-distro-coverage-matrix')
   await page.getByRole('button', { name: '随版模板目录' }).click()
   const catalog = page.getByRole('dialog', { name: '随版模板目录' })
@@ -1372,12 +1397,45 @@ try {
 
   // 9. BKL-015: Virus scan evidence surfaces archive_not_expanded & rule_prefix_truncated issues
   await page.goto(`${base}/virus`)
+  await page.getByRole('button', { name: '同步明细', exact: true }).click()
+  const sync = page.getByRole('dialog', { name: '特征库同步明细' })
+  await expect(sync.locator('article')).toHaveCount(20)
+  await expect(sync.locator('article').first()).toContainText('未报版本')
+  await expect(sync.locator('article').first()).toContainText('已完成')
+  await sync.locator('.btn-next').click()
+  await expect(sync.locator('article')).toHaveCount(1)
+  await expect(sync).toContainText('first-host-20')
+  await sync.getByPlaceholder('主机名、IP 或 Agent ID').fill('first-host-0')
+  await sync.getByRole('button', { name: '查询' }).click()
+  await expect(sync).toContainText('first-host-0')
+  failSync = true
+  await sync.getByRole('button', { name: '刷新明细' }).click()
+  await expect(sync).toContainText('同步明细暂时不可用')
+  await expect(sync.locator('article')).toHaveCount(0)
+  failSync = false
+  await sync.getByRole('button', { name: '重试' }).click()
+  await expect(sync).toContainText('first-host-0')
+  await expect(sync.locator('.state')).toHaveText('未报版本')
+  await shot('signature-distribution.png')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(sync.locator('.state')).toBeVisible()
+  await expect(sync.locator('article')).toContainText('已完成')
+  assert.ok(await sync.locator('.el-dialog').evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  await shot('signature-mobile.png')
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await sync.locator('.el-dialog__headerbtn').click()
+  checks.push('signature-distribution-search-page-and-retry')
   await page.getByRole('tab', { name: '扫描任务', exact: true }).click()
   await page.getByRole('button', { name: '逐主机证据', exact: true }).first().click()
   const evDlg = page.getByRole('dialog', { name: '逐主机扫描证据' })
   await expect(evDlg).toContainText('仅检查文件前 2MiB（尾部未做内置规则匹配）')
   await expect(evDlg).toContainText('压缩归档未展开内部文件（仅检查归档文件本身）')
   await expect(evDlg).toContainText('100,000 个文件 / 20.0 GiB')
+  await evDlg.getByText(/仅覆盖受限或证据异常/).click()
+  await expect(evDlg.locator('.evidence-item')).toHaveCount(2)
+  await expect(evDlg).toContainText('node-complete')
+  await expect(evDlg).not.toContainText('node-late')
+  await evDlg.getByText(/仅覆盖受限或证据异常/).click()
   await evDlg.getByText('仅未完成或迟到').click()
   await expect(evDlg.locator('.evidence-item')).toHaveCount(2)
   await expect(evDlg).toContainText('node-late')

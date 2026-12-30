@@ -19,6 +19,7 @@
       <div class="panel">
         <div class="toolbar">
           <h4>内置特征库</h4>
+          <el-button link type="primary" @click="syncVisible = true">同步明细</el-button>
           <el-tag v-if="db.usable != null" :type="db.usable ? 'success' : 'warning'">{{ db.usable ? '有可用特征' : '暂无有效特征' }}</el-tag>
           <div class="spacer"></div>
           <el-button v-if="canWrite" size="small" plain :disabled="!db.usable || importing" :loading="pushing" @click="pushDb">推送全部 Agent</el-button>
@@ -177,6 +178,7 @@
     <div class="grid-2eq"><ClamavStatus /><YaraStatus /></div>
   </div>
 
+  <SignatureHosts v-model="syncVisible" :version="db.version" />
   <!-- 发起扫描对话框 -->
   <el-dialog v-model="scanDlg" :title="'发起' + modeLabel(scanForm.mode) + '扫描'" width="min(560px, calc(100vw - 24px))">
     <el-form label-width="96px">
@@ -245,18 +247,23 @@
     <p v-else-if="detail.loading && !detail.rows.length">正在读取证据…</p>
     <template v-else-if="detail.kind === 'evidence'">
       <p class="coverage-note">完成仅表示声明范围内的扫描结束。未检查、读取错误和预算限制请逐项核对；迟到回报保留原任务状态。</p>
+      <el-alert v-if="detail.task?.totalHosts > 0 && detail.rows.length !== detail.task.totalHosts"
+        :title="'任务记录 ' + detail.task.totalHosts + ' 台，实际返回 ' + detail.rows.length + ' 台，请刷新任务和回执核对。'" type="warning" :closable="false" />
       <div v-if="detail.rows.length" class="toolbar receipt-toolbar">
         <el-input v-model="evidenceHost" placeholder="按 Agent ID 搜索回执" clearable style="width:205px" />
         <el-checkbox v-model="attentionOnly">仅未完成或迟到</el-checkbox>
+        <el-checkbox v-model="limitedOnly">仅覆盖受限或证据异常（{{ limitedCount }}）</el-checkbox>
         <span>已显示 {{ visibleEvidence.length }} / {{ detail.rows.length }} 台</span>
       </div>
       <p v-if="detail.rows.length && !visibleEvidence.length">没有符合条件的回执</p>
       <div v-for="item in visibleEvidence" :key="item.agent_id" class="evidence-item">
         <strong>{{ item.agent_id }}</strong> · {{ evidenceLabel(item.state) }} <el-tag v-if="Number(item.late) === 1" size="small" type="warning">迟到证据</el-tag>
         <el-button v-if="item.agent_id" link type="primary" @click="filterHost(item.agent_id)">查看该主机全部检出</el-button>
+        <p v-if="evidenceWarnings(item).length" class="notice">{{ evidenceWarnings(item).join(' · ') }}</p>
         <p class="digest">回报时间 {{ fmt(item.received_at) }}</p>
         <p class="digest">固定版本：{{ item.expected_engine_version || '旧任务未记录' }}</p>
         <template v-if="item.evidence && typeof item.evidence === 'object'">
+          <p v-if="item.evidence.coverage" class="digest">Agent 声明范围 · {{ item.evidence.coverage }}</p>
           <p>已扫描 {{ item.evidence.files_scanned ?? '—' }}，跳过 {{ item.evidence.files_skipped ?? '—' }}，失败 {{ item.evidence.files_failed ?? '—' }}；读取 {{ item.evidence.bytes_read ?? '—' }} 字节。</p>
           <p v-if="item.evidence.budget_exhausted" class="action-failure">达到扫描预算，部分范围未覆盖</p>
           <p class="digest">{{ engineLabel(item.evidence.scan_engine || 'builtin') }} · 执行版本 {{ item.evidence.db_version || '未报告' }}；证据摘要 {{ item.evidence_sha256 || '未收到回报' }}</p>
@@ -285,7 +292,8 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { scanBudgetLabel, reviewEvidence } from '../utils/scanReview'
+import SignatureHosts from '../components/SignatureHosts.vue'
+import { scanBudgetLabel, reviewEvidence, evidenceWarnings } from '../utils/scanReview'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   fetchVirus, fetchVirusStats, fetchVirusTasks, fetchVirusWhitelist, createVirusTask, virusAct,
@@ -310,7 +318,10 @@ const activeHost = computed(() => typeof route.query.agentId === 'string' ? rout
 const findingHost = ref(activeHost.value)
 const findingsLoading = ref(false), tasksLoading = ref(false)
 const evidenceHost = ref(''), attentionOnly = ref(false)
-const visibleEvidence = computed(() => reviewEvidence(detail.rows, evidenceHost.value, attentionOnly.value))
+const syncVisible = ref(false), limitedOnly = ref(false)
+const limitedCount = computed(() => detail.rows.filter(row => evidenceWarnings(row).length).length)
+const visibleEvidence = computed(() => reviewEvidence(detail.rows, evidenceHost.value, attentionOnly.value)
+  .filter(row => !limitedOnly.value || evidenceWarnings(row).length))
 const detail = reactive({ visible: false, id: null, task: null, kind: '', loading: false, rows: [], error: '', serial: 0 })
 const db = reactive({ version: '—', updated: '—', hashCount: '—', ruleCount: '—' })
 const stats = reactive({ findings30d: '—', quarantined: '—', todo: '—' })
@@ -390,7 +401,8 @@ const loadFindings = async (refreshPolicy = true) => {
     loadError.value = ''
   } catch (e) {
     if (gen !== findingsGen) return
-    db.usable = null
+    Object.assign(db, { usable: null, distribution: null, version: '—', updated: '—', hashCount: '—', ruleCount: '—' })
+    Object.assign(stats, { findings30d: '—', quarantined: '—', todo: '—' })
     selFindings.value = []
     findings.value = []
     findingsTotal.value = 0
@@ -641,6 +653,8 @@ async function refreshDetail() {
     const fetchRows = detail.kind === 'evidence' ? fetchVirusTaskEvidence : fetchVirusActionHistory
     const rows = await fetchRows(detail.id)
     if (!Array.isArray(rows)) throw new Error('回执数据格式异常')
+    if (detail.kind === 'evidence' && (rows.some(row => !row?.agent_id) ||
+        new Set(rows.map(row => row.agent_id)).size !== rows.length)) throw new Error('回执主机缺失或重复，请刷新重试')
     if (serial === detail.serial) detail.rows = rows
   } catch (e) {
     if (serial === detail.serial) {
@@ -654,6 +668,7 @@ async function refreshDetail() {
 function showDetail(kind, row) {
   evidenceHost.value = ''
   attentionOnly.value = false
+  limitedOnly.value = false
   Object.assign(detail, { visible: true, kind, id: row.id, task: kind === 'evidence' ? row : null, loading: false, rows: [] })
   refreshDetail()
 }

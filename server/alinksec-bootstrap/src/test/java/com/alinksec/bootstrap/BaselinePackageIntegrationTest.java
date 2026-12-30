@@ -70,6 +70,26 @@ class BaselinePackageIntegrationTest {
         return (ObjectNode) JsonUtils.mapper().readTree(repo.resolve("deploy/baseline/packages/compliance/level" + level + "/" + platform + "-baseline.json").toFile());
     }
 
+    @Test void matrixUsesEnabledChecksAndUnmodifiedVersionPatterns() {
+        enableSyntheticRepairFixture();
+        String code = jdbc.queryForObject("SELECT code FROM t_baseline_template WHERE id=1", String.class);
+        agent("spaces", 1, " ubuntu 24.04 ");
+        jdbc.update("UPDATE t_baseline_template SET os_version_pattern='^ubuntu 24[.]04$' WHERE id=1");
+        var matrix = query.osCoverageMatrix();
+        assertEquals(1L, matrix.get("covered_hosts"));
+        var match = ((List<?>) matrix.get("distro_matrix")).stream().map(row -> (Map<?,?>) row)
+                .filter(row -> "covered".equals(row.get("coverage_status"))).findFirst().orElseThrow();
+        assertEquals("ubuntu 24.04", match.get("os_version"));
+        assertEquals(tasks.coverage(List.of("ubuntu"), List.of(1L)).get(0).get("itemCount"), match.get("enabled_checks"));
+        jdbc.update("UPDATE t_baseline_template SET os_version_pattern='[' WHERE id=1");
+        assertEquals(List.of(code), query.osCoverageMatrix().get("invalid_patterns"));
+        assertEquals(0L, query.osCoverageMatrix().get("covered_hosts"));
+        jdbc.update("UPDATE t_baseline_template SET os_version_pattern=NULL WHERE id=1");
+        jdbc.update("UPDATE t_baseline_item SET enabled=false WHERE template_id=1");
+        assertEquals(List.of(code), query.osCoverageMatrix().get("empty_templates"));
+        assertEquals(0L, query.osCoverageMatrix().get("covered_hosts"));
+    }
+
     @Test void completeCompliancePacksHaveEveryClauseAndRequireHumanEvidenceEvenWhenAllChecksPass() throws Exception {
         var compliance = transactional(new BaselineComplianceService(jdbc));
         for (int level : List.of(2, 3)) for (String platform : List.of("linux", "windows")) {

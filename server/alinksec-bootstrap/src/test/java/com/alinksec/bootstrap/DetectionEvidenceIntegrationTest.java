@@ -56,6 +56,45 @@ class DetectionEvidenceIntegrationTest {
         }
         if(pool!=null) pool.close();
     }
+    @Test void signatureDistributionFollowsHeartbeatRatherThanCommandOrEmptyRelease() {
+        String needle = "review!_%" + UUID.randomUUID().toString().substring(0, 8);
+        jdbc.update("UPDATE t_agent SET hostname=? WHERE agent_id IN (?,?)", needle, a, b);
+        jdbc.update("UPDATE t_agent SET virus_db_version='older' WHERE agent_id=?", b);
+        String cmd = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO t_command(cmd_id,agent_id,type,status,payload) VALUES(?,?,'signature_update',4,'{}')", cmd, b);
+        try {
+            var stats = query.stats();
+            var latest = (Map<?,?>) ((List<?>) stats.get("latestDb")).get(0);
+            assertEquals(version, latest.get("db_version"));
+            assertEquals(1L, ((Number) ((Map<?,?>) stats.get("distribution")).get("synced")).longValue());
+            var page = query.signatureHosts("attention", needle.toUpperCase(Locale.ROOT), 1, 20);
+            assertEquals(version, page.get("version"));
+            assertEquals(true, page.get("usable"));
+            assertEquals(1, ((Number) page.get("total")).intValue());
+            var row = (Map<?,?>) ((List<?>) page.get("list")).get(0);
+            assertEquals(b, row.get("agent_id"));
+            assertEquals("different", row.get("sync_state"));
+            assertEquals(4, ((Number) row.get("update_status")).intValue());
+            assertFalse(row.containsKey("payload"));
+            assertEquals(1, ((List<?>) query.signatureHosts("synced", a, 1, 10).get("list")).size());
+            assertEquals(1, ((List<?>) query.signatureHosts("all", needle, 2, 1).get("list")).size());
+            assertEquals(List.of(), query.signatureHosts("all", needle, 3, 1).get("list"));
+            assertThrows(IllegalArgumentException.class, () -> query.signatureHosts("unknown", "", 1, 20));
+            jdbc.update("UPDATE t_agent SET virus_db_version='' WHERE agent_id=?", b);
+            assertEquals(1, ((List<?>) query.signatureHosts("missing", b, 1, 10).get("list")).size());
+            jdbc.update("UPDATE t_agent SET status=2 WHERE agent_id=?", b);
+            assertEquals(List.of(), query.signatureHosts("attention", needle, 1, 10).get("list"));
+            assertEquals(1, ((List<?>) query.signatureHosts("offline", needle, 1, 10).get("list")).size());
+            jdbc.update("UPDATE t_virus_db SET hash_count=0 WHERE id=?", release);
+            var empty = query.signatureHosts("unavailable", needle, 1, 10);
+            assertEquals(false, empty.get("usable"));
+            assertEquals(1, ((List<?>) empty.get("list")).size());
+            assertEquals(List.of(), query.signatureHosts("synced", needle, 1, 10).get("list"));
+        } finally {
+            jdbc.update("DELETE FROM t_command WHERE cmd_id=?", cmd);
+        }
+    }
+
     long task(List<String> agents) { long id=tx.execute(s->tasks.createTask("检测证据",agents,3,List.of("/tmp/harmless.sh"),actor)); created.add(id); return id; }
     RptVirusResult report(long task,boolean finding,RptVirusResult.Status status) {
         var r=RptVirusResult.newBuilder().setTaskId(Long.toString(task)).setMode(RptVirusResult.Mode.CUSTOM).setExecutionContract(2).setStatus(status).setDbVersion(version).setFilesScanned(1).setFilesSeen(1).setBytesRead(12).setCoverage("SHA256; internal rule head 2MiB; archives not expanded");

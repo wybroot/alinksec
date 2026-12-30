@@ -203,6 +203,15 @@ public class VirusController {
         return ApiResult.ok(query.whitelist());
     }
 
+    @GetMapping("/signature-hosts")
+    public ApiResult<Map<String, Object>> signatureHosts(
+            @RequestParam(defaultValue = "attention") String state,
+            @RequestParam(defaultValue = "") String keyword,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        return ApiResult.ok(query.signatureHosts(state, keyword, page, size));
+    }
+
     @GetMapping("/stats")
     public ApiResult<Map<String, Object>> stats() {
         return ApiResult.ok(query.stats());
