@@ -6,7 +6,7 @@
 
 - 用户确认 ALinkSec、测试机器和存储均为自有。主 Agent、审查 Agent、子 Agent 和接手任务的 Agent 均须遵循[全仓库自测约定](../../AGENTS.md#scope-of-development-and-self-testing)。开发、验证、任务委派与交接均须说明自测范围和实际目的，涉及数据完整性时列明校验对象、可信依据与异常处理。
 - 本轮起点为 [PR #107](https://github.com/wybroot/alinksec/pull/107) 的 `2a5735f11ecd68bcf7fa5841f44778c7beb788f5`，已确认 `386eafb` 合入。用户委托在自有开发环境防御性自测，已授权单次社区特征同步。按预览快照核对分片、入库和发布内容及主机回报，异常即停止验收。1 台已同步，CentOS 7 的 3 个候选包共 13 项待审核。未开启定时同步或派发核查。
-- [验证及剩余范围](backlog/BKL-038.md#2026-12-30-社区特征同步和-centos-7-候选) 对应 `feat/centos7-signature-candidates` 的 `435af07`，已推送，记录时待合并。开发预览已更新。恢复时通过 `git merge-base --is-ancestor 435af07 origin/main` 核对。按用户要求仅本地验证。
+- [验证及剩余范围](backlog/BKL-038.md#2026-12-30-社区特征同步和-centos-7-候选) 对应 PR #108，`435af07` 已随合并提交 `b1de3bae54e8aafc3a0e90ede6ce7cd2a328e38e` 合入 `main`。开发预览已更新。恢复时通过 `git merge-base --is-ancestor 435af07 origin/main` 核对。按用户要求仅本地验证。
 - 28 项 REV 中 17 项 `CLOSED`，11 项 `VERIFY`。[未解决事项](OPEN-ISSUES.md)
 - 2026-12-31 复核确认严格 X.509 链仍缺少 AKI/SKI。CertServiceTest 6/6 通过，但现有单测未覆盖严格扩展校验。已同步主机的历史特征更新繁忙回执与当前同步状态存在展示歧义。两项均只记录审查证据，未修改业务实现。
 
