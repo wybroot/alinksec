@@ -5,6 +5,7 @@ import com.alinksec.proto.*;
 import com.alinksec.service.command.CommandService;
 import com.alinksec.service.config.*;
 import com.alinksec.service.protect.PolicyStoreService;
+import com.alinksec.service.query.HostQueryService;
 import com.alinksec.service.query.VirusQueryService;
 import com.alinksec.service.virus.*;
 import com.alinksec.service.command.CommandLifecycleListener.TerminalState;
@@ -56,6 +57,46 @@ class DetectionEvidenceIntegrationTest {
         }
         if(pool!=null) pool.close();
     }
+    @Test void latestSignatureReceiptIsIndependentOfHeartbeatAndEarlierBusyResponses() {
+        var hosts = new HostQueryService(jdbc);
+        String download = UUID.randomUUID().toString();
+        String busy = UUID.randomUUID().toString();
+        String success = UUID.randomUUID().toString();
+        String insert = """
+                INSERT INTO t_command(cmd_id,agent_id,type,status,payload,result,created_at,finished_at)
+                VALUES(?,?,'signature_update',?,'{}',?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                """;
+        try {
+            // The first download finished after a second command had already returned busy.
+            jdbc.update(insert, download, a, 4, JsonUtils.write(Map.of("code", 0)));
+            jdbc.update(insert, busy, a, 5, JsonUtils.write(Map.of("code", 2, "message", "特征库更新进行中")));
+            jdbc.update("UPDATE t_command SET created_at='2025-01-01 01:00:00', finished_at='2025-01-01 01:03:00' WHERE cmd_id=?", download);
+            jdbc.update("UPDATE t_command SET created_at='2025-01-01 01:01:00', finished_at='2025-01-01 01:02:00' WHERE cmd_id=?", busy);
+            assertSignatureReceipt(hosts, busy, 5, 1);
+            // A later check confirms the same version. Keep the older failure for auditing.
+            jdbc.update(insert, success, a, 4, JsonUtils.write(Map.of("code", 0, "message",
+                    JsonUtils.write(Map.of("mode", "already-current", "version", version, "downloaded_bytes", 0)))));
+            assertSignatureReceipt(hosts, success, 4, 0);
+            assertEquals(5, jdbc.queryForObject("SELECT status FROM t_command WHERE cmd_id=?", Integer.class, busy));
+        } finally {
+            jdbc.update("DELETE FROM t_command WHERE cmd_id IN (?,?,?)", download, busy, success);
+        }
+    }
+
+    private void assertSignatureReceipt(HostQueryService hosts, String commandId, int status, int busy) {
+        var rows = (List<?>) query.signatureHosts("synced", a, 1, 10).get("list");
+        assertEquals(1, rows.size());
+        var row = (Map<?,?>) rows.getFirst();
+        assertEquals("synced", row.get("sync_state"));
+        assertEquals(version, row.get("virus_db_version"));
+        assertEquals(status, ((Number) row.get("update_status")).intValue());
+        assertEquals(busy, ((Number) row.get("update_busy")).intValue());
+        var latest = (Map<?,?>) hosts.detail(a).get("latest_signature_update");
+        assertEquals(commandId, latest.get("cmd_id"));
+        assertEquals(status, ((Number) latest.get("status")).intValue());
+        assertFalse(latest.containsKey("payload"));
+    }
+
     @Test void signatureDistributionFollowsHeartbeatRatherThanCommandOrEmptyRelease() {
         String needle = "review!_%" + UUID.randomUUID().toString().substring(0, 8);
         jdbc.update("UPDATE t_agent SET hostname=? WHERE agent_id IN (?,?)", needle, a, b);

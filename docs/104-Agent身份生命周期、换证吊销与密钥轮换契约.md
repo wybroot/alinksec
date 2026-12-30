@@ -1,6 +1,6 @@
 # Agent 身份生命周期、换证吊销与密钥轮换契约（BKL-031）
 
-更新日期：2026-12-05；适用版本：v0.0.4。对应待办：[BKL-031](85-设计目标覆盖与补齐总台账.md)。
+更新日期：2026-12-31；适用版本：v0.0.4。对应待办：[BKL-031](85-设计目标覆盖与补齐总台账.md)。
 
 ## 1. 范围与现状
 
@@ -50,6 +50,19 @@
 
 - **平台 CA 平滑轮换**：[`CertService`](../server/alinksec-service/src/main/java/com/alinksec/service/cert/CertService.java) 支持在 `certDir` 中配置可选只读过渡文件 `ca-prev.crt` 与 `ca-next.crt`（严格校验证书格式与 `BasicConstraints >= 0`），并在 [`GrpcServerLifecycle`](../server/alinksec-gateway/src/main/java/com/alinksec/gateway/server/GrpcServerLifecycle.java) 信任锚与向 Agent 下发的 `ca_cert` 捆绑包中同时包含活动 CA 与过渡 CA；集群模式下 [`ClusterRuntime`](../server/alinksec-service/src/main/java/com/alinksec/service/cluster/ClusterRuntime.java) 仅在这些可选文件存在时将其纳入配置指纹校验（不存在时不改变既有集群指纹）。
 - **JWT 平滑轮换与全量撤销**：[`JwtSecretHolder`](../server/alinksec-gateway/src/main/java/com/alinksec/gateway/rest/JwtSecretHolder.java) 支持可选 `ALINKSEC_JWT_PREVIOUS_SECRET` 或 `jwt.secret.previous`（集群模式下强制 `>=32` 字符与私有权限校验）；[`JwtUtil.verifyAny`](../server/alinksec-common/src/main/java/com/alinksec/common/util/JwtUtil.java) 在过渡窗口内同时验签主密钥与旧密钥，而新令牌始终仅用当前主密钥签发。管理员可通过 `POST /api/auth/sessions/revoke-all`（关键审计 `jwt_sessions_revoke_all`）立即递增全部账号 `auth_version` 并清空 `t_user_session`，使全平台现有会话立即失效。
+
+### 5.1 源码版的严格 X.509 校验
+
+全新初始化的平台 CA 带有主体密钥标识（SKI）。HTTPS、gRPC 使用的服务器证书和通过注册或 CSR 换证签发的 Agent 证书都带有 SKI 和颁发机构密钥标识（AKI）。AKI 优先沿用活动 CA 的 SKI，旧 CA 缺少 SKI 时由其公钥派生。签发过程仍分别限定服务器和客户端用途。
+
+**升级不会自动更换已有证书或私钥。** 旧叶证书缺少 AKI 时，严格校验可能返回错误 85。旧 CA 缺少 SKI 时，即使重新签发叶证书，也可能返回错误 86。出现任一错误时暂停严格客户端切换，保留原信任材料，在隔离环境验证 CA 过渡和叶证书轮换。不要删除证书目录或关闭校验。
+
+在测试环境使用可信 CA 副本、对应的公开证书和实际接入域名核对。若按 IP 接入，将 `-verify_hostname` 换为 `-verify_ip` 并传入实际 IP。两条命令均应返回 `OK`，不需要私钥。
+
+```sh
+openssl verify -x509_strict -CAfile ca.crt -purpose sslserver -verify_hostname "$SERVER_DNS" server.crt
+openssl verify -x509_strict -CAfile ca.crt -purpose sslclient client.crt
+```
 
 ## 6. 明确不覆盖与非宣称边界
 
