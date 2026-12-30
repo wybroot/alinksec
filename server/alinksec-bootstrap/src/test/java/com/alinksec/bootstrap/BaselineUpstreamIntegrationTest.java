@@ -140,8 +140,70 @@ class BaselineUpstreamIntegrationTest {
         int calls=artifactRequests.get();run();assertEquals(calls,artifactRequests.get());
         index(2,entry);service.retry(sourceId,releases().get(0).get("id").toString(),7L);artifacts.put(new java.net.URI(entry.path("url").asText()).getPath(),bytes);assertEquals("success",run().get("outcome"));assertEquals("imported",releases().get(0).get("state"));assertNotEquals(releases().get(0).get("first_receipt"),releases().get(0).get("import_receipt"));assertEquals(releases().get(0).get("current_receipt"),releases().get(0).get("import_receipt"));
         artifactStatus=302;var second=release("baseline","2",1,baseline("2",1));index(3,entry,second);assertEquals("artifact_download",run().get("issue"));assertEquals(1,releases().stream().filter(r->r.get("state").equals("imported")).count());
-        jdbc.update("UPDATE t_baseline_upstream_receipt SET expires_at=? WHERE source_id=? AND sequence=3",System.currentTimeMillis()-1,sourceId);int prior=artifactRequests.get();index(4,entry);assertEquals("success",run().get("outcome"));assertEquals(prior,artifactRequests.get());assertTrue(((Number)service.detail(sourceId).get("next_poll")).longValue()>System.currentTimeMillis()+3_000_000);
+        jdbc.update("UPDATE t_baseline_upstream_receipt SET expires_at=? WHERE source_id=? AND sequence=3",System.currentTimeMillis()-1,sourceId);int prior=artifactRequests.get();
+        assertRetryBlocked(releases().get(1));
+        index(4,entry);assertEquals("success",run().get("outcome"));assertEquals(prior,artifactRequests.get());assertTrue(((Number)service.detail(sourceId).get("next_poll")).longValue()>System.currentTimeMillis()+3_000_000);
     }
+    private void restartWithSources(List<BaselineUpstreamProperties.Source> sources) {
+        service.close();
+        props.setSources(sources);
+        service=new BaselineUpstreamService(jdbc,manager,props,downloader,baseline,scap);
+        service.initialize();
+    }
+
+    private void assertRetryBlocked(Map<String,Object> failed) {
+        var before=service.detail(sourceId);
+        var error=assertThrows(IllegalArgumentException.class,()->service.retry(sourceId,failed.get("id").toString(),7L));
+        assertTrue(error.getMessage().contains("签名索引"));
+        assertEquals(before,service.detail(sourceId), "Rejection must preserve the failure, attempts and schedule");
+    }
+
+    @Test void scopeChangeAndRemovalKeepEvidenceAndBlockRetryUntilVersionIsReconfirmed() throws Exception {
+        var first=release("baseline","1",1,baseline("1",1));
+        var second=release("baseline","2",1,baseline("2",1));
+        artifacts.remove(new java.net.URI(second.path("url").asText()).getPath());
+        index(1,first,second);
+        assertEquals("partial",run().get("outcome"));
+        var imported=releases().get(0);
+        var failed=releases().get(1);
+        assertEquals("failed",failed.get("state"));
+        String pkg=imported.get("package_id").toString();
+        byte[] original=index.get();
+        var snapshots=new LinkedHashMap<String,Object>();
+
+        restartWithSources(List.of());
+        snapshots.put("removed",snapshot(imported));
+        assertThrows(IllegalArgumentException.class,()->baseline.review(pkg,true,"removed",7L));
+        assertThrows(IllegalArgumentException.class,()->service.retry(sourceId,failed.get("id").toString(),7L));
+
+        publisher.setScopes(List.of("baseline:"+code));
+        restartWithSources(List.of(publisher));
+        assertEquals(0,((Number)service.detail(sourceId).get("enabled")).intValue());
+        snapshots.put("changed",snapshot(imported));
+        long revision=((Number)service.detail(sourceId).get("revision")).longValue();
+        service.schedule(sourceId,new BaselineUpstreamService.Schedule(revision,true,3_600_000,"changed scope"),7L);
+        snapshots.put("enabled",snapshot(imported));
+        assertThrows(IllegalArgumentException.class,()->baseline.review(pkg,true,"old receipt",7L));
+        assertRetryBlocked(failed);
+        index(2,first);
+        assertEquals("success",run().get("outcome"));
+        assertRetryBlocked(failed);
+        snapshots.put("renewed",snapshot(imported));
+        assertArrayEquals(original,service.receipt(sourceId,imported.get("first_receipt").toString()));
+        assertEquals(imported.get("import_receipt"),releases().get(0).get("import_receipt"));
+        assertNotEquals(imported.get("current_receipt"),releases().get(0).get("current_receipt"));
+        service.schedule(sourceId,new BaselineUpstreamService.Schedule(revision+1,false,3_600_000,"pause polling"),7L);
+        snapshots.put("paused",snapshot(imported));
+        assertEquals("approved",baseline.review(pkg,true,"verified current receipt",7L).get("status"));
+
+        String output=System.getenv("ALINKSEC_BASELINE_UPSTREAM_FIXTURES");
+        if(output!=null){
+            Path path=Files.createDirectories(Path.of(output));
+            Files.writeString(path.resolve(System.getProperty("alinksec.integration.database","sqlite")+"-trust.json"),
+                    JsonUtils.write(snapshots));
+        }
+    }
+
     @Test void disableDuringDownloadAndCompetingLeaseCannotCommitStaleContent()throws Exception{
         index(1,release("baseline","1",1,baseline("1",1)));artifactStarted=new CountDownLatch(1);artifactContinue=new CountDownLatch(1);
         String attempt=service.trigger(sourceId,7L).get("attemptId");assertTrue(artifactStarted.await(10,TimeUnit.SECONDS));long revision=((Number)service.detail(sourceId).get("revision")).longValue();

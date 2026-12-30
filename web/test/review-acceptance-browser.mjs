@@ -1346,6 +1346,33 @@ try {
   await shot('baseline-upstreams-trust-rotated.png')
   checks.push('rev-025-baseline-upstream-rotated-trust-config-status')
 
+  // A package can expire while its review dialog remains open. Exercise the exact deadline.
+  const time = Date.now()
+  await page.clock.install({ time })
+  await page.clock.pauseAt(time + 1000)
+  const receipt = { source_id: 'upstream-sec', release_id: 'rel-2', configured: 1, source_config: 'cfg',
+    receipt_config: 'cfg', remote_status: 'active', sequence: 3, expires_at: time + 61_000 }
+  scapCandidate.upstream = [receipt]
+  scapCandidate.testReady = true
+  await page.goto(`${base}/scap?package=${scapCandidate.id}`)
+  const audit = page.getByRole('dialog', { name: 'SCAP 内容审核' })
+  const publish = audit.getByRole('button', { name: '发布内容', exact: true })
+  await expect(publish).toBeEnabled()
+  await audit.getByPlaceholder('填写审核、测试或发布说明').fill('保留审核意见')
+  await page.clock.fastForward(60_000)
+  await expect(audit.locator('.provenance .el-tag')).toHaveText('索引已过期')
+  await expect(publish).toBeDisabled()
+  await expect(audit.getByRole('button', { name: '下发内容测试' })).toBeDisabled()
+  await expect(audit.getByRole('button', { name: '撤回内容' })).toBeEnabled()
+  receipt.expires_at += 3_600_000
+  await page.clock.resume()
+  await audit.getByRole('button', { name: '刷新版本' }).click()
+  await expect(publish).toBeEnabled()
+  await expect(audit.getByPlaceholder('填写审核、测试或发布说明')).toHaveValue('保留审核意见')
+  delete scapCandidate.upstream
+  delete scapCandidate.testReady
+  checks.push('rev-025-scap-expiry-blocks-adoption-and-refresh-restores-it')
+
   // 8. REV-026: Both pickers use package decisions, including retry and a host going stale.
   await page.goto(`${base}/scap`)
   await page.getByRole('row').filter({ hasText: '已审核待测试发布' }).getByRole('button', { name: '查看' }).click()

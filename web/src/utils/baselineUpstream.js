@@ -10,7 +10,7 @@ export function upstreamReleaseStatus(release, detailOrSource = null, nowMs = Da
   const sourceConfig = String(detailOrSource?.config_hash ?? release?.source_config ?? '')
   const receiptConfig = String(release?.receipt_config ?? '')
   const remoteStatus = String(release?.remote_status || '')
-  const withdrawn = remoteStatus === 'withdrawn' || (remoteStatus !== '' && remoteStatus !== 'active')
+  const withdrawn = remoteStatus === 'withdrawn'
   const configChanged = Boolean(sourceConfig && receiptConfig && receiptConfig !== sourceConfig)
   const expiresAt = Number(release?.expires_at || 0)
   const expired = !Number.isFinite(expiresAt) || expiresAt <= nowMs
@@ -33,13 +33,23 @@ export function upstreamReleaseStatus(release, detailOrSource = null, nowMs = Da
       reason: '上游内容已撤回，候选版本暂不能继续审核、测试或发布；已发布规则可人工撤回。',
     }
   }
+  if (remoteStatus !== 'active' || ![true, 1, '1'].includes(configuredValue) ||
+      !sourceConfig.trim() || !receiptConfig.trim() || !Number.isFinite(expiresAt) || expiresAt <= 0) {
+    return {
+      adoptable: false,
+      code: 'unverified',
+      label: '凭据不完整',
+      tagType: 'warning',
+      reason: '无法核对来源状态或签名凭据，请刷新版本并检查服务端配置。',
+    }
+  }
   if (configChanged) {
     return {
       adoptable: false,
       code: 'config_changed',
       label: '信任配置已变更',
       tagType: 'warning',
-      reason: '来源信任配置（公钥、地址或包范围）已变更，需启用来源并接受按新配置签发且序号递增的索引后才能继续审核、测试或发布。',
+      reason: '来源信任配置（公钥、地址或包范围）已变更，请核对来源并同步包含此版本、按新配置签发且序号递增的索引。',
     }
   }
   if (expired) {
@@ -65,8 +75,6 @@ export function upstreamSourceTrustMismatch(detail) {
   const sourceConfig = String(detail.config_hash || '')
   if (!sourceConfig) return false
   const receiptConfig = String(detail.receipt?.receipt_config || '')
-  if (receiptConfig && receiptConfig !== sourceConfig) return true
-  return Array.isArray(detail.releases) && detail.releases.some(
-    r => r && r.remote_status === 'active' && r.receipt_config && String(r.receipt_config) !== sourceConfig
-  )
+  // An omitted release can still be bound to an older receipt after a successful sync.
+  return Boolean(receiptConfig && receiptConfig !== sourceConfig)
 }

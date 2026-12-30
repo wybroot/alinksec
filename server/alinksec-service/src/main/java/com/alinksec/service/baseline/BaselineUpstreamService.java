@@ -78,10 +78,15 @@ public class BaselineUpstreamService {
     }
     public Map<String,String> trigger(String id,Long actor){ScapStore.actor(actor);configured(id);requireEnabled(state(id));return enqueue(id,"manual",actor);}
     public Map<String,Object> retry(String sourceId,String releaseId,Long actor){
-        ScapStore.actor(actor);configured(sourceId);
-        tx.executeWithoutResult(status->{BaselineUpstreamGuard.lock(jdbc);requireEnabled(state(sourceId));
+        ScapStore.actor(actor);
+        tx.executeWithoutResult(status->{
+            BaselineUpstreamGuard.lock(jdbc);
+            configured(sourceId);
+            var source=state(sourceId);
+            requireEnabled(source);
             var row=one("SELECT * FROM t_baseline_upstream_release WHERE id=? AND source_id=?",releaseId,sourceId);
             if(!row.get("state").equals("failed")||!row.get("remote_status").equals("active"))throw new IllegalArgumentException("仅活动的失败版本可以重试");
+            if(!receiptCurrent(row,source))throw new IllegalArgumentException("该版本的签名索引已过期或信任配置已变更，请先同步包含此版本的有效索引");
             jdbc.update("UPDATE t_baseline_upstream_release SET state='pending',attempts=0,issue='' WHERE id=?",releaseId);
             jdbc.update("UPDATE t_baseline_upstream_source SET next_poll=0 WHERE id=?",sourceId);recordControl(sourceId,"retry",actor,"管理员重新尝试失败版本 "+releaseId);
         });return detail(sourceId);
@@ -221,8 +226,13 @@ public class BaselineUpstreamService {
     }
     private void requireRelease(Map<String,Object> release){
         var fresh=one("SELECT * FROM t_baseline_upstream_release WHERE id=?",release.get("id"));
-        var receipt=one("SELECT expires_at,config_hash FROM t_baseline_upstream_receipt WHERE id=?",fresh.get("current_receipt"));
-        if(!fresh.get("remote_status").equals("active")||fresh.get("state").equals("imported")||number(receipt,"expires_at")<=System.currentTimeMillis()||!receipt.get("config_hash").equals(state(release.get("source_id").toString()).get("config_hash")))throw new Failure("release_unavailable");
+        if(!fresh.get("remote_status").equals("active")||fresh.get("state").equals("imported")
+                ||!receiptCurrent(fresh,state(fresh.get("source_id").toString())))throw new Failure("release_unavailable");
+    }
+    private boolean receiptCurrent(Map<String,Object> release,Map<String,Object> source){
+        // A newer source index may omit this version. Check the receipt bound to the release itself.
+        var receipt=one("SELECT expires_at,config_hash FROM t_baseline_upstream_receipt WHERE id=?",release.get("current_receipt"));
+        return number(receipt,"expires_at")>System.currentTimeMillis()&&receipt.get("config_hash").equals(source.get("config_hash"));
     }
     private void failRelease(Context context,Map<String,Object> release,String issue){tx.executeWithoutResult(status->{assertCurrent(context);jdbc.update("UPDATE t_baseline_upstream_release SET state='failed',issue=? WHERE id=? AND state<>'imported'",issue,release.get("id"));});}
     private void finish(Context context,String outcome,String issue,int imported){

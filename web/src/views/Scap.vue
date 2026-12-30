@@ -41,7 +41,7 @@
 
     <el-dialog v-model="packageVisible" title="SCAP 内容审核" width="min(960px, calc(100vw - 32px))">
       <template v-if="selected">
-        <BaselineUpstreamProvenance :entries="selected.upstream" />
+        <BaselineUpstreamProvenance :now-ms="upstreamNow" :entries="selected.upstream" />
         <el-descriptions :column="1" border>
           <el-descriptions-item label="内容">{{ selected.name }} · {{ selected.version }} · {{ label(selected.status) }}</el-descriptions-item>
           <el-descriptions-item label="Benchmark">{{ selected.metadata.manifest.benchmarkId }}</el-descriptions-item>
@@ -56,17 +56,18 @@
           <el-button @click="download(`/api/baseline/scap/packages/${selected.id}/content`, 'scap-content.zip')">下载下发内容</el-button>
           <el-button v-if="selected.last_test_task" @click="viewTask({ id: selected.last_test_task })">查看最近测试</el-button>
         </div>
+        <el-button v-if="selected.upstream?.length" :disabled="saving" @click="viewPackage(selected)">刷新版本</el-button>
         <template v-if="admin && ['candidate', 'approved', 'published'].includes(selected.status)">
           <el-input v-model="note" type="textarea" maxlength="2000" show-word-limit placeholder="填写审核、测试或发布说明" />
           <ScapTargetPicker v-if="selected.status === 'approved'" v-model="testPicker.ids"
-            :picker="testPicker" :disabled="saving" placeholder="选择适用且就绪的测试主机（最多 10 台）" style="margin-top:12px" />
+            :picker="testPicker" :disabled="saving || upstreamBlocked" placeholder="选择适用且就绪的测试主机（最多 10 台）" style="margin-top:12px" />
           <div class="toolbar">
             <template v-if="selected.status === 'candidate'">
-              <el-button type="primary" :loading="saving" @click="decide('approve')">批准测试</el-button><el-button type="danger" :loading="saving" @click="decide('reject')">拒绝内容</el-button>
+              <el-button type="primary" :disabled="upstreamBlocked" :loading="saving" @click="decide('approve')">批准测试</el-button><el-button type="danger" :loading="saving" @click="decide('reject')">拒绝内容</el-button>
             </template>
             <template v-if="selected.status === 'approved'">
-              <el-button :loading="saving" :disabled="!testPicker.canSubmit" @click="decide('test')">下发内容测试</el-button>
-              <el-button type="primary" :disabled="!selected.testReady" :loading="saving" @click="decide('publish')">发布内容</el-button>
+              <el-button :loading="saving" :disabled="upstreamBlocked || !testPicker.canSubmit" @click="decide('test')">下发内容测试</el-button>
+              <el-button type="primary" :disabled="upstreamBlocked || !selected.testReady" :loading="saving" @click="decide('publish')">发布内容</el-button>
               <span class="hint">发布需要完整测试结果，且无 error／unknown。</span>
             </template>
             <el-button v-if="['approved', 'published'].includes(selected.status)" :loading="saving" @click="decide('withdraw')">撤回内容</el-button>
@@ -119,6 +120,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { useUpstreamReview } from '../composables/useUpstreamReview'
 import BaselineUpstreamProvenance from '../components/BaselineUpstreamProvenance.vue'
 const route = useRoute()
 import { ElMessage } from 'element-plus'
@@ -131,6 +133,7 @@ const canRun = computed(() => ['admin', 'operator'].includes(getUser()?.role))
 const loading = ref(false), saving = ref(false), packages = ref([]), targets = ref([]), tasks = ref({ items: [], total: 0 }), page = ref(1), tab = ref('packages')
 const fileInput = ref(), selected = ref(null), task = ref(null), packageVisible = ref(false), taskVisible = ref(false), createVisible = ref(false)
 const note = ref(''), expandedHosts = ref([]), form = ref({ name: '', packageId: '' })
+const { now: upstreamNow, blocked: upstreamBlocked, refusal } = useUpstreamReview(selected, packageVisible)
 const labels = { candidate: '待审核', approved: '已审核待测试发布', rejected: '已拒绝', published: '已发布', withdrawn: '已撤回', starting: '引擎检查中', disabled: '未启用', ready: '就绪', running: '执行中', unavailable: '不可用', offline: '离线', unsupported: 'Agent 不支持', stale: '状态已过期', pending: '等待结果', complete: '执行完成', partial: '部分执行失败', failed: '执行失败', timeout: '已超时' }
 const names = { pass: '通过', fail: '失败', error: '执行异常', unknown: '未知', notapplicable: '不适用', notchecked: '未检查', notselected: '未选择', informational: '信息项', fixed: '已修复' }
 const label = value => labels[value] || value
@@ -146,12 +149,13 @@ async function refresh() {
 let packageRequest = 0
 async function viewPackage(row) {
   const current = ++packageRequest
+  const keepNote = packageVisible.value && selected.value?.id === row.id
   selected.value = null
   try {
     const detail = await fetchScapPackage(row.id)
     if (current !== packageRequest) return
     selected.value = detail
-    note.value = ''
+    if (!keepNote) note.value = ''
     packageVisible.value = true
   } catch (e) {
     if (current === packageRequest) ElMessage.error(e.message)
@@ -166,6 +170,9 @@ async function upload(event) {
   try { const value = await importScapPackage(file); await refresh(); await viewPackage(value); ElMessage.success('内容已导入，等待审核') } catch (e) { ElMessage.error(e.message) } finally { saving.value = false }
 }
 async function decide(action) {
+  if (saving.value) return
+  const reason = refusal(action)
+  if (reason) return ElMessage.warning(reason)
   if (!note.value.trim()) return ElMessage.error('请填写操作说明')
   if (action === 'test' && !testPicker.canSubmit) return ElMessage.error('请选择 1 至 10 台适用的测试主机')
   saving.value = true

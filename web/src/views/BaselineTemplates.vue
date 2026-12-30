@@ -73,7 +73,7 @@
       <div v-loading="detailLoading" style="max-height:calc(80vh - 130px);overflow-y:auto">
         <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" />
         <template v-if="detail">
-          <BaselineUpstreamProvenance :entries="detail.upstream" />
+          <BaselineUpstreamProvenance :now-ms="upstreamNow" :entries="detail.upstream" />
           <h3>{{ detail.document.name }} · {{ detail.version }} · {{ status(detail.status) }}</h3>
           <p>{{ os(detail.document.osType) }} · {{ detail.document.product }} · {{ detail.document.osVersionPattern }}</p>
           <p>来源：<a :href="detail.document.source.url" target="_blank" rel="noopener noreferrer">{{ detail.document.source.name }}</a> · {{ detail.document.source.version }}</p>
@@ -108,11 +108,11 @@
           </template>
           <div v-if="admin" class="actions">
             <el-input v-model="note" type="textarea" :rows="2" maxlength="2000" placeholder="审核、发布或撤回说明；发布时请说明测试结果及未通过项" aria-label="审核说明" />
-            <div v-if="detail.status === 'candidate'" class="button-row"><el-button :loading="busy" @click="act('reject')">拒绝候选版本</el-button><el-button type="primary" :loading="busy" @click="act('approve')">审核通过</el-button></div>
+            <div v-if="detail.status === 'candidate'" class="button-row"><el-button :loading="busy" @click="act('reject')">拒绝候选版本</el-button><el-button type="primary" :disabled="upstreamBlocked" :loading="busy" @click="act('approve')">审核通过</el-button></div>
             <template v-if="detail.status === 'approved'">
               <p>仅向所选测试主机下发核查，不执行修复。</p>
-              <el-select v-model="testAgents" multiple filterable placeholder="选择 1 至 10 台适用测试主机" aria-label="测试主机" style="width:100%"><el-option v-for="host in detail.testTargets" :key="host.agent_id" :value="host.agent_id" :label="`${host.hostname} · ${host.os_version || os(host.os_type)}`" /></el-select>
-              <div class="button-row"><el-button :disabled="!testAgents.length" :loading="busy" @click="act('test')">下发测试核查</el-button><el-button type="primary" :disabled="!detail.testReady" :loading="busy" @click="act('publish')">发布为可选模板</el-button><el-button type="warning" :loading="busy" @click="act('withdraw')">撤回版本</el-button></div>
+              <el-select v-model="testAgents" :disabled="upstreamBlocked" multiple filterable placeholder="选择 1 至 10 台适用测试主机" aria-label="测试主机" style="width:100%"><el-option v-for="host in detail.testTargets" :key="host.agent_id" :value="host.agent_id" :label="`${host.hostname} · ${host.os_version || os(host.os_type)}`" /></el-select>
+              <div class="button-row"><el-button :disabled="upstreamBlocked || !testAgents.length" :loading="busy" @click="act('test')">下发测试核查</el-button><el-button type="primary" :disabled="upstreamBlocked || !detail.testReady" :loading="busy" @click="act('publish')">发布为可选模板</el-button><el-button type="warning" :loading="busy" @click="act('withdraw')">撤回版本</el-button></div>
             </template>
             <div v-if="detail.status === 'published'" class="button-row"><el-button type="warning" :loading="busy" @click="act('withdraw')">撤回版本</el-button></div>
           </div>
@@ -129,6 +129,7 @@ import { defineAsyncComponent } from 'vue'
 const catalog = ref(false)
 const BaselineCatalog = defineAsyncComponent(() => import('../components/BaselineCatalog.vue'))
 import { useRoute } from 'vue-router'
+import { useUpstreamReview } from '../composables/useUpstreamReview'
 import BaselineUpstreamProvenance from '../components/BaselineUpstreamProvenance.vue'
 const route = useRoute()
 import { ElMessage } from 'element-plus'
@@ -145,6 +146,7 @@ function openCatalog(type) {
 }
 const legacyRetired = ref(false)
 const visible = ref(false), detail = ref(null), detailLoading = ref(false), detailError = ref(''), note = ref(''), testAgents = ref([])
+const { now: upstreamNow, blocked: upstreamBlocked, refusal } = useUpstreamReview(detail, visible)
 const os = (type) => ({ 1: 'Linux', 2: 'Windows' }[Number(type)] || '未知系统')
 const status = (value) => ({ candidate: '待审核', approved: '待测试 / 发布', published: '已发布', withdrawn: '已撤回', rejected: '已拒绝' }[value] || value)
 const outcome = (item) => item.execution_status === 'error' ? '执行异常' : item.execution_status === 'legacy' ? '旧结果' : item.passed ? '通过' : '不合规'
@@ -180,7 +182,8 @@ async function loadOsMatrix() {
   }
 }
 async function open(id) {
-  visible.value = true; detailLoading.value = true; detailError.value = ''; detail.value = null; note.value = ''; testAgents.value = []
+  if (!visible.value || detail.value?.id !== id) note.value = ''
+  visible.value = true; detailLoading.value = true; detailError.value = ''; detail.value = null; testAgents.value = []
   try { detail.value = await fetchBaselinePackage(id) }
   catch (e) { detailError.value = e.message }
   finally { detailLoading.value = false }
@@ -194,6 +197,8 @@ async function importFile(candidate) {
 }
 async function act(action) {
   if (busy.value) return
+  const reason = refusal(action)
+  if (reason) return ElMessage.warning(reason)
   if (action !== 'test' && !note.value.trim()) return ElMessage.warning('请填写说明')
   busy.value = true
   try {
