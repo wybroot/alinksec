@@ -37,6 +37,8 @@ const ACTION_LABELS = {
 }
 
 const ENGINE_ISSUE_LABELS = {
+  rule_action_unreported: 'Agent 未上报该规则的独立动作',
+  rule_status_unreported: 'Agent 仅上报引擎统计，无法确认该规则的状态和动作',
   no_enabled_rules: '未启用规则',
   events_dropped: '事件丢弃，已降级',
   fallback_polling: '事件采集不可用，降级轮询',

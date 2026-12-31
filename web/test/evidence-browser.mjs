@@ -5,7 +5,7 @@ import { dirname, extname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { chromium, expect } from '@playwright/test'
-const web = resolve(dirname(fileURLToPath(import.meta.url)), '..'), dist = resolve(web, 'dist')
+const web = resolve(dirname(fileURLToPath(import.meta.url)), '..'), dist = resolve(process.env.ALINKSEC_EVIDENCE_DIST || resolve(web, 'dist'))
 const fixtures = resolve(web, '../.tmp/evidence-fixtures'), output = resolve(web, '../.tmp/evidence-browser')
 const fixture = JSON.parse(readFileSync(resolve(fixtures, 'console-sqlite.json')))
 assert.equal(fixture.database, 'sqlite')
@@ -26,6 +26,7 @@ const server = createServer((req, res) => {
 })
 await new Promise(done => server.listen(0, '127.0.0.1', done))
 const base = 'http://127.0.0.1:' + server.address().port
+let rejectCollection = false, targetOffline = false, heartbeatOffset = 0, rejected = 0
 let browser, role = 'admin', badDigest = false, failList = false, holdSamples = false, releaseSamples
 const checks = [], screenshots = [], downloads = [], writes = [], unexpected = [], errors = []
 try {
@@ -44,13 +45,24 @@ try {
     if (path.startsWith('/api/evidence')) {
       assert.equal(role, 'admin'); assert.equal(request.headers().authorization, 'Bearer evidence-fixture')
       if (method === 'GET' && path === '/api/evidence') return failList ? route.fulfill({ status: 503, json: { code: 50300, msg: '取证记录暂不可用' } }) : ok(fixture.history)
-      if (method === 'GET' && path === '/api/evidence/targets') return ok(fixture.targets.map(target => target.status === 1 && target.evidence_contract === 1 ? { ...target, last_heartbeat: new Date().toISOString() } : target))
+      if (method === 'GET' && path === '/api/evidence/targets') {
+        return ok(fixture.targets.map(target => {
+          if (target.agent_id === fixture.agent && targetOffline) return { ...target, status: 2 }
+          if (target.status !== 1 || target.evidence_contract !== 1) return target
+          return { ...target, last_heartbeat: new Date(Date.now() + heartbeatOffset).toISOString() }
+        }))
+      }
       if (method === 'GET' && path === `/api/evidence/targets/${fixture.agent}/samples`) {
         if (holdSamples) await new Promise(done => { releaseSamples = done })
         return ok(fixture.samples)
       }
       if (method === 'POST' && path === '/api/evidence') {
         const body = request.postDataJSON(); assert.equal(body.agentId, fixture.agent); assert.equal(body.kind, 'diagnostic'); assert.equal(body.findingId, null); assert.equal(body.reason, '排查 SEC-456'); assert.equal(body.actor, undefined)
+        if (rejectCollection) {
+          rejected++
+          targetOffline = true
+          return route.fulfill({ json: { code: 40000, msg: '需要最近在线且支持取证协议的 Linux／Windows Agent' } })
+        }
         writes.push({ method, path, body }); return ok(pending)
       }
       const match = path.match(/^\/api\/evidence\/([0-9a-f-]+)\/download$/)
@@ -70,6 +82,7 @@ try {
   const open = async () => { await page.goto(base + '/system'); await page.getByRole('tab', { name: '集中取证', exact: true }).click(); await expect(panel).toContainText(diagnostic.content_sha256) }
   const row = item => panel.locator('.el-table__body tr').filter({ hasText: item.content_sha256 })
   const shot = async name => { await page.screenshot({ path: resolve(output, name), animations: 'disabled' }); screenshots.push(name) }
+  await page.clock.install()
   await open()
   for (const state of ['文件已就绪', '采集中', '采集失败', '请求已超时']) await expect(panel).toContainText(state)
   await expect(panel.getByRole('button', { name: '发起采集', exact: true })).toBeDisabled()
@@ -97,6 +110,35 @@ try {
   await expect.poll(() => typeof releaseSamples).toBe('function'); holdSamples = false; releaseSamples()
   await expect(panel.locator('.el-select').nth(2)).not.toHaveClass(/is-loading/)
   await panel.locator('.el-select').nth(1).click(); await page.getByRole('option', { name: '主机诊断包', exact: true }).click()
+  const collect = panel.getByRole('button', { name: '发起采集', exact: true })
+  const purpose = panel.getByRole('textbox', { name: '取证用途', exact: true })
+  const refresh = panel.getByRole('button', { name: '刷新状态', exact: true })
+  await expect(collect).toBeEnabled()
+  await page.clock.fastForward(125_000)
+  heartbeatOffset = 125_000
+  await expect(panel).toContainText('心跳已过期')
+  await expect(collect).toBeDisabled()
+  await expect(purpose).toHaveValue('排查 SEC-456')
+  assert.deepEqual(writes, [])
+  await refresh.click()
+  await expect(collect).toBeEnabled()
+  await expect(purpose).toHaveValue('排查 SEC-456')
+  checks.push('rev-024-expiry-disables-collection-and-refresh-preserves-purpose')
+
+  rejectCollection = true
+  await collect.click()
+  await expect(panel).toContainText('需要最近在线')
+  await expect(panel).toContainText('当前已选主机不可采集（离线）')
+  await expect(panel).toContainText('点击「刷新状态」重试')
+  await expect(collect).toBeDisabled()
+  await expect(purpose).toHaveValue('排查 SEC-456')
+  assert.equal(rejected, 1)
+  assert.deepEqual(writes, [])
+  targetOffline = rejectCollection = false
+  await refresh.click()
+  await expect(panel).not.toContainText('需要最近在线')
+  await expect(purpose).toHaveValue('排查 SEC-456')
+  checks.push('rev-024-rejection-reloads-target-and-offers-recovery')
   await expect(panel.getByRole('button', { name: '发起采集', exact: true })).toBeEnabled()
   await panel.getByRole('button', { name: '发起采集', exact: true }).click(); await expect.poll(() => writes.filter(write => write.method === 'POST').length).toBe(1)
   checks.push('pending_sample_lookup_disables_collection_and_actor_free_request_is_bound_to_selected_host')

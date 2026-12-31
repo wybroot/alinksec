@@ -44,6 +44,8 @@ const posts = []
 const errors = []
 const unexpected = []
 const auditQueries = []
+let holdCoverage = false, releaseCoverage, failCoverage = false
+const coverageQueries = []
 let failAudit = false
 let failHealth = false
 let failEvidence = false, failMatrix = false, failSync = false
@@ -144,31 +146,36 @@ try {
       })
     }
     if (method === 'GET' && path === '/api/protect/coverage') {
+      const state = url.searchParams.get('state')
+      coverageQueries.push(state)
+      if (holdCoverage) await new Promise(done => { releaseCoverage = done })
+      if (failCoverage) return route.fulfill({ json: { code: 500, msg: '防护覆盖读取失败' } })
+      const blocked = state === 'degraded'
+      const issue = blocked ? 'auth_log_delivery_blocked' : 'auth_log_unavailable'
+      const rule = (rule_id, name, effective_action, state = 'effective', issue = '') =>
+        ({ rule_id, name, expected_version: 3, expected_enabled: true, state, effective_action, issue })
       return ok({
         expected_policy_version: 'v12',
         summary: { hosts_total: 1, effective_hosts: 0, degraded_hosts: 1, outdated_hosts: 0, failed_hosts: 0, offline_hosts: 0 },
-        items: [
-          {
-            agent_id: 'agent-edge-1',
-            hostname: 'edge-ubuntu-01',
-            ip: '192.0.2.11',
-            overall_state: 'degraded',
-            applied_policy_version: 'v12',
-            expected_policy_version: 'v12',
-            policy_apply_state: 'applied',
-            effective_engines: 2,
-            applicable_engines: 3,
-            engines: [
-              { key: 'ransom_decoy', name: '勒索诱饵', state: 'effective' },
-              { key: 'login_guard', name: '登录防护', state: 'degraded', issue: 'auth_log_delivery_blocked' },
-            ],
-            rules: [
-              { rule_id: 'PR-0010', name: '勒索诱饵防护', expected_version: 3, expected_enabled: true, state: 'effective', effective_action: 'kill' },
-              { rule_id: 'PR-0011', name: '加密行为分析', expected_version: 2, expected_enabled: true, state: 'effective', effective_action: 'kill_and_isolate' },
-              { rule_id: 'PR-0003', name: 'SSH 登录防护', expected_version: 4, expected_enabled: true, state: 'degraded', effective_action: 'alert_only', issue: 'auth_log_delivery_blocked' },
-            ],
-          },
-        ],
+        items: [{
+          agent_id: 'agent-edge-1', hostname: 'edge-ubuntu-01', ip: '192.0.2.11',
+          overall_state: 'degraded', applied_policy_version: 'v12', expected_policy_version: 'v12',
+          policy_apply_state: 'applied', effective_engines: 3, applicable_engines: 4,
+          engines: [
+            { key: 'decoy', name: '勒索防护', state: 'ready' },
+            { key: 'process', name: '进程防护', state: 'ready', applied_action: 'kill' },
+            { key: 'file_tamper', name: '文件防护', state: 'ready' },
+            { key: 'login', name: '登录防护', state: 'unavailable', applicable: true, issue },
+          ],
+          rules: [
+            rule('PR-0010', '勒索诱饵防护', 'kill_and_isolate'),
+            rule('PR-0011', '加密行为分析', 'alert_only'),
+            rule('PR-0001', '进程告警', 'alert_only'),
+            rule('PR-0002', '进程阻断', 'kill'),
+            rule('PR-0005', '文件防护', 'unknown', 'effective', 'rule_action_unreported'),
+            rule('PR-0003', 'SSH 登录防护', 'none', 'unavailable', issue),
+          ],
+        }],
         total: 1,
       })
     }
@@ -904,18 +911,62 @@ try {
     screenshots.push(name)
   }
 
-  // 1. REV-015 / REV-017 / REV-018: Mobile 390x844 per-rule protection coverage cards
-  await page.setViewportSize({ width: 390, height: 844 })
+  // Resize the same response. Assert status and action within each rule so swapped actions fail.
   await page.goto(`${base}/protect`)
-  const mobileRuleList = page.getByTestId('mobile-rule-list')
-  await expect(mobileRuleList).toBeVisible()
-  await expect(mobileRuleList).toContainText('PR-0010')
-  await expect(mobileRuleList).toContainText('PR-0011')
-  await expect(mobileRuleList).toContainText('PR-0003')
-  await expect(mobileRuleList).toContainText('认证日志批次交付受阻')
+  const coverage = page.getByTestId('protection-coverage')
+  const expectedRules = [
+    ['PR-0010', '已生效', '查杀并隔离'],
+    ['PR-0011', '已生效', '仅告警'],
+    ['PR-0001', '已生效', '仅告警'],
+    ['PR-0002', '已生效', '结束进程'],
+    ['PR-0005', '已生效', '动作未知', 'Agent 未上报该规则的独立动作'],
+    ['PR-0003', '依赖不可用', '无动作', '未检测到可用的 SSH 认证日志源状态'],
+  ]
+  await coverage.locator('.el-table__expand-icon').click()
+  for (const width of [1440, 640, 390]) {
+    await page.setViewportSize({ width, height: width === 1440 ? 960 : 844 })
+    const desktop = width > 640
+    const rows = desktop ? coverage.locator('.rule-expand .el-table__body tr') : coverage.getByTestId('mobile-rule-item')
+    await expect(rows).toHaveCount(expectedRules.length)
+    for (const [id, state, action, reason] of expectedRules) {
+      const row = rows.filter({ hasText: id })
+      await expect(row.getByText(state, { exact: true })).toBeVisible()
+      await expect(row.getByText(desktop ? action : '有效动作：' + action, { exact: true })).toBeVisible()
+      if (reason) await expect(row.getByText(reason, { exact: true })).toBeVisible()
+    }
+    if (!desktop) {
+      assert.ok(await coverage.locator('.table').evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    }
+  }
+  assert.deepEqual(coverageQueries, ['all'])
+  await coverage.getByTestId('mobile-rule-list').scrollIntoViewIfNeeded()
+  await shot('protect-mobile-rules.png')
+  checks.push('rev-015-017-desktop-640-390-per-rule-actions-and-reasons')
+
+  // A slow refresh must not overwrite the selected filter or its newer response.
+  holdCoverage = true
+  await coverage.getByRole('button', { name: '刷新覆盖' }).click()
+  await expect.poll(() => typeof releaseCoverage).toBe('function')
+  holdCoverage = false
+  await coverage.locator('.el-select').click()
+  await page.getByRole('option', { name: '降级运行', exact: true }).click()
+  const loginRule = coverage.getByTestId('mobile-rule-item').filter({ hasText: 'PR-0003' })
+  await expect(loginRule).toContainText('认证日志批次交付受阻')
+  const oldResult = page.waitForResponse(res => res.url().includes('/api/protect/coverage?') && res.url().includes('state=all'))
+  releaseCoverage()
+  await (await oldResult).finished()
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+  await expect(loginRule).toContainText('认证日志批次交付受阻')
+  failCoverage = true
+  await coverage.getByRole('button', { name: '刷新覆盖' }).click()
+  await expect(coverage).toContainText('防护覆盖读取失败')
+  await expect(coverage.locator('.summary-strip')).toHaveCount(0)
+  failCoverage = false
+  await coverage.getByRole('button', { name: '重试' }).click()
+  await expect(loginRule).toContainText('认证日志批次交付受阻')
+  assert.equal(coverageQueries.at(-1), 'degraded')
   await expect(page.getByTestId('file-watch')).toContainText('未覆盖根目录 2')
   await expect(page.getByTestId('file-watch')).toContainText('跳过子目录 5')
-  await shot('protect-mobile-rules.png')
   checks.push('rev-015-017-018-bkl-008-mobile-per-rule-coverage-and-file-watch-scope')
 
   // 2. REV-022 / BKL-010 / BKL-020 / BKL-026 / BKL-038 / BKL-045 / Config Integrity: Host groups, drawer & manual IP block

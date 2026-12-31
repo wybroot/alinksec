@@ -4,11 +4,11 @@
       <div>
         <h4>逐主机策略应用与引擎生效状态</h4>
         <p class="help">
-          期望策略版本 <b class="mono">{{ expectedVersion || '—' }}</b> · 离线、应用失败、版本滞后、旧版 Agent 或依赖缺失绝不显示为“已生效”。
+          期望策略版本 <b class="mono">{{ expectedVersion || '—' }}</b> · 未上报独立动作时，请以规则明细中的“动作未知”为准。
         </p>
       </div>
       <div class="controls">
-        <el-select v-model="stateFilter" size="small" style="width:130px" @change="onFilterChange">
+        <el-select v-model="stateFilter" aria-label="覆盖状态" size="small" style="width:130px" @change="onFilterChange">
           <el-option v-for="opt in filterOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
         <el-button size="small" :loading="loading" @click="refresh">刷新覆盖</el-button>
@@ -16,12 +16,10 @@
     </div>
 
     <div class="summary-strip" v-if="summary">
-      <span>主机 {{ summary.hosts_total ?? 0 }}</span>
-      <span>已生效 {{ summary.effective_hosts ?? 0 }}</span>
-      <span>降级 {{ summary.degraded_hosts ?? 0 }}</span>
-      <span>滞后 {{ summary.outdated_hosts ?? 0 }}</span>
-      <span>失败 {{ summary.failed_hosts ?? 0 }}</span>
-      <span>离线 {{ summary.offline_hosts ?? 0 }}</span>
+      <span v-for="opt in filterOptions" :key="opt.value">
+        {{ opt.value === 'all' ? '全部主机' : opt.label }}
+        <b>{{ summary[opt.value === 'all' ? 'hosts_total' : opt.value + '_hosts'] ?? 0 }}</b>
+      </span>
     </div>
 
     <el-alert v-if="error" :title="error" type="error" :closable="false">
@@ -149,11 +147,11 @@
 
     <el-pagination
       v-if="total > 20"
-      v-model:current-page="page"
+      :current-page="page"
       :page-size="20"
       :total="total"
       layout="prev, pager, next"
-      @current-change="refresh"
+      @current-change="onPageChange"
     />
   </section>
 </template>
@@ -202,27 +200,41 @@ const engineIssues = (row) => (row.engines || [])
   .filter(eng => eng.applicable && (eng.state === 'unavailable' || eng.state === 'degraded') && eng.issue)
   .map(eng => `${eng.name}: ${engineIssueLabel(eng.issue)}`)
 
+let requestId = 0
 async function refresh() {
-  if (loading.value) return
+  const id = ++requestId
   loading.value = true
   error.value = ''
   try {
     const data = await fetchProtectionCoverage(page.value, 20, '', stateFilter.value)
+    if (id !== requestId) return
     items.value = data.items || []
     total.value = Number(data.total || 0)
     expectedVersion.value = data.expected_policy_version || ''
     summary.value = data.summary || null
   } catch (e) {
+    if (id !== requestId) return
+    summary.value = null
+    expectedVersion.value = ''
     items.value = []
     total.value = 0
     error.value = e.message || '防护覆盖状态加载失败'
   } finally {
-    loading.value = false
+    if (id === requestId) loading.value = false
   }
 }
 
 function onFilterChange() {
   page.value = 1
+  items.value = []
+  total.value = 0
+  refresh()
+}
+
+function onPageChange(next) {
+  if (next === page.value) return
+  page.value = next
+  items.value = []
   refresh()
 }
 
@@ -231,9 +243,10 @@ onMounted(() => {
   updateViewport()
   window.addEventListener('resize', updateViewport)
   refresh()
-  timer = setInterval(refresh, 15000)
+  timer = setInterval(() => { if (!loading.value) refresh() }, 15000)
 })
 onUnmounted(() => {
+  requestId++
   clearInterval(timer)
   window.removeEventListener('resize', updateViewport)
 })
@@ -244,18 +257,24 @@ onUnmounted(() => {
 .heading { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 10px; }
 .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .help { font-size: 12px; line-height: 1.6; color: #64748b; overflow-wrap: anywhere; }
-.summary-strip { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0 12px; font-size: 12px; color: #cbd5e1; }
+.summary-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(94px, 1fr)); gap: 8px; margin: 12px 0; }
+.summary-strip span { display: grid; gap: 4px; padding: 8px 10px; background: #f4f7f9; border-radius: 6px; font-size: 12px; color: #52657a; }
+.summary-strip b { color: #20364a; font-size: 16px; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .summary-strip { grid-template-columns: repeat(3, 1fr); gap: 5px; }
+  .summary-strip span { padding: 7px; }
+}
 .table { overflow-x: auto; }
 .eng-tags { display: flex; flex-wrap: wrap; gap: 6px; }
-.err-line { font-size: 12px; color: #f87171; overflow-wrap: anywhere; margin-top: 2px; }
+.err-line { font-size: 12px; color: #b54708; overflow-wrap: anywhere; margin-top: 2px; }
 .rule-expand { padding: 8px 12px; }
-.host-card { padding: 12px 0; border-bottom: 1px solid #334155; overflow-wrap: anywhere; }
+.host-card { padding: 12px 0; border-bottom: 1px solid #dbe4ec; overflow-wrap: anywhere; }
 .host-card:last-child { border-bottom: 0; }
 .card-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
-.mobile-rules { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #334155; display: flex; flex-direction: column; gap: 6px; }
+.mobile-rules { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #dbe4ec; display: flex; flex-direction: column; gap: 6px; }
 .mobile-rules-title { margin-bottom: 2px; }
-.mobile-rule-item { padding: 6px 8px; border-radius: 6px; background: rgba(15, 23, 42, 0.35); border: 1px solid rgba(148, 163, 184, 0.16); }
+.mobile-rule-item { padding: 10px; border-radius: 8px; background: #f8fafc; border: 1px solid #dbe4ec; }
 .mobile-rule-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; }
-.mobile-rule-name { flex: 1; min-width: 110px; font-weight: 500; }
-.mobile-rule-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-top: 2px; }
+.mobile-rule-name { flex: 1; min-width: 100px; font-weight: 600; color: #20364a; }
+.mobile-rule-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-top: 5px; color: #475569; }
 </style>

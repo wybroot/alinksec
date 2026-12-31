@@ -4,6 +4,7 @@ import com.alinksec.common.util.JsonUtils;
 import com.alinksec.proto.RptHeartbeat;
 import com.alinksec.service.protect.EngineStatusService;
 import com.alinksec.service.protect.ProtectionStatusService;
+import com.alinksec.service.protect.WindowsLoginService;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.AfterEach;
@@ -204,6 +205,7 @@ class ProtectionCoverageIntegrationTest {
                 .build());
         var hOffline = findHost(offline, "offline");
         assertNotNull(hOffline);
+        assertEquals("none", findRule(hOffline, "PR-0001").get("effective_action"));
         assertEquals("offline", hOffline.get("overall_state"));
         assertEquals(false, findEngine(hOffline, "process").get("effective"));
         assertEquals("offline", findEngine(hOffline, "process").get("state"));
@@ -217,6 +219,7 @@ class ProtectionCoverageIntegrationTest {
                 .build());
         var hFailed = findHost(failed, "failed");
         assertNotNull(hFailed);
+        assertEquals("none", findRule(hFailed, "PR-0001").get("effective_action"));
         assertEquals("failed", hFailed.get("overall_state"));
         assertEquals("failed", hFailed.get("policy_apply_state"));
         assertEquals("invalid login rule", hFailed.get("policy_apply_error"));
@@ -255,6 +258,7 @@ class ProtectionCoverageIntegrationTest {
                 .build());
         var hStale = findHost(stale, "stale");
         assertNotNull(hStale);
+        assertEquals("none", findRule(hStale, "PR-0001").get("effective_action"));
         assertEquals("stale", hStale.get("overall_state"));
         assertEquals("stale", findEngine(hStale, "process").get("state"));
         assertEquals(false, findEngine(hStale, "process").get("effective"));
@@ -359,6 +363,61 @@ class ProtectionCoverageIntegrationTest {
         badDecoy.put("rule_actions", Map.of("PR-0011", "bogus_action"));
         assertThrows(IllegalArgumentException.class, () -> service.heartbeat(mixedId,
                 RptHeartbeat.newBuilder().setProtectionStatusContract(1).setProtectionStatus(JsonUtils.write(badRuleAction)).build()));
+    }
+
+    @Test
+    void truncatedActiveIdsDoNotTurnAnEngineSummaryIntoASingleRuleAction() {
+        String host = addAgent("rev017-truncated", 1, 1, true);
+        String expected = service.currentExpectedVersion();
+        var payload = healthyPayload(expected, "applied", expected, "", System.currentTimeMillis());
+        @SuppressWarnings("unchecked")
+        var proc = (Map<String, Object>) ((Map<String, Object>) payload.get("engines")).get("process");
+        proc.put("enabled_rules", 2);
+        proc.put("total_rules", 2);
+        proc.put("coverage_count", 2);
+        // The legacy payload lists only PR-0001, but another rule may own the kill action.
+        service.heartbeat(host, RptHeartbeat.newBuilder().setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(payload)).build());
+        var rule = findRule(findHost(host, "all"), "PR-0001");
+        assertEquals("effective", rule.get("state"));
+        assertEquals("unknown", rule.get("effective_action"));
+        assertEquals("rule_action_unreported", rule.get("issue"));
+
+        proc.put("rule_actions", Map.of("PR-0001", "alert_only"));
+        service.heartbeat(host, RptHeartbeat.newBuilder().setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(payload)).build());
+        var updated = findRule(findHost(host, "all"), "PR-0001");
+        assertEquals("alert_only", updated.get("effective_action"));
+        assertEquals("", updated.get("issue"));
+    }
+
+    @Test
+    void windowsLoginCountersCannotIdentifyAnActiveRuleOrItsAction() {
+        String host = addAgent("rev017-windows", 2, 1, true);
+        String expected = service.currentExpectedVersion();
+        String id = "PR-REV017-WIN-ALERT";
+        tempRules.add(id);
+        jdbc.update("INSERT INTO t_protect_rule(rule_id,name,type,match,actions,severity,enabled,built_in) VALUES(?,?,?,?,?,?,TRUE,FALSE)",
+                id, "Windows login", "login", JsonUtils.write(Map.of("platforms", List.of("windows"), "windows_contract", 1)),
+                JsonUtils.write(List.of("alert")), 2);
+        var payload = healthyPayload(expected, "applied", expected, "", System.currentTimeMillis());
+        service.heartbeat(host, RptHeartbeat.newBuilder().setProtectionStatusContract(1)
+                .setProtectionStatus(JsonUtils.write(payload)).build());
+
+        var windows = new WindowsLoginService(jdbc);
+        var counters = WindowsLoginIntegrationTest.coverage("polling", "");
+        for (int blocks : List.of(1, 0)) {
+            counters.put("active_blocks", blocks);
+            windows.heartbeat(host, RptHeartbeat.newBuilder().setWindowsLoginContract(1)
+                    .setWindowsLoginStatus(JsonUtils.write(counters)).build());
+            var item = findHost(host, "all");
+            assertEquals("ready", findEngine(item, "windows_login").get("state"));
+            var rule = findRule(item, id);
+            assertEquals("unknown", rule.get("state"));
+            assertEquals(false, rule.get("active_on_host"));
+            assertEquals("unknown", rule.get("effective_action"));
+            assertEquals("rule_status_unreported", rule.get("issue"));
+        }
     }
 
     @Test

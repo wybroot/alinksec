@@ -70,6 +70,21 @@ class EvidenceIntegrationTest {
     long sample(byte[] content) {
         return f.jdbc.queryForObject("INSERT INTO t_virus_finding(agent_id,path,name,sha256,size,engine,severity,status,quarantine_id) VALUES(?,'/tmp/harmless-sample','Fixture',?,?,'hash',3,1,?) RETURNING id",Long.class,agent,EvidenceService.sha(content),content.length,"a".repeat(32));
     }
+    @Test void expiredHeartbeatAfterSelectionCreatesNeitherRequestNorCommand() throws Exception {
+        assertTrue(evidence.targets(f.actor).stream().anyMatch(row -> agent.equals(row.get("agent_id"))));
+        f.jdbc.update("UPDATE t_agent SET last_heartbeat=? WHERE agent_id=?",
+                f.dialect.timestamp(Instant.now().minusSeconds(121)), agent);
+        var failure = assertThrows(IllegalArgumentException.class, () -> request("diagnostic", null));
+        assertTrue(failure.getMessage().contains("最近在线"));
+        assertEquals(0, f.jdbc.queryForObject("SELECT count(*) FROM t_evidence_request WHERE agent_id=?", Integer.class, agent));
+        assertEquals(0, f.jdbc.queryForObject("SELECT count(*) FROM t_command WHERE agent_id=?", Integer.class, agent));
+        assertTrue(sent.isEmpty());
+
+        f.jdbc.update("UPDATE t_agent SET last_heartbeat=? WHERE agent_id=?", f.dialect.timestamp(Instant.now()), agent);
+        command(request("diagnostic", null));
+        assertEquals(1, sent.size());
+    }
+
     @Test void exactDiagnosticBytesSurviveServiceRestartAndDownloadsArePrivateAuditedAndBounded()throws Exception {
         var request=request("diagnostic",null);var command=command(request);assertEquals("diagnostic",command.getEvidenceCollect().getKind());
         assertEquals("pending",row(request).get("state"));ready(request);
