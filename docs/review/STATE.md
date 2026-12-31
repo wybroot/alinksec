@@ -11,6 +11,8 @@
 
 ## 历史记录
 
+- [PR #123](https://github.com/wybroot/alinksec/pull/123) 已合入 `adce5e1`，补充 REV-022/023 双库、浏览器和隔离原生 Agent 证据。REV-022/023 仍保留真实 PID 复用、离线配置修复重连和现场集群切换边界。
+
 - [PR #121](https://github.com/wybroot/alinksec/pull/121) 已合入 `44f36ef` 和 `6c0a9a6`。[REV-018](issues/REV-018.md#2026-12-31-关闭复核) 已关闭。双库查询结果与 Agent 登录防护快照及桌面、手机回放一致。
 - [PR #120](https://github.com/wybroot/alinksec/pull/120) 已合入 `8e8c942` 和 `c465358`。[REV-017](issues/REV-017.md#2026-12-31-关闭复核) 已关闭。[REV-015](issues/REV-015.md#2026-12-31-关闭复核) 和 [REV-024](issues/REV-024.md#2026-12-31-关闭复核) 已更正旧回放范围并补证。
 - [PR #114](https://github.com/wybroot/alinksec/pull/114) 的 `63785cd` 已合入上游版本凭据及审核限制。#115 至 #119 仅改文档和 Agent 约束，#117 与 #118 的回放范围以本次更正为准。
