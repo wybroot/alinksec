@@ -27,6 +27,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	gproto "google.golang.org/protobuf/proto"
 
 	"github.com/alinksec/alinksec-agent/internal/baseline"
 	"github.com/alinksec/alinksec-agent/internal/clamav"
@@ -801,12 +802,13 @@ func (c *Client) buildHeartbeat() *pb.Report {
 		ReportId: newUUID(),
 		Ts:       time.Now().UnixMilli(),
 		Payload: &pb.Report_Heartbeat{Heartbeat: &pb.RptHeartbeat{
-			ReportReceiptContract:   1,
-			AgentVersion:            identity.AgentVersion,
-			CpuUsage:                s.CpuUsage,
-			MemUsage:                s.MemUsage,
-			ProcessCount:            s.ProcessCount,
-			UptimeSec:               s.UptimeSec,
+			ReportReceiptContract:    1,
+			RetryReferenceContract:   1,
+			AgentVersion:             identity.AgentVersion,
+			CpuUsage:                 s.CpuUsage,
+			MemUsage:                 s.MemUsage,
+			ProcessCount:             s.ProcessCount,
+			UptimeSec:                s.UptimeSec,
 			PolicyVersion:            c.currentPolicyVersion(),
 			GuardStatus:              guardStatus,
 			VirusExecutionContract:   2,
@@ -947,7 +949,21 @@ func (c *Client) handleCommand(cmd *pb.Command, sendCh chan<- *pb.Report, sctx c
 		return []*pb.RptAck{{CmdId: cmd.GetCmdId(), Stage: pb.RptAck_FAILED, Code: 1, Message: "invalid command payload"}}
 	}
 	legacyDigest, _ := legacyCommandDigest(cmd)
-	if prev, err := c.dedup.CheckOrBeginWithLegacy(cmd.GetCmdId(), cls, digest, legacyDigest); err != nil {
+	referenceDigest, referenceCanonicalDigest := "", ""
+	if rawReference := cmd.GetRetryReference(); len(rawReference) > 0 {
+		reference := &pb.Command{}
+		referenceErr := gproto.Unmarshal(rawReference, reference)
+		if referenceErr != nil || reference.GetCmdId() != cmd.GetCmdId() ||
+			!isVolatileLegacyKind(cls.kind) || classifyCommand(reference).kind != cls.kind || len(reference.GetRetryReference()) > 0 {
+			return []*pb.RptAck{{CmdId: cmd.GetCmdId(), Stage: pb.RptAck_FAILED, Code: 1, Message: "invalid retry reference"}}
+		}
+		referenceDigest, _ = legacyCommandDigest(reference)
+		referenceCanonicalDigest, _ = commandDigest(reference)
+		// Keep the original credentials out of the execution path.
+		cmd = gproto.Clone(cmd).(*pb.Command)
+		cmd.RetryReference = nil
+	}
+	if prev, err := c.dedup.CheckOrBeginWithLegacy(cmd.GetCmdId(), cls, digest, legacyDigest, referenceDigest, referenceCanonicalDigest); err != nil {
 		msg := "command_dedup_persistence_failed"
 		if errors.Is(err, errCommandPayloadConflict) {
 			msg = "command_id_payload_conflict"

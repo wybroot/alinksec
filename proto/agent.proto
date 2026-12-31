@@ -85,6 +85,7 @@ service AgentChannel {
 message Command {
   string cmd_id    = 1;       // 指令唯一 ID（UUID），ACK/幂等依据
   int64  issued_at = 2;       // 服务端下发时间戳（ms）
+  bytes  retry_reference = 3; // 重试时携带原始命令，仅用于旧账本身份校验，不参与业务执行
   oneof payload {
     CmdBaselineCheck baseline_check = 10;
     CmdVulnScan      vuln_scan      = 11;
@@ -339,6 +340,7 @@ message RptHeartbeat {
   string protection_status = 28; // bounded JSON (<= 8192 bytes); policy save or protect_enabled never substitutes for runtime status
   uint32 process_action_contract = 29;  // 1: Agent verifies process instance identity and deadline before KILL_PROCESS
   uint32 identity_contract = 30;        // 1: Agent supports online CSR cert rotation, serial binding & non-replay nonce
+  uint32 retry_reference_contract = 31; // 1: retry_reference is verified separately from the command digest
 }
 
 message RptIsolationState {

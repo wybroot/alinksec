@@ -121,6 +121,7 @@ func commandDigest(cmd *pb.Command) (string, error) {
 		return "", errors.New("clone command failed")
 	}
 	clone.IssuedAt = 0
+	clone.RetryReference = nil
 	canonicalizeCommandPayload(clone)
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(clone)
 	if err != nil {
@@ -141,6 +142,7 @@ func legacyCommandDigest(cmd *pb.Command) (string, error) {
 		return "", errors.New("clone command failed")
 	}
 	clone.IssuedAt = 0
+	clone.RetryReference = nil
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(clone)
 	if err != nil {
 		return "", err
@@ -393,13 +395,13 @@ func (d *cmdDedup) Get(cmdID string) *pb.RptAck {
 // CheckOrBegin enforces cross-process idempotency, payload-binding and
 // crash-safe destructive replay protection before command execution starts.
 func (d *cmdDedup) CheckOrBegin(cmdID string, cls commandClass, digest string) (*pb.RptAck, error) {
-	return d.CheckOrBeginWithLegacy(cmdID, cls, digest, "")
+	return d.CheckOrBeginWithLegacy(cmdID, cls, digest, "", "", "")
 }
 
 // CheckOrBeginWithLegacy extends CheckOrBegin with compatibility for pre-PR #64
 // journal entries (DigestVersion < 2) while strictly rejecting operation-type
 // changes and immutable field tampering on current-version entries.
-func (d *cmdDedup) CheckOrBeginWithLegacy(cmdID string, cls commandClass, digest, legacyDigest string) (*pb.RptAck, error) {
+func (d *cmdDedup) CheckOrBeginWithLegacy(cmdID string, cls commandClass, digest, legacyDigest, referenceDigest, referenceCanonicalDigest string) (*pb.RptAck, error) {
 	if cmdID == "" || len(cmdID) > maxDedupCmdIDLen {
 		return nil, errCommandInvalidID
 	}
@@ -408,6 +410,9 @@ func (d *cmdDedup) CheckOrBeginWithLegacy(cmdID string, cls commandClass, digest
 
 	nowMs := d.now().UnixMilli()
 	if entry, exists := d.entries[cmdID]; exists {
+		if entry.record.Digest == "" && digest != "" && isVolatileLegacyKind(cls.kind) {
+			return nil, errCommandPayloadConflict
+		}
 		if entry.record.Digest != "" && digest != "" {
 			if entry.record.DigestVersion >= currentDigestVersion {
 				if entry.record.Digest != digest {
@@ -420,8 +425,14 @@ func (d *cmdDedup) CheckOrBeginWithLegacy(cmdID string, cls commandClass, digest
 					return nil, errCommandPayloadConflict
 				}
 				exactLegacyMatch := entry.record.Digest == digest || (legacyDigest != "" && entry.record.Digest == legacyDigest)
-				volatileLegacyEntry := isVolatileLegacyKind(entry.record.Kind)
-				if !exactLegacyMatch && !volatileLegacyEntry {
+				// A current server may refresh delivery credentials while replaying
+				// an old journal entry. In that case it carries the original command
+				// as a reference. Accept only when the old raw digest matches that
+				// reference and the current command has the same canonical identity.
+				legacyReferenceMatch := isVolatileLegacyKind(entry.record.Kind) &&
+					referenceDigest != "" && entry.record.Digest == referenceDigest &&
+					referenceCanonicalDigest != "" && referenceCanonicalDigest == digest
+				if !exactLegacyMatch && !legacyReferenceMatch {
 					return nil, errCommandPayloadConflict
 				}
 			}

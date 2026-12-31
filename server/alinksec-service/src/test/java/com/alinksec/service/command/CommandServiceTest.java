@@ -90,9 +90,11 @@ class CommandServiceTest {
 
         ArgumentCaptor<Command> sent = ArgumentCaptor.forClass(Command.class);
         verify(sender).send(eq("agent-1"), sent.capture());
+        Command replay = sent.getValue();
         assertEquals("https://console.example.test:8443/api/upgrade/download?packageKey=" + encodedKey + "&token=fresh-token",
-                sent.getValue().getAgentUpgrade().getDownloadUrl());
-        verify(repository).markSent("cmd-1");
+                replay.getAgentUpgrade().getDownloadUrl());
+        assertTrue(replay.getRetryReference().isEmpty());
+        verify(repository).markSentWithReference("cmd-1", Base64.getEncoder().encodeToString(replay.toByteArray()));
     }
 
     @Test

@@ -5,11 +5,13 @@
 ## 当前工作与同步范围
 
 - [项目范围](../../AGENTS.md#scope-of-development-and-self-testing)　ALinkSec 是用户自研并自有的终端安全产品，涉及的机器、测试主机和存储均由用户拥有。本任务只用于防御性产品开发、数据完整性校验和自测，不涉及未授权目标、攻击工具或攻击属性。
-- 复核起点为 [PR #121](https://github.com/wybroot/alinksec/pull/121) 的 `0c5cc9b128d9da7809a828ecfad21dfeb5e0d0af`。用户授权把控 Agent 兼任实现。`fix/notification-audit-retry` 的 `b3c9593` 已本地提交，恢复时用 `git merge-base --is-ancestor b3c9593 origin/main` 核对合入状态。按用户要求仅本地验证，不触发 CI。
-- [REV-016](issues/REV-016.md#2026-12-31-关闭复核) 已按原条件关闭。REV-022/023 已完成双库、浏览器和隔离原生 Agent 补证，现场竞态与离线重连条件仍待验。双库验证通知重试、回执与清理引用，双副本验证命令及清理。审计拒绝前后的记录、临时文件与 Agent 授权状态须一致，发现差异即停止验收。受理后的实际结果仍须查回执和分域记录。28 项 REV 中 24 项 CLOSED，4 项 VERIFY。[未解决事项](OPEN-ISSUES.md)
-- 开发预览已更新服务端和 Web。核对 V050 备份、原证书和包清单、本机构建、局域网 HTTPS 与 h2，不符时回退。未升级在管 Agent、发送真实外部通知、发版或部署生产环境。
+- 复核起点为 [PR #124](https://github.com/wybroot/alinksec/pull/124) 的 `15d9fe6a11ecc40050126565d52dd7e00529e8d4`。用户授权把控 Agent 兼任实现，仅本地验证，不触发 CI。
+- [REV-020](issues/REV-020.md#2026-12-31-旧账本动态重试引用校验) 在 `fix/rev020-legacy-retry-reference` 提交 `c1b40e6` 与 `b0c5718`。用首发内容、旧账本和当前业务摘要核对重试，不符则拒绝回放。SQLite、PostgreSQL 17 和 Go 通道回放通过。恢复时以 `git merge-base --is-ancestor b0c5718 origin/main` 核实合入状态。
+- [未解决事项](OPEN-ISSUES.md) 仍为 24 项 CLOSED 和 4 项 VERIFY。开发预览保留 REV-016 的服务端、Web、现有安装包和在管 Agent。本轮未发布或部署。
 
 ## 历史记录
+
+- [PR #122](https://github.com/wybroot/alinksec/pull/122) 已在 `f84425e` 合入通知与清理审计修复。[REV-016](issues/REV-016.md#2026-12-31-关闭复核) 已关闭。
 
 - [PR #123](https://github.com/wybroot/alinksec/pull/123) 已合入 `adce5e1`，补充 REV-022/023 双库、浏览器和隔离原生 Agent 证据。REV-022/023 仍保留真实 PID 复用、离线配置修复重连和现场集群切换边界。
 

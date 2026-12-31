@@ -33,6 +33,8 @@ public class ConnectionRegistry implements com.alinksec.service.command.CommandS
         String token="";
         volatile boolean ready;
         volatile boolean closed;
+        // null until this stream has advertised its heartbeat capabilities.
+        Boolean retryReference;
         Connection(StreamObserver<Command> stream) { this.stream=stream; }
         StreamObserver<Command> stream() { return stream; }
         AtomicInteger upgradeContract() { return upgradeContract; }
@@ -150,7 +152,13 @@ public class ConnectionRegistry implements com.alinksec.service.command.CommandS
         if (command.hasProtectAction() && command.getProtectAction().getAction()==com.alinksec.proto.CmdProtectAction.Action.RESTORE_ISOLATION
                 && command.getProtectAction().getIsolationContract()==1 && connection.isolationContract().get()!=1) return false;
         try {
-            connection.stream().onNext(command);
+            Command outgoing = command;
+            if (!command.getRetryReference().isEmpty()) {
+                // Older Go clients retain unknown protobuf fields in their digest.
+                if (connection.retryReference == null) return false;
+                if (!connection.retryReference) outgoing = command.toBuilder().clearRetryReference().build();
+            }
+            connection.stream().onNext(outgoing);
             return true;
         } catch (Exception e) {
             log.warn("指令写入失败: agent={} err={}", agentId, e.getMessage());
@@ -237,6 +245,13 @@ public class ConnectionRegistry implements com.alinksec.service.command.CommandS
     public void heartbeatReady(String agent,StreamObserver<Command> expected) {
         Connection current=streams.get(agent);
         if(current!=null && current.stream()==expected && !current.closed) current.ready=true;
+    }
+
+    public void retryReferenceContract(String agentId, StreamObserver<Command> stream, int contract) {
+        Connection current = streams.get(agentId);
+        if (current != null) synchronized (current.output) {
+            if (streams.get(agentId) == current && current.stream() == stream) current.retryReference = contract == 1;
+        }
     }
 
     public void upgradeContract(String agentId,StreamObserver<Command> stream,int contract) {

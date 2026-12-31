@@ -287,6 +287,23 @@ class CommandReliabilityIntegrationTest {
         assertEquals(2, jdbc.queryForObject("SELECT status FROM t_fix_task WHERE id = ?", Integer.class, taskId));
     }
 
+    @Test void fixTimeoutDropsFirstDeliveryWithoutLosingQueuedCommand() throws Exception {
+        var sender = new RecordingSender(false);
+        var tasks = fixTaskService(commandService(sender));
+        long task = createConfigTask(tasks);
+        String id = jdbc.queryForObject("SELECT command_id FROM t_fix_record WHERE task_id=?", String.class, task);
+        awaitCondition(() -> Integer.valueOf(CommandRepository.ST_SENT).equals(jdbc.queryForObject(
+                "SELECT status FROM t_command WHERE cmd_id=?", Integer.class, id)), "fix was not delivered");
+        String sql = "SELECT payload FROM t_command WHERE cmd_id=?";
+        var before = JsonUtils.read(jdbc.queryForObject(sql, String.class, id));
+        assertTrue(before.hasNonNull("first_delivery_b64"));
+        jdbc.update("UPDATE t_fix_task SET started_at=? WHERE id=?", dialect.timestampBefore(java.time.Duration.ofMinutes(31)), task);
+        tasks.sweepTimeout();
+        var after = JsonUtils.read(jdbc.queryForObject(sql, String.class, id));
+        assertFalse(after.has("first_delivery_b64"));
+        assertTrue(before.get("command_b64").equals(after.get("command_b64")));
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void expiredConfigFixIsBlockedOnReconnectBothBeforeAndAfterTimeoutSweep(boolean deferredDelivery) {
@@ -576,6 +593,24 @@ class CommandReliabilityIntegrationTest {
                 "virus scan retry should decrement time_limit_sec while preserving cmd_id");
         assertEquals(vscans.get(0).getCmdId(), vscans.get(1).getCmdId());
         assertEquals(vscans.get(0).getVirusScan().getPathsList(), vscans.get(1).getVirusScan().getPathsList());
+
+        jdbc.update("UPDATE t_command SET sent_at = ? WHERE agent_id = ? AND status = 1",
+                dialect.timestampBefore(java.time.Duration.ofSeconds(45)), agentId);
+        commands.sweepTimeout();
+        for (Command first : List.of(sigs.getFirst(), upgs.getFirst(), vscans.getFirst())) {
+            assertTrue(first.getRetryReference().isEmpty());
+            var deliveries = sender.sent.stream().filter(c -> c.getCmdId().equals(first.getCmdId())).toList();
+            assertEquals(3, deliveries.size());
+            for (Command retry : deliveries.subList(1, 3)) {
+                assertTrue(first.toByteString().equals(retry.getRetryReference()),
+                        "retry must reference the exact first delivery after guards, even across multiple retries");
+            }
+            commands.onAck(agentId, RptAck.newBuilder().setCmdId(first.getCmdId()).setStage(RptAck.Stage.RECEIVED).build());
+            var payload = JsonUtils.read(jdbc.queryForObject("SELECT payload FROM t_command WHERE cmd_id = ?",
+                    String.class, first.getCmdId()));
+            assertFalse(payload.has("first_delivery_b64"));
+            assertTrue(payload.hasNonNull("command_b64"));
+        }
     }
 
     @Test void businessResultCommittedBeforeFinalAckConvergesCommandToDoneForConfigFixAndVirusScan() throws Exception {

@@ -493,13 +493,13 @@ func TestPersistentDedupRejectsPayloadConflictCorruptJournalAndUnwritableIntent(
 
 	t.Run("corrupt_journal_fails_closed", func(t *testing.T) {
 		badPayloads := map[string]string{
-			"invalid_json":    "{not-json",
-			"wrong_schema":    `{"schema":99,"general":[],"protected":[]}`,
-			"invalid_stage":   `{"schema":1,"general":[{"id":"a","stage":99,"updated_at":10}],"protected":[]}`,
-			"invalid_digest":  `{"schema":1,"general":[{"id":"a","digest":"xyz","stage":4,"updated_at":10}],"protected":[]}`,
-			"wrong_bucket":    `{"schema":1,"general":[{"id":"a","destructive":true,"stage":4,"updated_at":10}],"protected":[]}`,
-			"duplicate_id":    `{"schema":1,"general":[{"id":"a","stage":4,"updated_at":10}],"protected":[{"id":"a","destructive":true,"stage":4,"updated_at":10}]}`,
-			"unknown_field":   `{"schema":1,"extra":1,"general":[],"protected":[]}`,
+			"invalid_json":   "{not-json",
+			"wrong_schema":   `{"schema":99,"general":[],"protected":[]}`,
+			"invalid_stage":  `{"schema":1,"general":[{"id":"a","stage":99,"updated_at":10}],"protected":[]}`,
+			"invalid_digest": `{"schema":1,"general":[{"id":"a","digest":"xyz","stage":4,"updated_at":10}],"protected":[]}`,
+			"wrong_bucket":   `{"schema":1,"general":[{"id":"a","destructive":true,"stage":4,"updated_at":10}],"protected":[]}`,
+			"duplicate_id":   `{"schema":1,"general":[{"id":"a","stage":4,"updated_at":10}],"protected":[{"id":"a","destructive":true,"stage":4,"updated_at":10}]}`,
+			"unknown_field":  `{"schema":1,"extra":1,"general":[],"protected":[]}`,
 		}
 		for name, raw := range badPayloads {
 			t.Run(name, func(t *testing.T) {
@@ -865,8 +865,12 @@ func TestCommandDigestRejectsImmutableFieldTampering(t *testing.T) {
 			{"db_version", func(s *pb.CmdSignatureUpdate) { s.DbVersion = "2026120402" }},
 			{"sha256", func(s *pb.CmdSignatureUpdate) { s.Sha256 = strings.Repeat("f", 64) }},
 			{"content_sha256", func(s *pb.CmdSignatureUpdate) { s.ContentSha256 = strings.Repeat("f", 64) }},
-			{"packageKey", func(s *pb.CmdSignatureUpdate) { s.DownloadUrl = "https://console.example:9443/api/virus-db/download?packageKey=evil-key&token=t2" }},
-			{"download_host", func(s *pb.CmdSignatureUpdate) { s.DownloadUrl = "https://attacker.example:9443/api/virus-db/download?packageKey=full-1&token=t2" }},
+			{"packageKey", func(s *pb.CmdSignatureUpdate) {
+				s.DownloadUrl = "https://console.example:9443/api/virus-db/download?packageKey=evil-key&token=t2"
+			}},
+			{"download_host", func(s *pb.CmdSignatureUpdate) {
+				s.DownloadUrl = "https://attacker.example:9443/api/virus-db/download?packageKey=full-1&token=t2"
+			}},
 			{"update_contract", func(s *pb.CmdSignatureUpdate) { s.UpdateContract = 2 }},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -897,8 +901,12 @@ func TestCommandDigestRejectsImmutableFieldTampering(t *testing.T) {
 		}{
 			{"version", func(u *pb.CmdAgentUpgrade) { u.Version = "0.0.6" }},
 			{"sha256", func(u *pb.CmdAgentUpgrade) { u.Sha256 = strings.Repeat("9", 64) }},
-			{"packageKey", func(u *pb.CmdAgentUpgrade) { u.DownloadUrl = "https://console.example:9443/api/agent-upgrade/download?packageKey=evil&token=t2" }},
-			{"download_host", func(u *pb.CmdAgentUpgrade) { u.DownloadUrl = "https://attacker.example:9443/api/agent-upgrade/download?packageKey=agent-1&token=t2" }},
+			{"packageKey", func(u *pb.CmdAgentUpgrade) {
+				u.DownloadUrl = "https://console.example:9443/api/agent-upgrade/download?packageKey=evil&token=t2"
+			}},
+			{"download_host", func(u *pb.CmdAgentUpgrade) {
+				u.DownloadUrl = "https://attacker.example:9443/api/agent-upgrade/download?packageKey=agent-1&token=t2"
+			}},
 			{"execution_contract", func(u *pb.CmdAgentUpgrade) { u.ExecutionContract = 2 }},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1098,6 +1106,15 @@ func TestLegacyJournalCompatibilityAndInterruptedReconciliation(t *testing.T) {
 		}
 		return d
 	}
+	withRetryReference := func(retry, reference *pb.Command) *pb.Command {
+		out := proto.Clone(retry).(*pb.Command)
+		raw, err := proto.Marshal(reference)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.RetryReference = raw
+		return out
+	}
 
 	// Write a pre-PR #64 journal (digest_version omitted/0, raw legacy digests).
 	journal := dedupJournal{
@@ -1144,8 +1161,44 @@ func TestLegacyJournalCompatibilityAndInterruptedReconciliation(t *testing.T) {
 			},
 		},
 	}
-	if acks := c.handleCommand(sigRetry, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_DONE || acks[0].Message != "sig-ok" {
+	// Reject before any valid replay migrates the old record to v2.
+	bound := withRetryReference(sigRetry, sigOrig)
+	tampered := proto.Clone(bound).(*pb.Command)
+	tampered.GetSignatureUpdate().DbVersion = "2026120402"
+	wrongID := proto.Clone(sigOrig).(*pb.Command)
+	wrongID.CmdId = "another-id"
+	unreadable := proto.Clone(bound).(*pb.Command)
+	unreadable.RetryReference = []byte{0xff}
+	for _, tc := range []struct {
+		name string
+		cmd  *pb.Command
+		want string
+	}{
+		{"no reference", sigRetry, "command_id_payload_conflict"},
+		{"wrong original token", withRetryReference(sigRetry, sigRetry), "command_id_payload_conflict"},
+		{"changed version", tampered, "command_id_payload_conflict"},
+		{"different command id", withRetryReference(sigRetry, wrongID), "invalid retry reference"},
+		{"nested reference", withRetryReference(sigRetry, bound), "invalid retry reference"},
+		{"unreadable", unreadable, "invalid retry reference"},
+	} {
+		acks := c.handleCommand(tc.cmd, nil, context.Background())
+		if len(acks) != 1 || acks[0].Stage != pb.RptAck_FAILED || acks[0].Message != tc.want {
+			t.Fatalf("%s: unexpected ACK: %+v", tc.name, acks)
+		}
+	}
+	plainDigest, err := commandDigest(sigRetry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if boundDigest, err := commandDigest(bound); err != nil || plainDigest != boundDigest || mustLegacyDigest(bound) != mustLegacyDigest(sigRetry) {
+		t.Fatal("retry metadata changed the digest")
+	}
+	if acks := c.handleCommand(bound, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_DONE || acks[0].Message != "sig-ok" {
 		t.Fatalf("legacy signature_update retry failed: %+v", acks)
+	}
+	c = persistentTestClient(t, workDir)
+	if acks := c.handleCommand(sigRetry, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_DONE || acks[0].Message != "sig-ok" {
+		t.Fatalf("reopened v2 journal should replay without reference: %+v", acks)
 	}
 
 	scanRetry := &pb.Command{
@@ -1160,6 +1213,7 @@ func TestLegacyJournalCompatibilityAndInterruptedReconciliation(t *testing.T) {
 			},
 		},
 	}
+	scanRetry = withRetryReference(scanRetry, scanOrig)
 	if acks := c.handleCommand(scanRetry, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_DONE || acks[0].Message != "scan-ok" {
 		t.Fatalf("legacy virus_scan retry failed: %+v", acks)
 	}
@@ -1178,6 +1232,7 @@ func TestLegacyJournalCompatibilityAndInterruptedReconciliation(t *testing.T) {
 			},
 		},
 	}
+	fixRetry = withRetryReference(fixRetry, fixOrig)
 	if acks := c.handleCommand(fixRetry, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_DONE || acks[0].Message != "fix-ok" {
 		t.Fatalf("legacy vuln_fix retry failed: %+v", acks)
 	}
@@ -1194,6 +1249,7 @@ func TestLegacyJournalCompatibilityAndInterruptedReconciliation(t *testing.T) {
 			},
 		},
 	}
+	upgDoneRetry = withRetryReference(upgDoneRetry, upgDoneOrig)
 	if acks := c.handleCommand(upgDoneRetry, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_DONE || acks[0].Message != "upg-ok" {
 		t.Fatalf("legacy agent_upgrade DONE retry failed: %+v", acks)
 	}
@@ -1244,6 +1300,7 @@ func TestLegacyJournalCompatibilityAndInterruptedReconciliation(t *testing.T) {
 			},
 		},
 	}
+	upgRunRetry = withRetryReference(upgRunRetry, upgRunningOrig)
 	if acks := c.handleCommand(upgRunRetry, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_FAILED || acks[0].Message != interruptedDestructiveReason {
 		t.Fatalf("expected interrupted reason replay after reconciliation: %+v", acks)
 	}

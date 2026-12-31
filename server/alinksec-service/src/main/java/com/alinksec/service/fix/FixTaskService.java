@@ -4,6 +4,7 @@ import com.alinksec.common.util.JsonUtils;
 import com.alinksec.proto.CmdVulnFix;
 import com.alinksec.proto.Command;
 import com.alinksec.proto.FixItem;
+import com.alinksec.service.command.CommandRepository;
 import com.alinksec.service.command.CommandService;
 import com.alinksec.service.config.DatabaseDialect;
 import org.slf4j.Logger;
@@ -468,7 +469,10 @@ public class FixTaskService {
     private void stopTask(long taskId,int state,String reason,Long actor) {
         String bounded=reason==null ? "修复任务停止" : reason.substring(0,Math.min(2048,reason.length()));
         jdbc.update("UPDATE t_fix_task SET status=?,failure_reason=?,cancelled_by=?,finished_at=CURRENT_TIMESTAMP WHERE id=? AND status IN (0,1)",state,bounded,actor,taskId);
-        jdbc.update("UPDATE t_command SET status=5,finished_at=CURRENT_TIMESTAMP,result=? WHERE status IN (0,1,2,3) AND cmd_id IN (SELECT command_id FROM t_fix_record WHERE task_id=?)",JsonUtils.write(Map.of("reason",bounded)),taskId);
+        jdbc.update("""
+                UPDATE t_command SET payload=%s,status=5,finished_at=CURRENT_TIMESTAMP,result=?
+                WHERE status IN (0,1,2,3) AND cmd_id IN (SELECT command_id FROM t_fix_record WHERE task_id=?)
+                """.formatted(CommandRepository.withoutRetryReference(database)), JsonUtils.write(Map.of("reason",bounded)), taskId);
         jdbc.update("UPDATE t_fix_record SET status=5,log=?,finished_at=CURRENT_TIMESTAMP WHERE task_id=? AND status=0",bounded,taskId);
         jdbc.update("DELETE FROM t_agent_download_token WHERE fix_task_id=?",taskId);
     }

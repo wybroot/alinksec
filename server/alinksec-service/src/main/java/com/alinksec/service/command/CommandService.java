@@ -320,7 +320,7 @@ public class CommandService {
 
     private Command persist(String agentId, Command.Builder command, Long issuedBy, BatchSlot slot) {
         String cmdId = UUID.randomUUID().toString();
-        Command cmd = command.setCmdId(cmdId)
+        Command cmd = command.clearRetryReference().setCmdId(cmdId)
                 .setIssuedAt(clock.millis())
                 .build();
         int priority = priorityOf(cmd);
@@ -371,7 +371,13 @@ public class CommandService {
         if (repository.lockForDelivery(cmdId,retry==null ? CommandRepository.ST_PENDING : CommandRepository.ST_SENT,retry)!=1) return true;
         if (sender.send(agentId, cmd)) {
             if (retry==null) {
-                repository.markSent(cmdId);
+                if (needsRetryReference(cmd)) {
+                    // Only the post-guard wire payload has the token, deadline and
+                    // delta hints actually seen by the first recipient.
+                    repository.markSentWithReference(cmdId, Base64.getEncoder().encodeToString(cmd.toByteArray()));
+                } else {
+                    repository.markSent(cmdId);
+                }
                 if (latencyTelemetry != null) {
                     latencyTelemetry.recordCommandDispatched(cmdId);
                 }
@@ -538,7 +544,7 @@ public class CommandService {
                 // 仅在 Agent 在线时重推；离线则等心跳触发（M2 待推队列）
                 Command command;
                 try {
-                    command = refreshDownloadCredentials(agentId, rebuild(cmdRow));
+                    command = rebuildRetry(agentId, cmdRow);
                 } catch (IllegalStateException e) {
                     failDelivery(agentId,cmdId,e.getMessage());
                     log.error("Cannot rebuild command for retry: cmd_id={}", cmdId, e);
@@ -569,10 +575,40 @@ public class CommandService {
             String id=String.valueOf(row.get("cmd_id"));
             if (!command.getCmdId().isBlank() && !id.equals(command.getCmdId()))
                 throw new IllegalStateException("serialized command identity differs from its durable row");
-            return command.toBuilder().setCmdId(id).build();
+            return command.toBuilder().clearRetryReference().setCmdId(id).build();
         } catch (Exception e) {
             throw new IllegalStateException("cannot rebuild command " + row.get("cmd_id"), e);
         }
+    }
+
+    private static boolean needsRetryReference(Command command) {
+        return switch (command.getPayloadCase()) {
+            case AGENT_UPGRADE, SIGNATURE_UPDATE, VIRUS_SCAN, VULN_FIX -> true;
+            default -> false;
+        };
+    }
+
+    private Command rebuildRetry(String agentId, Map<String, Object> row) {
+        Command original = rebuild(row);
+        Command replay = refreshDownloadCredentials(agentId, original);
+        if (!needsRetryReference(original)) return replay;
+        // Older rows have only the queued command. The Agent must match its
+        // journal digest before accepting that best available reference.
+        var saved = com.alinksec.common.util.JsonUtils.read(String.valueOf(row.get("payload"))).get("first_delivery_b64");
+        Command reference = original;
+        if (saved != null) {
+            if (!saved.isTextual() || saved.asText().isBlank()) throw new IllegalStateException("invalid first delivery");
+            try {
+                reference = Command.parseFrom(Base64.getDecoder().decode(saved.asText()));
+            } catch (IllegalArgumentException | com.google.protobuf.InvalidProtocolBufferException e) {
+                throw new IllegalStateException("invalid first delivery", e);
+            }
+            if (!reference.getCmdId().equals(original.getCmdId()) || reference.getPayloadCase() != original.getPayloadCase()
+                    || !reference.getRetryReference().isEmpty()) {
+                throw new IllegalStateException("first delivery identity mismatch");
+            }
+        }
+        return replay.toBuilder().setRetryReference(reference.toByteString()).build();
     }
 
     /** Reissue short-lived package credentials when a command is replayed. */
