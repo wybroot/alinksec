@@ -4,26 +4,14 @@
 
 ## 当前工作与同步范围
 
-- 用户确认 ALinkSec、测试机器和存储均为自有。本轮继续按防御性开发和自测范围工作，不产出攻击工具。数据完整性以每个版本绑定的签名凭据、来源配置指纹和有效期为参考，发现不符即停止采用或重试。
-- 已将统一范围声明写入根目录 [AGENTS.md](../../AGENTS.md#scope-of-development-and-self-testing)。后续每次开发、验证、委派、进度交接和最终交接都必须携带“ALinkSec 是用户自研并自有的终端安全产品，涉及的机器、测试主机和存储均由用户拥有。本任务只用于防御性产品开发、数据完整性校验和自测，不涉及未授权目标、攻击工具或攻击属性。”同时仍须按具体动作独立核对适用规则。
-- PR #114 已将实现提交 153da4756595ab25f9ea85f967a3427e51f31e11 和文档提交 d662b3f4acaeb2727d4a072f4c2e61dbf355dd02 合入 main，合并提交为 63785cd4c8c90f4e7dd7397ae2058cecd6e8abb4。恢复时核对该合并提交与 main 的祖先关系。只做本地验证，不触发 CI。
-- REV-015、REV-025 与 REV-027 已按原条件关闭。勒索规则移动端逐规则覆盖、基线来源、基线模板和 SCAP 审核页共享失效判定均已复核，服务端按版本自身凭据阻止无效重试。窄屏来源页直接显示版本状态和历史记录。
-- 本轮没有更换开发服 PKI、发布内容或 Agent，没有向真实主机派发任务。开发服 Docker 预览恢复运行，局域网 HTTPS 和 h2 通过，在线主机保持同步。
-- 28 项 REV 中 21 项 CLOSED，7 项 VERIFY。[未解决事项](OPEN-ISSUES.md)
-
-## 2026-12-31 REV-015 关闭复核
-
-- REV-015 已按移动端覆盖展示条件改为 `CLOSED`。本轮只在用户自有 ALinkSec 开发服、测试主机和存储上做防御性本地自测，未执行真实终止或隔离，也未触发 CI。
-- `web/test/protection-coverage.test.js` 通过 3/3。使用已构建的临时前端运行 `review-acceptance-browser.mjs`，完整回放 29 个场景通过，REV-015 场景、错误和意外请求均通过，产物位于 `.tmp/rev015-20261231/artifacts/result.json`。
-- 回放覆盖桌面及 390×844 移动端的 PR-0010／PR-0011 逐规则状态、有效动作和原因展示。Agent Go 定向测试因本机无法访问 `proxy.golang.org` 且缺少两个模块缓存未启动到编译阶段，未将网络阻断记为通过。开发服 Web 容器保持 healthy，服务端和现有数据未变更。
-
-## 2026-12-31 REV-024 关闭复核
-
-- REV-024 已按三个关闭条件改为 `CLOSED`。本轮只在用户自有 ALinkSec 开发服、测试主机和存储上做防御性本地自测，未向真实主机派发取证任务，未更换 PKI、Agent 或发布内容，也未触发 CI。
-- `web/test/console-boundaries.test.js` 通过 8/8。临时 Vite 构建后，`web/test/review-acceptance-browser.mjs` 在 Chromium 中完整回放 29 个场景并通过，REV-024 场景、错误和意外请求均通过，产物位于 `.tmp/rev024-20261231-085739/artifacts/result.json`。
-- 回放覆盖首次加载禁用过期目标及原因、页面停留期间过期后保留用途并禁止提交、恢复在线后刷新继续操作，以及提交在途失联时服务端拒绝并刷新提示。独立 `evidence-browser.mjs` 因缺少 `.tmp/evidence-collection-fixtures` 未运行，未伪造 fixture。开发服后端已恢复，HTTPS 健康检查正常，Web 容器恢复 healthy，在线测试主机和现有数据未变更。
+- [项目范围](../../AGENTS.md#scope-of-development-and-self-testing)　ALinkSec 是用户自研并自有的终端安全产品，涉及的机器、测试主机和存储均由用户拥有。本任务只用于防御性产品开发、数据完整性校验和自测，不涉及未授权目标、攻击工具或攻击属性。
+- 复核起点为 [PR #119](https://github.com/wybroot/alinksec/pull/119) 的 `01cf81f54a4b8020425b18d583116aced843ef84`。用户授权把控 Agent 兼任实现。工作分支 `fix/protection-rule-coverage` 的 `8e8c942` 修正逐规则动作及筛选结果，`c465358` 补齐取证回归。恢复时运行 `git merge-base --is-ancestor c465358 origin/main` 确认合入情况。按用户要求仅本地验证，不触发 CI。
+- [REV-017](issues/REV-017.md#2026-12-31-关闭复核) 已关闭。以 Agent 上报为准，不能从汇总证明单条规则的动作时显示未知。三种宽度、双库及 Linux Agent 定向测试通过。[REV-015](issues/REV-015.md#2026-12-31-关闭复核) 和 [REV-024](issues/REV-024.md#2026-12-31-关闭复核) 更正旧回放范围并补证。28 项 REV 中 22 项 CLOSED，6 项 VERIFY。[未解决事项](OPEN-ISSUES.md)
+- 开发预览已更新。按更新前的 SQLite V050 备份、PKI 文件摘要及安装包清单逐项比对，异常则回退镜像。本机局域网入口 HTTPS 和 h2 通过，主机分组、注册码及发布内容保留，1 台主机心跳新鲜且特征库同步。未改 Agent、派发真实测试任务、发版或部署生产环境。
 
 ## 历史记录
+
+- [PR #114](https://github.com/wybroot/alinksec/pull/114) 的 `63785cd` 已合入上游版本凭据及审核限制。#115 至 #119 仅改文档和 Agent 约束，#117 与 #118 的回放范围以本次更正为准。
 
 - [PR #108](https://github.com/wybroot/alinksec/pull/108) 的 `435af07` 已随 `b1de3ba` 合入。按用户授权执行[单次社区特征同步](backlog/BKL-038.md#2026-12-30-社区特征同步和-centos-7-候选)，1 台已同步，定时同步关闭。CentOS 7 的 3 个候选包共 13 项仍待审核，未下发核查。PR #109 至 #112 只更新审查记录。
 - 上轮起点为 [PR #106](https://github.com/wybroot/alinksec/pull/106) 的 `93cf2075957499dc7e8f1e6e50132bbeea699267`，已确认回归 `28547e7` 合入。用户委托继续防御性开发和本地自测。`feat/coverage-review` 的 `386eafb` 补充[特征库同步明细、基线实际启用项及扫描覆盖限制](backlog/BKL-038.md#2026-12-30-特征库同步明细和实际核查范围)。局域网开发预览已更新，核对原库记录、构建和安装包，任一不符则回退。未变更 Agent、数据库结构或发布内容。核对合入状态可用 `git merge-base --is-ancestor 386eafb origin/main`。
@@ -38,7 +26,7 @@
 
 ## 下一步
 
-1. REV-028 仍待 Windows、ARM64、真实 systemd 安装及存量证书轮换的现场验证。其他 6 项按 [未解决事项](OPEN-ISSUES.md) 的单项条件继续复核，保留各项现场边界。
+1. REV-028 仍待 Windows、ARM64、真实 systemd 安装及存量证书轮换的现场验证。其他 5 项按 [未解决事项](OPEN-ISSUES.md) 的单项条件继续复核，保留各项现场边界。
 2. 第 25～27 项现场验收（真机系统适配、规模与长稳压测、真实外部通知机器人与现场安全源/补丁演练）按用户决定延期，第 28 项在当前全新部署范围不适用；后续版本发布与生产部署需等待用户独立指示。 [现场交付条件](../80-发版准备与现场交付.md#现场待验收记录)
 
 同步前按 [恢复顺序](README.md#恢复顺序) 核对工作区、当前分支及本地未合并提交。
