@@ -64,7 +64,7 @@ func New(workDir string, log *slog.Logger, send func(string, []*pb.LogLine) bool
 
 // SetStatusHandler registers a callback invoked after each source poll with
 // (source, path, status), where status is "reading", "missing", "unreadable",
-// "not_regular", "cursor_invalid", or "delivery_blocked".
+// "not_regular", "cursor_invalid", "cursor_write_failed", or "delivery_blocked".
 func (c *Collector) SetStatusHandler(fn func(source, path, status string)) {
 	c.mu.Lock()
 	c.statusHandler = fn
@@ -176,6 +176,7 @@ func (c *Collector) tailFile(path, source string) {
 		c.files[path] = s
 		if !c.saveState() {
 			c.files[path] = current
+			finalStatus = "cursor_invalid"
 			return
 		}
 	}
@@ -269,8 +270,12 @@ func (c *Collector) tailFile(path, source string) {
 	} else {
 		finalStatus = "reading"
 	}
+	// Preserve admitted offsets in memory even if persistence fails. The
+	// next poll retries the save without replaying this batch to the guard.
 	c.files[path] = s
-	c.saveState()
+	if !c.saveState() && !readFailed {
+		finalStatus = "cursor_write_failed"
+	}
 }
 func (c *Collector) loadState() {
 	var saved stateJSON

@@ -46,6 +46,9 @@ func TestLogCollectionConservationUnderBlockageAndRotation(t *testing.T) {
 			if id == "" {
 				t.Errorf("missing source_event_id on line %q", l.GetContent())
 			}
+			if _, duplicate := admitted[id]; duplicate {
+				t.Errorf("source event %s admitted more than once", id)
+			}
 			admitted[id] = l.GetContent()
 		}
 		return true

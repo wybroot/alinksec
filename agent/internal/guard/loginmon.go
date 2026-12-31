@@ -49,7 +49,7 @@ type loginState struct {
 
 type loginSourceStatus struct {
 	Status     string
-	ObservedAt int64
+	ObservedAt time.Time
 }
 
 type loginMonitor struct {
@@ -167,7 +167,7 @@ func (m *loginMonitor) observeSourceStatus(path, status string) {
 	}
 	m.sources[path] = loginSourceStatus{
 		Status:     status,
-		ObservedAt: m.now().UnixMilli(),
+		ObservedAt: m.now(),
 	}
 }
 
@@ -175,54 +175,53 @@ func (m *loginMonitor) sourceReadinessLocked() (string, string) {
 	if len(m.sources) == 0 {
 		return "unavailable", "auth_log_unavailable"
 	}
-	nowMs := m.now().UnixMilli()
-	maxAgeMs := loginSourceStatusMaxAge.Milliseconds()
-	readingFresh := 0
-	deliveryBlocked := 0
-	stalled := 0
-	hasCursorInvalid := false
-	hasUnreadable := false
-	hasNotRegular := false
+	now := m.now()
+	var reading, blocked, stalled, cursorInvalid, unreadable, notRegular bool
 	for _, st := range m.sources {
 		switch st.Status {
-		case "reading":
-			if st.ObservedAt > 0 && nowMs-st.ObservedAt > maxAgeMs {
-				stalled++
-			} else {
-				readingFresh++
+		case "reading", "cursor_write_failed":
+			if age := now.Sub(st.ObservedAt); age < 0 || age > loginSourceStatusMaxAge {
+				stalled = true
+				continue
+			}
+			reading = true
+			if st.Status == "cursor_write_failed" {
+				cursorInvalid = true
 			}
 		case "delivery_blocked":
-			deliveryBlocked++
+			blocked = true
 		case "cursor_invalid":
-			hasCursorInvalid = true
+			cursorInvalid = true
 		case "unreadable":
-			hasUnreadable = true
+			unreadable = true
 		case "not_regular":
-			hasNotRegular = true
+			notRegular = true
 		}
 	}
-	if readingFresh > 0 {
-		if deliveryBlocked > 0 {
-			return "degraded", "auth_log_partial_delivery_blocked"
-		}
-		if stalled > 0 {
-			return "degraded", "auth_log_partial_stalled"
-		}
-		return "ready", ""
+	state := "unavailable"
+	if reading {
+		state = "degraded"
 	}
 	switch {
-	case deliveryBlocked > 0:
-		return "unavailable", "auth_log_delivery_blocked"
-	case stalled > 0:
-		return "unavailable", "auth_log_stalled"
-	case hasCursorInvalid:
-		return "unavailable", "auth_log_cursor_invalid"
-	case hasUnreadable:
-		return "unavailable", "auth_log_unreadable"
-	case hasNotRegular:
-		return "unavailable", "auth_log_not_regular"
+	case blocked && reading:
+		return state, "auth_log_partial_delivery_blocked"
+	case blocked:
+		return state, "auth_log_delivery_blocked"
+	case stalled && reading:
+		return state, "auth_log_partial_stalled"
+	case stalled:
+		return state, "auth_log_stalled"
+	case cursorInvalid:
+		return state, "auth_log_cursor_invalid"
+	case unreadable:
+		return state, "auth_log_unreadable"
+	case notRegular:
+		return state, "auth_log_not_regular"
+	case reading:
+		// Many distributions provide only one of the two paths.
+		return "ready", ""
 	default:
-		return "unavailable", "auth_log_missing"
+		return state, "auth_log_missing"
 	}
 }
 
@@ -323,22 +322,13 @@ func (m *loginMonitor) observe(source string, lines []*pb.LogLine) []*pb.RptSecu
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.sources == nil {
-		m.sources = map[string]loginSourceStatus{}
-	}
 	now := m.now()
 	var events []*pb.RptSecurityEvent
 	changed := false
 	for _, line := range lines {
-		if fields := line.GetFields(); fields["record_kind"] == "collection_status" {
-			path := fields["path"]
-			st := fields["status"]
-			if path != "" && st != "" && st != "rotation_gap_possible" {
-				m.sources[path] = loginSourceStatus{
-					Status:     st,
-					ObservedAt: now.UnixMilli(),
-				}
-			}
+		// A reading notice precedes batch admission. Only the final poll
+		// callback can confirm that the source actually delivered its data.
+		if line.GetFields()["record_kind"] == "collection_status" {
 			continue
 		}
 		attempt, ok := parseSSHAttempt(line)

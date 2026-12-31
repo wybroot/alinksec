@@ -5,12 +5,13 @@
 ## 当前工作与同步范围
 
 - [项目范围](../../AGENTS.md#scope-of-development-and-self-testing)　ALinkSec 是用户自研并自有的终端安全产品，涉及的机器、测试主机和存储均由用户拥有。本任务只用于防御性产品开发、数据完整性校验和自测，不涉及未授权目标、攻击工具或攻击属性。
-- 复核起点为 [PR #119](https://github.com/wybroot/alinksec/pull/119) 的 `01cf81f54a4b8020425b18d583116aced843ef84`。用户授权把控 Agent 兼任实现。工作分支 `fix/protection-rule-coverage` 的 `8e8c942` 修正逐规则动作及筛选结果，`c465358` 补齐取证回归。恢复时运行 `git merge-base --is-ancestor c465358 origin/main` 确认合入情况。按用户要求仅本地验证，不触发 CI。
-- [REV-017](issues/REV-017.md#2026-12-31-关闭复核) 已关闭。以 Agent 上报为准，不能从汇总证明单条规则的动作时显示未知。三种宽度、双库及 Linux Agent 定向测试通过。[REV-015](issues/REV-015.md#2026-12-31-关闭复核) 和 [REV-024](issues/REV-024.md#2026-12-31-关闭复核) 更正旧回放范围并补证。28 项 REV 中 22 项 CLOSED，6 项 VERIFY。[未解决事项](OPEN-ISSUES.md)
-- 开发预览已更新。按更新前的 SQLite V050 备份、PKI 文件摘要及安装包清单逐项比对，异常则回退镜像。本机局域网入口 HTTPS 和 h2 通过，主机分组、注册码及发布内容保留，1 台主机心跳新鲜且特征库同步。未改 Agent、派发真实测试任务、发版或部署生产环境。
+- 复核起点为 [PR #120](https://github.com/wybroot/alinksec/pull/120) 的 `c1d34eea3167235a3a7c807ab99b53ea54792fab`。用户授权把控 Agent 兼任实现。`fix/login-source-readiness` 的 `44f36ef` 修复 Linux 登录防护就绪误报，已本地提交。恢复时用 `git merge-base --is-ancestor 44f36ef origin/main` 核对合入情况。按用户要求仅本地验证，不触发 CI。
+- [REV-018](issues/REV-018.md#2026-12-31-关闭复核) 已按原条件关闭。对照入队前的事件 ID 及数量检查重试，重复或遗漏即失败。两库查询结果与 Agent 快照及桌面、手机回放一致。28 项 REV 中 23 项 CLOSED，5 项 VERIFY。[未解决事项](OPEN-ISSUES.md)
+- 开发预览仅更新 Web。按本机构建、CA 及原安装包清单核对资源与摘要，不符时回退。局域网 HTTPS 和 h2 通过，1 台主机在线且特征库同步。未升级在管主机、替换下载包、派发真实任务、发版或部署生产环境。
 
 ## 历史记录
 
+- [PR #120](https://github.com/wybroot/alinksec/pull/120) 已合入 `8e8c942` 和 `c465358`。[REV-017](issues/REV-017.md#2026-12-31-关闭复核) 已关闭。[REV-015](issues/REV-015.md#2026-12-31-关闭复核) 和 [REV-024](issues/REV-024.md#2026-12-31-关闭复核) 已更正旧回放范围并补证。
 - [PR #114](https://github.com/wybroot/alinksec/pull/114) 的 `63785cd` 已合入上游版本凭据及审核限制。#115 至 #119 仅改文档和 Agent 约束，#117 与 #118 的回放范围以本次更正为准。
 
 - [PR #108](https://github.com/wybroot/alinksec/pull/108) 的 `435af07` 已随 `b1de3ba` 合入。按用户授权执行[单次社区特征同步](backlog/BKL-038.md#2026-12-30-社区特征同步和-centos-7-候选)，1 台已同步，定时同步关闭。CentOS 7 的 3 个候选包共 13 项仍待审核，未下发核查。PR #109 至 #112 只更新审查记录。
@@ -26,7 +27,7 @@
 
 ## 下一步
 
-1. REV-028 仍待 Windows、ARM64、真实 systemd 安装及存量证书轮换的现场验证。其他 5 项按 [未解决事项](OPEN-ISSUES.md) 的单项条件继续复核，保留各项现场边界。
+1. REV-028 仍待 Windows、ARM64、真实 systemd 安装及存量证书轮换的现场验证。其他 4 项按 [未解决事项](OPEN-ISSUES.md) 的单项条件继续复核，保留各项现场边界。
 2. 第 25～27 项现场验收（真机系统适配、规模与长稳压测、真实外部通知机器人与现场安全源/补丁演练）按用户决定延期，第 28 项在当前全新部署范围不适用；后续版本发布与生产部署需等待用户独立指示。 [现场交付条件](../80-发版准备与现场交付.md#现场待验收记录)
 
 同步前按 [恢复顺序](README.md#恢复顺序) 核对工作区、当前分支及本地未合并提交。

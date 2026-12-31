@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alinksec/alinksec-agent/internal/config"
+	pb "github.com/alinksec/alinksec-agent/internal/proto"
 )
 
 func TestProtectionStatusProcessStatesAndRuleActions(t *testing.T) {
@@ -216,4 +217,47 @@ func TestLoginMonitorSourceReadinessTransitions(t *testing.T) {
 	if snap = m.snapshot(); snap.SourceReady || snap.SourceState != "degraded" || snap.SourceIssue != "auth_log_partial_stalled" {
 		t.Fatalf("expected auth_log_partial_stalled when 1 of 2 sources refreshes, got %+v", snap)
 	}
+}
+
+func TestLoginReadinessUsesCompletedPollOnly(t *testing.T) {
+	m := newLoginMonitor(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	now := time.Now()
+	m.now = func() time.Time { return now }
+	check := func(state, issue string) {
+		t.Helper()
+		if got := m.snapshot(); got.SourceState != state || got.SourceIssue != issue {
+			t.Errorf("got %s/%s, want %s/%s", got.SourceState, got.SourceIssue, state, issue)
+		}
+	}
+	m.observeSourceStatus("secure", "delivery_blocked")
+	m.observe("secure", []*pb.LogLine{{Fields: map[string]string{
+		"record_kind": "collection_status", "path": "secure", "status": "reading",
+	}}})
+	check("unavailable", "auth_log_delivery_blocked")
+	m.observeSourceStatus("secure", "cursor_write_failed")
+	check("degraded", "auth_log_cursor_invalid")
+	now = now.Add(loginSourceStatusMaxAge + time.Second)
+	check("unavailable", "auth_log_stalled")
+	m.observeSourceStatus("secure", "unreadable")
+	m.observeSourceStatus("auth.log", "unreadable")
+	check("unavailable", "auth_log_unreadable")
+	m.observeSourceStatus("auth.log", "missing")
+	m.observeSourceStatus("secure", "reading")
+	now = now.Add(loginSourceStatusMaxAge)
+	check("ready", "")
+	now = now.Add(time.Millisecond)
+	check("unavailable", "auth_log_stalled")
+	m.observeSourceStatus("secure", "reading")
+	for status, issue := range map[string]string{
+		"cursor_invalid": "auth_log_cursor_invalid",
+		"not_regular":    "auth_log_not_regular",
+		"unreadable":     "auth_log_unreadable",
+	} {
+		m.observeSourceStatus("auth.log", status)
+		check("degraded", issue)
+	}
+	m.observeSourceStatus("auth.log", "missing")
+	check("ready", "")
+	now = now.Add(-time.Minute)
+	check("unavailable", "auth_log_stalled")
 }

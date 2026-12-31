@@ -46,6 +46,7 @@ const unexpected = []
 const auditQueries = []
 let holdCoverage = false, releaseCoverage, failCoverage = false
 const coverageQueries = []
+let loginSource
 let failAudit = false
 let failHealth = false
 let failEvidence = false, failMatrix = false, failSync = false
@@ -150,22 +151,26 @@ try {
       coverageQueries.push(state)
       if (holdCoverage) await new Promise(done => { releaseCoverage = done })
       if (failCoverage) return route.fulfill({ json: { code: 500, msg: '防护覆盖读取失败' } })
-      const blocked = state === 'degraded'
-      const issue = blocked ? 'auth_log_delivery_blocked' : 'auth_log_unavailable'
+      const { state: loginState, issue } = loginSource ?? {
+        state: 'unavailable',
+        issue: state === 'degraded' ? 'auth_log_delivery_blocked' : 'auth_log_unavailable',
+      }
+      const ready = loginState === 'ready'
+      const action = loginState === 'unavailable' ? 'none' : 'alert_only'
       const rule = (rule_id, name, effective_action, state = 'effective', issue = '') =>
         ({ rule_id, name, expected_version: 3, expected_enabled: true, state, effective_action, issue })
       return ok({
         expected_policy_version: 'v12',
-        summary: { hosts_total: 1, effective_hosts: 0, degraded_hosts: 1, outdated_hosts: 0, failed_hosts: 0, offline_hosts: 0 },
+        summary: { hosts_total: 1, effective_hosts: ready ? 1 : 0, degraded_hosts: ready ? 0 : 1, outdated_hosts: 0, failed_hosts: 0, offline_hosts: 0 },
         items: [{
           agent_id: 'agent-edge-1', hostname: 'edge-ubuntu-01', ip: '192.0.2.11',
-          overall_state: 'degraded', applied_policy_version: 'v12', expected_policy_version: 'v12',
-          policy_apply_state: 'applied', effective_engines: 3, applicable_engines: 4,
+          overall_state: ready ? 'effective' : 'degraded', applied_policy_version: 'v12', expected_policy_version: 'v12',
+          policy_apply_state: 'applied', effective_engines: ready ? 4 : 3, applicable_engines: 4,
           engines: [
             { key: 'decoy', name: '勒索防护', state: 'ready' },
             { key: 'process', name: '进程防护', state: 'ready', applied_action: 'kill' },
             { key: 'file_tamper', name: '文件防护', state: 'ready' },
-            { key: 'login', name: '登录防护', state: 'unavailable', applicable: true, issue },
+            { key: 'login', name: '登录防护', state: loginState, applied_action: action, applicable: true, effective: ready, issue },
           ],
           rules: [
             rule('PR-0010', '勒索诱饵防护', 'kill_and_isolate'),
@@ -173,7 +178,7 @@ try {
             rule('PR-0001', '进程告警', 'alert_only'),
             rule('PR-0002', '进程阻断', 'kill'),
             rule('PR-0005', '文件防护', 'unknown', 'effective', 'rule_action_unreported'),
-            rule('PR-0003', 'SSH 登录防护', 'none', 'unavailable', issue),
+            rule('PR-0003', 'SSH 登录防护', action, ready ? 'effective' : loginState, issue),
           ],
         }],
         total: 1,
@@ -968,6 +973,42 @@ try {
   await expect(page.getByTestId('file-watch')).toContainText('未覆盖根目录 2')
   await expect(page.getByTestId('file-watch')).toContainText('跳过子目录 5')
   checks.push('rev-015-017-018-bkl-008-mobile-per-rule-coverage-and-file-watch-scope')
+
+  // Refresh the same online host, checking both engine and per-rule presentation.
+  await coverage.locator('.el-select').click()
+  await page.getByRole('option', { name: '全部状态', exact: true }).click()
+  await expect(loginRule).toContainText('未检测到可用的 SSH')
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 960 })
+    const desktop = width === 1440
+    if (desktop) await coverage.locator('.el-table__expand-icon').click()
+    const row = desktop ? coverage.locator('.rule-expand .el-table__body tr').filter({ hasText: 'PR-0003' }) : loginRule
+    for (const [state, issue, reason] of [
+      ['unavailable', 'auth_log_missing', '均不存在'],
+      ['degraded', 'auth_log_unreadable', '读取权限'],
+      ['degraded', 'auth_log_partial_delivery_blocked', '部分认证日志源交付受阻'],
+      ['unavailable', 'auth_log_delivery_blocked', '认证日志批次交付受阻'],
+      ['unavailable', 'auth_log_stalled', '认证日志采集持续停滞'],
+      ['degraded', 'auth_log_partial_stalled', '部分认证日志源采集停滞'],
+      ['degraded', 'auth_log_cursor_invalid', '目录写权限和磁盘空间'],
+      ['ready', '', ''],
+    ]) {
+      loginSource = { state, issue }
+      await coverage.getByRole('button', { name: '刷新覆盖' }).click()
+      const label = { unavailable: '依赖不可用', degraded: '降级运行', ready: '已就绪' }[state]
+      await expect(coverage.locator('.eng-tags')).toContainText('登录防护' + (desktop ? ' · ' : ': ') + label)
+      await expect(row).toContainText(state === 'ready' ? '已生效' : label)
+      await expect(row).toContainText(state === 'unavailable' ? '无动作' : '仅告警')
+      if (reason) {
+        await expect(row).toContainText(reason)
+        await expect(coverage.locator('.err-line').filter({ hasText: '登录防护:' })).toContainText(reason)
+      } else {
+        await expect(coverage).not.toContainText('认证日志')
+      }
+    }
+  }
+  loginSource = undefined
+  checks.push('rev-018-login-source-degradation-stall-and-recovery')
 
   // 2. REV-022 / BKL-010 / BKL-020 / BKL-026 / BKL-038 / BKL-045 / Config Integrity: Host groups, drawer & manual IP block
   await page.setViewportSize({ width: 1440, height: 960 })
