@@ -26,7 +26,7 @@ public class NotifyDeliveryController {
         this.notifyService = notifyService;
     }
 
-    @Autowired(required = false)
+    @Autowired
     public void setAuditService(AuditService auditService) {
         this.auditService = auditService;
     }

@@ -65,3 +65,10 @@ test('audit filters snapshot exact IDs and retain explicit business failures', (
   assert.deepEqual(query, { action: 'protect_action', targetId: 'host-1', commandId: 'cmd-3', businessOk: false, critical: true })
   assert.deepEqual(auditQuery({ action: null, targetId: '  ', commandId: '', businessOk: null, criticalOnly: false }), {})
 })
+
+test('audit acceptance does not claim delivery or retention success', () => {
+  for (const action of ['notify_channel_test', 'notify_delivery_retry', 'ops_retention_run']) {
+    assert.equal(formatBusinessOutcome({ action, status: 200, business_ok: true }).label, '已受理')
+    assert.equal(formatBusinessOutcome({ action, status: 500, business_ok: false }).ok, false)
+  }
+})

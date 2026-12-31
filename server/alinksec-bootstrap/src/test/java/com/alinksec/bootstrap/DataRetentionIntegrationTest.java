@@ -469,6 +469,99 @@ class DataRetentionIntegrationTest {
         assertTrue(auditCount >= 1);
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void taskCleanupPreservesFindingsReferencedByTextRepairIds() {
+        Instant now = Instant.parse("2026-12-07T12:00:00Z");
+        var service = new DataRetentionService(retentionProps, jdbc, dialect, appProps, libProps, txManager,
+                Clock.fixed(now, ZoneOffset.UTC));
+        String suffix = UUID.randomUUID().toString();
+        long task = jdbc.queryForObject("""
+                INSERT INTO t_scan_task(task_no,type,scope,status,created_at) VALUES (?,1,'{}',2,?) RETURNING id
+                """, Long.class, "scan-" + suffix, dialect.timestamp(now.minus(Duration.ofDays(200))));
+        long repair = jdbc.queryForObject("""
+                INSERT INTO t_fix_task(task_no,type,scope,targets,status) VALUES (?,2,'{}','[]',1) RETURNING id
+                """, Long.class, "fix-" + suffix);
+        try {
+            long finding = jdbc.queryForObject("""
+                    INSERT INTO t_vuln_finding(task_id,agent_id,cve_id,software,severity)
+                    VALUES (?,?,'fixture','example',1) RETURNING id
+                    """, Long.class, task, suffix);
+            jdbc.update("INSERT INTO t_fix_record(task_id,agent_id,ref_type,ref_id) VALUES (?,?,'vuln_finding',?)",
+                    repair, suffix, String.valueOf(finding));
+            var result = service.run("tasks", "manual", false);
+            var run = ((List<Map<String, Object>>) result.get("results")).getFirst();
+            assertEquals("succeeded", run.get("status"), String.valueOf(run.get("error")));
+            assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM t_vuln_finding WHERE id=?", Integer.class, finding));
+            var domains = (List<Map<String, Object>>) service.overview().get("domains");
+            long pending = domains.stream().filter(d -> "tasks".equals(d.get("domain")))
+                    .mapToLong(d -> ((Number) d.get("expiredRowsPending")).longValue()).findFirst().orElseThrow();
+            jdbc.update("DELETE FROM t_fix_record WHERE task_id=?", repair);
+            var eligible = (List<Map<String, Object>>) service.overview().get("domains");
+            assertEquals(pending + 1, eligible.stream().filter(d -> "tasks".equals(d.get("domain")))
+                    .mapToLong(d -> ((Number) d.get("expiredRowsPending")).longValue()).findFirst().orElseThrow());
+            service.run("tasks", "manual", false);
+            assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM t_scan_task WHERE id=?", Integer.class, task));
+            assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM t_vuln_finding WHERE id=?", Integer.class, finding));
+        } finally {
+            jdbc.update("DELETE FROM t_fix_record WHERE task_id=?", repair);
+            jdbc.update("DELETE FROM t_fix_task WHERE id=?", repair);
+            jdbc.update("DELETE FROM t_vuln_finding WHERE task_id=?", task);
+            jdbc.update("DELETE FROM t_scan_task WHERE id=?", task);
+        }
+    }
+
+    @Test
+    void rejectedRetentionMustNotLeaveArchivesOrRemovePackageFiles() throws Exception {
+        Instant now = Instant.parse("2026-12-07T12:00:00Z");
+        String key = "old-" + UUID.randomUUID() + ".bin";
+        Path old = root.resolve("upgrade").resolve(key);
+        Files.writeString(old, "prior-package");
+        Path temp = root.resolve("upgrade/upload-stale-rev016.pkg");
+        Files.writeString(temp, "prior-upload");
+        Files.setLastModifiedTime(temp, FileTime.from(now.minus(Duration.ofHours(30))));
+        retentionProps.setRetainUpgradeVersionsPerPlatform(1);
+        long id = insertUpgradePkg("1.0.0", "linux-amd64", key, now.minus(Duration.ofDays(10)));
+        createdUpgradePkgs.add(id);
+        createdUpgradePkgs.add(insertUpgradePkg("2.0.0", "linux-amd64", "new-" + key, now));
+        String marker = "rev016-" + UUID.randomUUID();
+        createdAuditActions.add(marker);
+        jdbc.update("""
+                INSERT INTO t_audit_log (method, path, status, cost_ms, action, critical, created_at)
+                VALUES ('POST', '/fixture', 200, 1, ?, FALSE, ?)
+                """, marker, dialect.timestamp(now.minus(Duration.ofDays(200))));
+        var audit = new AuditService(new JdbcTemplate(pool) {
+            @Override
+            public int update(String sql, Object... args) {
+                if (sql.contains("INSERT INTO t_audit_log")) {
+                    return super.update("INSERT INTO t_audit_log (method, path, status) VALUES (NULL, NULL, NULL)");
+                }
+                return super.update(sql, args);
+            }
+        });
+        audit.setTransactionManager(txManager);
+        var controller = new OpsRetentionController(new DataRetentionService(retentionProps, jdbc, dialect,
+                appProps, libProps, txManager, Clock.fixed(now, ZoneOffset.UTC)));
+        controller.setAuditService(audit);
+        var mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new RestExceptionHandler(), new RestAuditResponseAdvice())
+                .addFilters(new AuditFilter(audit)).build();
+        int runs = jdbc.queryForObject("SELECT COUNT(*) FROM t_retention_run", Integer.class);
+        for (String domain : List.of("artifacts", "audit_logs")) {
+            mvc.perform(post("/api/ops/retention/run").contentType("application/json")
+                            .content("{\"domain\":\"" + domain + "\",\"dryRun\":false}"))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.msg").value("关键操作审计写入失败，操作已拒绝"));
+        }
+        assertAll(
+                () -> assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM t_agent_upgrade_package WHERE id=?", Integer.class, id)),
+                () -> assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM t_audit_log WHERE action=?", Integer.class, marker)),
+                () -> assertEquals(runs, jdbc.queryForObject("SELECT COUNT(*) FROM t_retention_run", Integer.class)),
+                () -> assertEquals("prior-package", Files.readString(old)),
+                () -> assertEquals("prior-upload", Files.readString(temp)),
+                () -> assertFalse(Files.exists(root.resolve("archives/audit_logs"))));
+    }
+
     private long insertUpgradePkg(String version, String platform, String key, Instant createdAt) {
         return jdbc.queryForObject("""
                 INSERT INTO t_agent_upgrade_package (version, platform, package_key, sha256, size, notes, created_at)

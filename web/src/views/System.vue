@@ -169,7 +169,7 @@
       <el-tab-pane v-if="isAdmin" label="告警通道" name="notify">
         <div class="row" style="margin-bottom:12px;display:flex;gap:8px;align-items:center">
           <el-button type="primary" size="small" @click="openChannel()">新增 Webhook</el-button>
-          <span class="hint">按通道厂商校验业务回执（HTTP 429 与厂商业务拒绝均视为未送达并进入退避重试；最多 5 次后标记为已耗尽）。</span>
+          <span class="hint">告警投递失败后最多尝试 5 次。测试消息只发送一次，回执不明确时请先核对记录。</span>
         </div>
         <el-table :data="channels" stripe size="small">
           <el-table-column prop="name" label="名称" min-width="130" />
@@ -190,7 +190,7 @@
           </el-table-column>
           <el-table-column label="操作" width="190">
             <template #default="{ row }">
-              <el-button link type="success" size="small" :loading="testingChannelId === row.id" @click="runChannelTest(row)">测试发送</el-button>
+              <el-button link type="success" size="small" :disabled="testingChannelId != null" :loading="testingChannelId === row.id" @click="runChannelTest(row)">测试发送</el-button>
               <el-button link type="primary" size="small" @click="openChannel(row)">编辑</el-button>
               <el-button link type="danger" size="small" @click="deleteChannel(row)">删除</el-button>
             </template>
@@ -198,7 +198,12 @@
         </el-table>
 
         <h4 style="margin:18px 0 8px">投递与业务回执记录</h4>
+        <el-alert v-if="testFeedback" data-testid="test-feedback" :type="testFeedback.type"
+          :title="testFeedback.text" show-icon style="margin-bottom:12px" @close="testFeedback = null" />
         <div class="row" style="margin-bottom:10px;display:flex;gap:8px;align-items:center">
+          <el-select v-model="deliveryFilter.channelId" size="small" clearable placeholder="全部通道" style="width:160px" @change="resetAndLoadDeliveries">
+            <el-option v-for="ch in channels" :key="ch.id" :label="ch.name" :value="ch.id" />
+          </el-select>
           <el-select v-model="deliveryFilter.status" size="small" clearable placeholder="全部状态" style="width:140px" @change="resetAndLoadDeliveries">
             <el-option label="已送达" value="delivered" />
             <el-option label="重试中" value="retrying" />
@@ -208,11 +213,12 @@
             <el-option label="已拒绝" value="rejected" />
           </el-select>
           <el-input v-model="deliveryFilter.testId" size="small" clearable placeholder="按测试编号查询 (TEST-...)" style="width:220px" @keyup.enter="resetAndLoadDeliveries" @clear="resetAndLoadDeliveries" />
-          <el-button size="small" :loading="deliveriesLoading" @click="loadDeliveries">刷新</el-button>
-          <span class="hint">送达 {{ deliverySummary.delivered || 0 }} · 重试中 {{ deliverySummary.retrying || 0 }} · 限流 {{ deliverySummary.rate_limited || 0 }} · 已耗尽 {{ deliverySummary.exhausted || 0 }} · 待核对 {{ deliverySummary.pending_verification || 0 }} · 已拒绝 {{ deliverySummary.rejected || 0 }}</span>
+          <el-button size="small" :loading="deliveriesLoading" @click="resetAndLoadDeliveries">查询</el-button>
+          <el-button size="small" @click="showDeliveries()">全部记录</el-button>
+          <span v-if="deliverySummary" class="hint">全部记录合计 · 送达 {{ deliverySummary.delivered || 0 }} · 重试中 {{ deliverySummary.retrying || 0 }} · 限流 {{ deliverySummary.rate_limited || 0 }} · 已耗尽 {{ deliverySummary.exhausted || 0 }} · 待核对 {{ deliverySummary.pending_verification || 0 }} · 已拒绝 {{ deliverySummary.rejected || 0 }}</span>
         </div>
         <el-alert v-if="deliveryError" type="error" :title="deliveryError" :closable="false" style="margin-bottom:8px" />
-        <el-table :data="deliveries" v-loading="deliveriesLoading" stripe size="small">
+        <el-table v-else data-testid="delivery-table" :data="deliveries" v-loading="deliveriesLoading" stripe size="small">
           <el-table-column label="告警号 / 测试编号" min-width="180" show-overflow-tooltip>
             <template #default="{ row }">
               <el-tag v-if="row.delivery_kind === 'test'" size="small" type="info" effect="plain" style="margin-right:4px">测试</el-tag>
@@ -220,6 +226,9 @@
             </template>
           </el-table-column>
           <el-table-column prop="channel_name" label="通道" width="120" show-overflow-tooltip />
+          <el-table-column label="最近尝试" width="160">
+            <template #default="{ row }">{{ fmtTime(row.attempted_at) }}</template>
+          </el-table-column>
           <el-table-column label="操作人" width="100" show-overflow-tooltip>
             <template #default="{ row }">{{ row.operator || '—' }}</template>
           </el-table-column>
@@ -238,7 +247,7 @@
           <el-table-column prop="last_error" label="最近错误" min-width="150" show-overflow-tooltip />
           <el-table-column label="操作" width="90" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="row.delivery_kind !== 'test' && row.delivery_status !== 'delivered'" link type="primary" size="small" :loading="retryingDeliveryId === row.id" @click="doRetryDelivery(row)">重新投递</el-button>
+              <el-button v-if="row.delivery_kind !== 'test' && row.delivery_status !== 'delivered'" link type="primary" size="small" :disabled="retryingDeliveryId != null" :loading="retryingDeliveryId === row.id" @click="doRetryDelivery(row)">重新投递</el-button>
               <span v-else class="hint">—</span>
             </template>
           </el-table-column>
@@ -347,6 +356,7 @@ import PlatformHealthPanel from '../components/PlatformHealthPanel.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getUser, fetchUpgradePackages, uploadUpgradePackage, fetchAgentVersions, fetchUpgradeBatches, fetchUpgradeBatchDetail, fetchAuditLogs, fetchPolicySyncTrace, fetchNotifyChannels, createNotifyChannel, updateNotifyChannel, removeNotifyChannel, testNotifyChannel, fetchNotifyDeliveries, retryNotifyDelivery } from '../api'
 import { ACTION_LABELS, auditQuery, formatAuditAction, formatAuditTarget, formatBusinessOutcome, formatAuditHealthWarning, isCriticalAudit } from '../utils/auditLog'
+import { parseTimestamp } from '../utils/hostTelemetry.js'
 import { commandStatusMeta } from '../utils/hostOperations'
 import UpgradeTargets from '../components/UpgradeTargets.vue'
 import { upgradeOutcomeMeta } from '../utils/upgradeBatches'
@@ -558,8 +568,8 @@ async function lookupTrace() {
 }
 
 const fmtTime = (iso) => {
-  if (!iso) return '—'
-  const d = new Date(iso)
+  const d = parseTimestamp(iso)
+  if (!d) return '—'
   const p = (x) => String(x).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
@@ -574,8 +584,10 @@ const channelForm = ref({ id: null, name: '', provider: 'generic', webhookUrl: '
 const testingChannelId = ref(null)
 const deliveries = ref([])
 const deliveryTotal = ref(0)
-const deliverySummary = ref({ delivered: 0, retrying: 0, rate_limited: 0, exhausted: 0, pending_verification: 0, rejected: 0 })
-const deliveryFilter = ref({ status: '', testId: '', page: 1, size: 20 })
+const testFeedback = ref(null)
+let deliveryRequest = 0
+const deliverySummary = ref(null)
+const deliveryFilter = ref({ channelId: '', status: '', testId: '', page: 1, size: 20 })
 const deliveriesLoading = ref(false)
 const deliveryError = ref('')
 const retryingDeliveryId = ref(null)
@@ -596,23 +608,35 @@ async function loadChannels() {
 
 async function loadDeliveries() {
   if (!isAdmin) return
+  const request = ++deliveryRequest
   deliveriesLoading.value = true
   try {
     const res = await fetchNotifyDeliveries({
+      channelId: deliveryFilter.value.channelId,
       status: deliveryFilter.value.status,
       testId: deliveryFilter.value.testId,
       page: deliveryFilter.value.page,
       size: deliveryFilter.value.size,
     })
+    if (request !== deliveryRequest) return
     deliveries.value = res?.list || []
     deliveryTotal.value = Number(res?.total ?? deliveries.value.length)
     deliverySummary.value = res?.summary || { delivered: 0, retrying: 0, rate_limited: 0, exhausted: 0, pending_verification: 0, rejected: 0 }
     deliveryError.value = ''
   } catch (e) {
+    if (request !== deliveryRequest) return
+    deliveries.value = []
+    deliverySummary.value = null
+    deliveryTotal.value = 0
     deliveryError.value = e?.message || '投递记录加载失败'
   } finally {
-    deliveriesLoading.value = false
+    if (request === deliveryRequest) deliveriesLoading.value = false
   }
+}
+
+function showDeliveries(channelId = '', testId = '') {
+  Object.assign(deliveryFilter.value, { channelId, testId, status: '', page: 1 })
+  return loadDeliveries()
 }
 
 function resetAndLoadDeliveries() {
@@ -661,21 +685,26 @@ async function runChannelTest(row) {
     )
   } catch { return }
   testingChannelId.value = row.id
+  testFeedback.value = null
+  let testId = ''
   try {
     const res = await testNotifyChannel(row.id, { recipientConfirmed: true, recipient: row.name })
-    const tid = res?.testId ? `，编号 ${res.testId}` : ''
+    testId = res?.testId || ''
+    const label = [row.name, testId].filter(Boolean).join(' · ')
     if (res?.verificationRequired || res?.deliveryStatus === 'pending_verification') {
-      msg(`通道测试结果待核对（${res?.error || '需核对实际回执'}${tid}），请在下方投递记录确认`, 'warning')
+      const reason = res.receiptPersisted === false ? '回执保存失败' : '未取得有效回执'
+      testFeedback.value = { type: 'warning', text: `${label} · ${reason}，请先与接收方核对，避免重复发送。` }
     } else if (res?.accepted) {
-      msg(`通道测试成功（HTTP ${res.httpStatus} / 回执码 ${res.receiptCode || 'OK'}${tid}）`)
+      testFeedback.value = { type: 'success', text: `${label} · 已送达（HTTP ${res.httpStatus} / 回执码 ${res.receiptCode || 'OK'}）` }
     } else {
-      msg(`通道测试被拒绝：${res?.error || '未知原因'}${tid}`, 'error')
+      const state = res?.rateLimited ? '已限流' : '已拒绝'
+      testFeedback.value = { type: 'error', text: `${label} · ${state}（${res?.receiptCode || res?.error || '未知原因'}）` }
     }
   } catch (e) {
-    msg(e?.message || '通道测试失败', 'error')
+    testFeedback.value = { type: 'error', text: `${row.name} · ${e?.message || '通道测试请求异常'}。请先按时间和操作人核对本通道的记录。` }
   } finally {
+    await showDeliveries(row.id, testId)
     testingChannelId.value = null
-    await loadDeliveries()
   }
 }
 

@@ -30,7 +30,7 @@ public class OpsRetentionController {
         this.retentionService = retentionService;
     }
 
-    @Autowired(required = false)
+    @Autowired
     public void setAuditService(AuditService auditService) {
         this.auditService = auditService;
     }
@@ -54,13 +54,13 @@ public class OpsRetentionController {
             HttpServletRequest request) {
         String domain = body == null || body.domain() == null || body.domain().isBlank() ? "all" : body.domain().trim();
         boolean dryRun = body != null && Boolean.TRUE.equals(body.dryRun());
-        Map<String, Object> result = AuditContext.runCritical(
-                auditService, request,
-                "ops_retention_run", "retention", domain,
-                (dryRun ? "试算数据保留清理: " : "执行数据保留归档清理: ") + domain,
-                () -> retentionService.run(domain, dryRun ? "dry_run" : "manual", dryRun),
-                null, null,
-                res -> res != null ? "domain=" + res.get("domain") + ",dryRun=" + res.get("dryRun") : null);
-        return ApiResult.ok(result);
+        // Archives and artifact deletions cannot be rolled back by JDBC. Commit
+        // the validated request first. Each domain records its own actual outcome.
+        String accepted = AuditContext.runCritical(
+                auditService, request, "ops_retention_run", "retention", domain, null,
+                () -> DataRetentionService.normalizeDomain(domain),
+                normalized -> normalized, null,
+                normalized -> "intent=retention,domain=" + normalized + ",dryRun=" + dryRun);
+        return ApiResult.ok(retentionService.run(accepted, dryRun ? "dry_run" : "manual", dryRun));
     }
 }

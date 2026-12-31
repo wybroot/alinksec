@@ -31,7 +31,7 @@ public class NotifyChannelController {
         this.channels = channels;
     }
 
-    @Autowired(required = false)
+    @Autowired
     public void setAuditService(AuditService auditService) {
         this.auditService = auditService;
     }
@@ -91,7 +91,7 @@ public class NotifyChannelController {
                 () -> notifyService.prepareTestChannel(channels.findById(id), recipient),
                 null,
                 NotifyService.TestDeliveryIntent::testId,
-                created -> "testId=" + created.testId() + ",recipient=" + created.recipientLabel());
+                created -> "testId=" + created.testId() + ",provider=" + created.provider());
         Map<String, Object> result = notifyService.executeTestChannel(intent, AuditContext.actorUsername(request));
         return ApiResult.ok(result);
     }

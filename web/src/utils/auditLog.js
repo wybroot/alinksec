@@ -90,6 +90,9 @@ export function formatBusinessOutcome(row) {
     ? (row.business_ok === true || row.business_ok === 1 || row.business_ok === '1')
     : (Number(row?.status || 0) >= 200 && Number(row?.status || 0) < 400)
   const errCode = row?.error_code
+  if (ok && ['notify_channel_test', 'notify_delivery_retry', 'ops_retention_run'].includes(row?.action)) {
+    return { label: '已受理', type: 'info', ok: true }
+  }
   if (ok) {
     return { label: `成功 (${row?.status ?? 200})`, type: 'success', ok: true }
   }
