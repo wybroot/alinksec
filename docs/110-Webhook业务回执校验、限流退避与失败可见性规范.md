@@ -29,16 +29,15 @@
 
 - [`NotifyChannelService.java`](../server/alinksec-service/src/main/java/com/alinksec/service/notify/NotifyChannelService.java) / [`NotifyService.java`](../server/alinksec-service/src/main/java/com/alinksec/service/notify/NotifyService.java)：通道列表附带四态投递统计与最近错误。
 - [`NotifyChannelController.java`](../server/alinksec-gateway/src/main/java/com/alinksec/gateway/rest/NotifyChannelController.java) 和 [`NotifyDeliveryController.java`](../server/alinksec-gateway/src/main/java/com/alinksec/gateway/rest/NotifyDeliveryController.java) 对应的 `/api/notify` 接口仅限 `admin`。修改和测试操作纳入关键审计。
-  - `GET /api/notify/deliveries` 按 `channelId`、`status` 筛选投递与回执。默认每页 20 条，最多 100 条。`total` 对应筛选结果，`summary` 汇总全部投递。
-  - `POST /api/notify/deliveries/{id}/retry`：对未送达记录重置重试配额并保留原 `Idempotency-Key` 重新投递。
-  - `POST /api/notify/channels/{id}/test`：强制校验 `recipientConfirmed === true` 后发送无害连通性测试并返回真实 HTTP 与业务回执。
-- [`System.vue`](../web/src/views/System.vue) “告警通道”页签新增通道类型选择、四态统计、带接收方确认弹窗的“测试发送”按钮及懒加载投递回执筛选/分页/重试表。
+  - `GET /api/notify/deliveries` 按 `channelId`、`status`、`testId` 筛选投递与回执。默认每页 20 条，最多 100 条。`total` 对应筛选结果，`summary` 汇总全部投递。
+  - `POST /api/notify/deliveries/{id}/retry` 仅针对所选未送达告警。通道须启用，已有有效租约时拒绝重试。事务内预留 30 秒并重置配额，审计提交后凭预留标识领取，沿用原 `Idempotency-Key`。其他通道仍按自身计划调度。
+  - `POST /api/notify/channels/{id}/test` 要求 `recipientConfirmed === true`。先在同一事务写入 `TEST-...` 测试意图和关键审计。提交后发送一次，保存 HTTP 和业务回执。测试记录不参与自动重试和人工告警重试。
+  - `GET /api/notify/deliveries/test/{testId}` 返回对应测试的通道、操作人及回执。也可在投递列表按测试编号查询。
+- [系统管理](../web/src/views/System.vue)的「告警通道」会定位本次测试。浏览器丢失响应时自动重查该通道第一页，请按时间和操作人核对。点击「全部记录」清除筛选。
 
-`delivered` 表示通道按其类型接受投递。群内是否收到消息由接收方确认。
-
-测试发送目前先请求接收方，再写入关键审计。若投递已被接收而后续审计失败，接口会报告失败，接收方仍可能收到测试消息。提交边界的补齐由 REV-016 跟踪。 [复核记录](review/issues/REV-016.md#2026-12-10-审查结论)
+审计拒绝时不发起对应投递。审计「已受理」仅表示请求已提交。测试显示 `delivered` 表示通道按其类型接受投递，群内是否收到消息由接收方确认。明确拒绝记作 `rejected`，限流记作 `rate_limited`。连接中断、超时、缺少厂商要求的有效回执、回执保存失败或仅写入意图时保留 `pending_verification`。请与接收方核对，避免重复发送。 [复核记录](review/issues/REV-016.md#2026-12-31-关闭复核)
 
 ## 3. 验证与现场边界
 
-- [`WebhookReceiptIntegrationTest`](../server/alinksec-bootstrap/src/test/java/com/alinksec/bootstrap/WebhookReceiptIntegrationTest.java) 使用本地 HTTP 测试接收端验证业务拒绝、429 `Retry-After`、5 次耗尽、查询与人工重试。现有 SQLite CI 通过，当前 PostgreSQL 专项未执行该测试类。回执解析单测及前端请求检查已通过。 [设计验收](review/DESIGN-ACCEPTANCE.md#关键审计与告警通知)
+- [`WebhookReceiptIntegrationTest`](../server/alinksec-bootstrap/src/test/java/com/alinksec/bootstrap/WebhookReceiptIntegrationTest.java) 使用本地 HTTP 测试接收端验证业务拒绝、429 `Retry-After`、5 次耗尽、查询与人工重试。SQLite 与 PostgreSQL 17 本地各 5 项通过，覆盖审计失败、活跃租约保护、按记录重试和回执不明。Chromium 模拟接口验证响应丢失、迟到响应和重查恢复。 [设计验收](review/DESIGN-ACCEPTANCE.md#关键审计与告警通知)
 - 现场外网真实钉钉 / 企业微信 / 飞书机器人收信确认仍需在明确登记测试接收方后按第 27 项现场条件完成，暂记 `IN_PROGRESS`。

@@ -5,12 +5,13 @@
 ## 当前工作与同步范围
 
 - [项目范围](../../AGENTS.md#scope-of-development-and-self-testing)　ALinkSec 是用户自研并自有的终端安全产品，涉及的机器、测试主机和存储均由用户拥有。本任务只用于防御性产品开发、数据完整性校验和自测，不涉及未授权目标、攻击工具或攻击属性。
-- 复核起点为 [PR #120](https://github.com/wybroot/alinksec/pull/120) 的 `c1d34eea3167235a3a7c807ab99b53ea54792fab`。用户授权把控 Agent 兼任实现。`fix/login-source-readiness` 的 `44f36ef` 修复 Linux 登录防护就绪误报，已本地提交。恢复时用 `git merge-base --is-ancestor 44f36ef origin/main` 核对合入情况。按用户要求仅本地验证，不触发 CI。
-- [REV-018](issues/REV-018.md#2026-12-31-关闭复核) 已按原条件关闭。对照入队前的事件 ID 及数量检查重试，重复或遗漏即失败。两库查询结果与 Agent 快照及桌面、手机回放一致。28 项 REV 中 23 项 CLOSED，5 项 VERIFY。[未解决事项](OPEN-ISSUES.md)
-- 开发预览仅更新 Web。按本机构建、CA 及原安装包清单核对资源与摘要，不符时回退。局域网 HTTPS 和 h2 通过，1 台主机在线且特征库同步。未升级在管主机、替换下载包、派发真实任务、发版或部署生产环境。
+- 复核起点为 [PR #121](https://github.com/wybroot/alinksec/pull/121) 的 `0c5cc9b128d9da7809a828ecfad21dfeb5e0d0af`。用户授权把控 Agent 兼任实现。`fix/notification-audit-retry` 的 `b3c9593` 已本地提交，恢复时用 `git merge-base --is-ancestor b3c9593 origin/main` 核对合入状态。按用户要求仅本地验证，不触发 CI。
+- [REV-016](issues/REV-016.md#2026-12-31-关闭复核) 已按原条件关闭。双库验证通知重试、回执与清理引用，双副本验证命令及清理。审计拒绝前后的记录、临时文件与 Agent 授权状态须一致，发现差异即停止验收。受理后的实际结果仍须查回执和分域记录。28 项 REV 中 24 项 CLOSED，4 项 VERIFY。[未解决事项](OPEN-ISSUES.md)
+- 开发预览已更新服务端和 Web。核对 V050 备份、原证书和包清单、本机构建、局域网 HTTPS 与 h2，不符时回退。未升级在管 Agent、发送真实外部通知、发版或部署生产环境。
 
 ## 历史记录
 
+- [PR #121](https://github.com/wybroot/alinksec/pull/121) 已合入 `44f36ef` 和 `6c0a9a6`。[REV-018](issues/REV-018.md#2026-12-31-关闭复核) 已关闭。双库查询结果与 Agent 登录防护快照及桌面、手机回放一致。
 - [PR #120](https://github.com/wybroot/alinksec/pull/120) 已合入 `8e8c942` 和 `c465358`。[REV-017](issues/REV-017.md#2026-12-31-关闭复核) 已关闭。[REV-015](issues/REV-015.md#2026-12-31-关闭复核) 和 [REV-024](issues/REV-024.md#2026-12-31-关闭复核) 已更正旧回放范围并补证。
 - [PR #114](https://github.com/wybroot/alinksec/pull/114) 的 `63785cd` 已合入上游版本凭据及审核限制。#115 至 #119 仅改文档和 Agent 约束，#117 与 #118 的回放范围以本次更正为准。
 
@@ -27,7 +28,7 @@
 
 ## 下一步
 
-1. REV-028 仍待 Windows、ARM64、真实 systemd 安装及存量证书轮换的现场验证。其他 4 项按 [未解决事项](OPEN-ISSUES.md) 的单项条件继续复核，保留各项现场边界。
+1. REV-028 仍待 Windows、ARM64、真实 systemd 安装及存量证书轮换的现场验证。其他 3 项按 [未解决事项](OPEN-ISSUES.md) 的单项条件继续复核，保留各项现场边界。
 2. 第 25～27 项现场验收（真机系统适配、规模与长稳压测、真实外部通知机器人与现场安全源/补丁演练）按用户决定延期，第 28 项在当前全新部署范围不适用；后续版本发布与生产部署需等待用户独立指示。 [现场交付条件](../80-发版准备与现场交付.md#现场待验收记录)
 
 同步前按 [恢复顺序](README.md#恢复顺序) 核对工作区、当前分支及本地未合并提交。
