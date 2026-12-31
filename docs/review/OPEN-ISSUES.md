@@ -11,12 +11,11 @@
 | [REV-020](issues/REV-020.md) | P1 | VERIFY | 已随 PR #79（`2b63d700`，`main` CI `50359173912` 27/27）补齐扫描先入库收敛、迟到 ACK 保留、旧账本兼容、中断升级收尾及开放流回执重试，待审阅复核关闭。 |
 | [REV-022](issues/REV-022.md) | P1 | VERIFY | 已随 PR #82（`e6013e1f`，`main` CI `50386884645` 27/27）补齐主机详情手动终止进程入口、命令回执追踪及 Linux `pidfd_open` `ENOSYS` 失败闭合，待审阅复核关闭。 |
 | [REV-023](issues/REV-023.md) | P1 | VERIFY | 已随 PR #79（`2b63d700`，`main` CI `50359173912` 27/27）补齐修复结果先入库收敛为 `ST_DONE` 及 `CommandReliabilityIntegrationTest` 正式加入 PostgreSQL CI，待审阅复核关闭。 |
-| [REV-024](issues/REV-024.md) | P2 | VERIFY | 已随 PR #81（`7c881bcc`，`main` CI `50375808880` 27/27）补齐 120s 心跳实时时钟检查、原因标注、保留用途与失联后自动刷新提示，待审阅复核关闭。 |
 | [REV-028](issues/REV-028.md) | P2 | VERIFY | 旧向导每次打开发码，已有注册码无法在页面管理。PR #101 已合入临时单机安装、可复用命令、脱敏管理与审计，SQLite 与 PostgreSQL 注册及审计回归均通过，新证书链已通过本地严格校验，存量证书轮换、Windows、ARM64 及真实 systemd 安装仍待验。 |
 
 REV-024～027 的历史浏览器复现证据见 [操作与结果](evidence/2026-12-10-page-scenarios.md)。
 
-共 9 项未关闭，均为 `VERIFY`，0 项 `OPEN`，累计关闭 19 项。PR #78～#82 的首轮实现已合入 `main`。[REV-027 关闭证据](issues/REV-027.md#2026-12-31-关闭复核) · [REV-025 关闭证据](issues/REV-025.md#2026-12-31-关闭复核) · [REV-026 关闭证据](issues/REV-026.md#2026-12-30-关闭复核) · [REV-019 关闭证据](issues/REV-019.md#2026-12-10-关闭复核) · [REV-021 关闭证据](issues/REV-021.md#2026-12-10-关闭复核) · [缺陷总索引](../83-项目复查待修复缺陷.md)
+共 8 项未关闭，均为 `VERIFY`，0 项 `OPEN`，累计关闭 20 项。PR #78～#82 的首轮实现已合入 `main`。[REV-024 关闭证据](issues/REV-024.md#2026-12-31-关闭复核) · [REV-027 关闭证据](issues/REV-027.md#2026-12-31-关闭复核) · [REV-025 关闭证据](issues/REV-025.md#2026-12-31-关闭复核) · [REV-026 关闭证据](issues/REV-026.md#2026-12-30-关闭复核) · [REV-019 关闭证据](issues/REV-019.md#2026-12-10-关闭复核) · [REV-021 关闭证据](issues/REV-021.md#2026-12-10-关闭复核) · [缺陷总索引](../83-项目复查待修复缺陷.md)
 
 ## 既有待办，不重复编号
 
