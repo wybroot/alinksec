@@ -41,7 +41,7 @@ public class NotifyService {
     public record TestDeliveryIntent(long deliveryId, String testId, long channelId, String channelName,
                                      String provider, String webhookUrl, String recipientLabel) {}
 
-    public record RetryDeliveryIntent(long deliveryId, String alertNo) {}
+    public record RetryDeliveryIntent(long deliveryId, String alertNo, String reservation) {}
 
     private final JdbcTemplate jdbc;
     @org.springframework.beans.factory.annotation.Autowired
@@ -76,13 +76,19 @@ public class NotifyService {
 
     @Async("notificationExecutor")
     public void onAlert(String alertNo) {
+        deliverAlert(alertNo, null);
+    }
+
+    private void deliverAlert(String alertNo, RetryDeliveryIntent retry) {
         var alerts = jdbc.queryForList("SELECT * FROM v_alert_severity WHERE alert_no=?", alertNo);
         if (alerts.isEmpty()) return;
         var alert = alerts.getFirst();
         if (("host_offline".equals(alert.get("event_type")) || "platform_health".equals(alert.get("event_type")))
                 && ((Number) alert.get("status")).intValue() >= 2) return;
         int severity = ((Number) alert.get("severity_level")).intValue();
-        enqueue(alertNo, severity);
+        if (retry == null) {
+            enqueue(alertNo, severity);
+        }
 
         Map<String, Object> details = new HashMap<>();
         details.put("alertNo", alertNo);
@@ -95,23 +101,35 @@ public class NotifyService {
         details.put("actionTaken", alert.get("action_taken") == null ? "" : alert.get("action_taken"));
         String title = "[ALinkSec 告警] " + alert.get("title");
 
-        List<Map<String, Object>> channels = jdbc.queryForList("""
+        String channelQuery = """
                 SELECT d.channel_id, c.name, c.provider, c.webhook_url
                 FROM t_alert_notify_delivery d
                 JOIN t_notify_channel c ON c.id = d.channel_id
                 WHERE d.alert_no = ? AND d.delivered_at IS NULL AND c.enabled = true
-                """, alertNo);
+                """;
+        List<Map<String, Object>> channels = retry == null
+                ? jdbc.queryForList(channelQuery, alertNo)
+                : jdbc.queryForList(channelQuery + " AND d.id = ?", alertNo, retry.deliveryId());
         for (Map<String, Object> ch : channels) {
             long channelId = ((Number) ch.get("channel_id")).longValue();
             String provider = WebhookReceiptVerifier.normalizeProvider((String) ch.get("provider"));
             String claim = UUID.randomUUID().toString();
             long now = clock();
-            if (jdbc.update("""
+            // Only the audited caller can consume its reservation. The normal
+            // scheduler can reclaim unfinished work after the lease expires.
+            String claimSql = """
                     UPDATE t_alert_notify_delivery SET claim_token=?,lease_until=?,attempts=attempts+1,
                       attempted_at=CURRENT_TIMESTAMP
                     WHERE alert_no=? AND channel_id=? AND delivered_at IS NULL AND attempts<?
-                      AND lease_until<=? AND next_attempt_at<=?
-                    """, claim, now + 30_000, alertNo, channelId, MAX_ATTEMPTS, now, now) != 1) {
+                      AND next_attempt_at<=?
+                    """;
+            int claimed = retry == null
+                    ? jdbc.update(claimSql + " AND lease_until<=?",
+                            claim, now + 30_000, alertNo, channelId, MAX_ATTEMPTS, now, now)
+                    : jdbc.update(claimSql + " AND id=? AND claim_token=? AND lease_until>?",
+                            claim, now + 30_000, alertNo, channelId, MAX_ATTEMPTS, now,
+                            retry.deliveryId(), retry.reservation(), now);
+            if (claimed != 1) {
                 continue;
             }
             Integer attemptObj = jdbc.queryForObject(
@@ -266,16 +284,22 @@ public class NotifyService {
         if (row.get("delivered_at") != null) {
             throw new IllegalArgumentException("该通知已确认送达，无需重新投递");
         }
-        jdbc.update("""
+        long now = clock();
+        String reservation = UUID.randomUUID().toString();
+        int reserved = jdbc.update("""
                 UPDATE t_alert_notify_delivery
-                SET attempts = 0, next_attempt_at = 0, lease_until = 0, claim_token = '', delivery_status = 'retrying'
-                WHERE id = ? AND delivered_at IS NULL
-                """, deliveryId);
-        return new RetryDeliveryIntent(deliveryId, alertNo);
+                SET attempts = 0, next_attempt_at = 0, lease_until = ?, claim_token = ?, delivery_status = 'retrying'
+                WHERE id = ? AND delivered_at IS NULL AND lease_until <= ?
+                  AND EXISTS (SELECT 1 FROM t_notify_channel c WHERE c.id = t_alert_notify_delivery.channel_id AND c.enabled = TRUE)
+                """, now + 30_000, reservation, deliveryId, now);
+        if (reserved != 1) {
+            throw new IllegalArgumentException("通知正在投递、已送达或通道不可用，请刷新投递记录");
+        }
+        return new RetryDeliveryIntent(deliveryId, alertNo, reservation);
     }
 
     public Map<String, Object> completeRetryDelivery(RetryDeliveryIntent intent) {
-        onAlert(intent.alertNo());
+        deliverAlert(intent.alertNo(), intent);
         return jdbc.queryForMap("""
                 SELECT d.id, d.alert_no,
                        CASE WHEN d.alert_no LIKE 'TEST-%' THEN 'test' ELSE 'alert' END AS delivery_kind,
@@ -311,9 +335,9 @@ public class NotifyService {
         Long deliveryId = jdbc.queryForObject("""
                 INSERT INTO t_alert_notify_delivery (
                     alert_no, channel_id, attempts, attempted_at, delivery_status, receipt_excerpt, last_error
-                ) VALUES (?, ?, 0, CURRENT_TIMESTAMP, 'pending_verification', ?, 'pending_delivery')
+                ) VALUES (?, ?, 0, CURRENT_TIMESTAMP, 'pending_verification', '', 'pending_delivery')
                 RETURNING id
-                """, Long.class, testId, channelId, "recipient=" + label);
+                """, Long.class, testId, channelId);
         if (deliveryId == null) {
             throw new IllegalStateException("测试投递意图写入失败");
         }
@@ -338,7 +362,8 @@ public class NotifyService {
             deliveryStatus = "delivered";
         } else if (result.rateLimited()) {
             deliveryStatus = "rate_limited";
-        } else if ("WEBHOOK_TIMEOUT".equals(result.receiptCode())) {
+        } else if (result.httpStatus() == 0 || "INVALID_RECEIPT".equals(result.receiptCode())) {
+            // A lost response or an unreadable provider receipt cannot prove rejection.
             deliveryStatus = "pending_verification";
         } else {
             deliveryStatus = "rejected";

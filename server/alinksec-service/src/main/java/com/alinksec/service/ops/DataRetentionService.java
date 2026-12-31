@@ -58,6 +58,15 @@ public class DataRetentionService {
 
     private static final Set<String> VALID_DOMAINS = Set.copyOf(DOMAINS);
 
+    // Repair references are text, while finding IDs are numeric on PostgreSQL.
+    private static final String SCAN_HAS_REPAIR = """
+            EXISTS (
+              SELECT 1 FROM t_vuln_finding vf
+              JOIN t_fix_record fr ON fr.ref_type = 'vuln_finding' AND fr.ref_id = CAST(vf.id AS TEXT)
+              WHERE vf.task_id = t.id
+            )
+            """;
+
     private final RetentionProperties props;
     private final JdbcTemplate jdbc;
     private final DatabaseDialect dialect;
@@ -177,11 +186,16 @@ public class DataRetentionService {
         return out;
     }
 
-    public Map<String, Object> run(String domain, String triggerType, boolean dryRun) {
+    public static String normalizeDomain(String domain) {
         String normalized = domain == null || domain.isBlank() ? "all" : domain.trim().toLowerCase(Locale.ROOT);
         if (!"all".equals(normalized) && !VALID_DOMAINS.contains(normalized)) {
             throw new IllegalArgumentException("不支持的保留清理域: " + normalized);
         }
+        return normalized;
+    }
+
+    public Map<String, Object> run(String domain, String triggerType, boolean dryRun) {
+        String normalized = normalizeDomain(domain);
         String trigger = (triggerType == null || triggerType.isBlank()) ? "manual" : triggerType.trim();
         List<String> targets = "all".equals(normalized) ? DOMAINS : List.of(normalized);
         List<Map<String, Object>> results = new ArrayList<>(targets.size());
@@ -495,27 +509,19 @@ public class DataRetentionService {
                 SELECT t.id FROM t_scan_task t
                 WHERE t.status IN (2, 3) AND %s
                   AND NOT EXISTS (SELECT 1 FROM t_audit_log a WHERE a.target_type = 'scan_task' AND a.target_id = CAST(t.id AS TEXT))
-                  AND NOT EXISTS (
-                    SELECT 1 FROM t_vuln_finding vf
-                    JOIN t_fix_record fr ON fr.ref_type = 'vuln_finding' AND fr.ref_id = vf.id
-                    WHERE vf.task_id = t.id
-                  )
+                  AND NOT %s
                 ORDER BY t.created_at ASC, t.id ASC
                 LIMIT ?
-                """.formatted(beforeSql("t.created_at")), Long.class, cutoff, limit);
+                """.formatted(beforeSql("t.created_at"), SCAN_HAS_REPAIR), Long.class, cutoff, limit);
 
         long skippedScan = countLong("""
                 SELECT COUNT(*) FROM t_scan_task t
                 WHERE t.status IN (2, 3) AND %s
                   AND (
                     EXISTS (SELECT 1 FROM t_audit_log a WHERE a.target_type = 'scan_task' AND a.target_id = CAST(t.id AS TEXT))
-                    OR EXISTS (
-                      SELECT 1 FROM t_vuln_finding vf
-                      JOIN t_fix_record fr ON fr.ref_type = 'vuln_finding' AND fr.ref_id = vf.id
-                      WHERE vf.task_id = t.id
-                    )
+                    OR %s
                   )
-                """.formatted(beforeSql("t.created_at")), cutoff);
+                """.formatted(beforeSql("t.created_at"), SCAN_HAS_REPAIR), cutoff);
 
         List<Long> virusIds = jdbc.queryForList("""
                 SELECT t.id FROM t_virus_scan_task t
@@ -939,7 +945,7 @@ public class DataRetentionService {
                         + " AND NOT EXISTS (SELECT 1 FROM t_baseline_compliance_review r WHERE r.task_id=t.id)"
                         + " AND NOT EXISTS (SELECT 1 FROM t_audit_log a WHERE a.target_type='baseline_task' AND a.target_id=CAST(t.id AS TEXT))", cutoff)
                         + countLong("SELECT COUNT(*) FROM t_scan_task t WHERE t.status IN (2,3) AND " + beforeSql("t.created_at")
-                        + " AND NOT EXISTS (SELECT 1 FROM t_audit_log a WHERE a.target_type='scan_task' AND a.target_id=CAST(t.id AS TEXT))", cutoff)
+                        + " AND NOT EXISTS (SELECT 1 FROM t_audit_log a WHERE a.target_type='scan_task' AND a.target_id=CAST(t.id AS TEXT)) AND NOT " + SCAN_HAS_REPAIR, cutoff)
                         + countLong("SELECT COUNT(*) FROM t_virus_scan_task t WHERE t.status IN (2,3) AND " + beforeSql("t.created_at")
                         + " AND NOT EXISTS (SELECT 1 FROM t_audit_log a WHERE a.target_type='virus_task' AND a.target_id=CAST(t.id AS TEXT))", cutoff)
                         + countLong("SELECT COUNT(*) FROM t_fix_task t WHERE t.status IN (2,3,4) AND " + beforeSql("t.created_at")

@@ -79,6 +79,8 @@ const protectActions = [
     late_ack: { stage: 'DONE', message: 'terminated' },
   },
 ]
+let notifyMode = 'ok', failDeliveries = false, releaseDeliveries
+const deliveryQueries = []
 const deliveries = [
   {
     id: 101,
@@ -423,31 +425,32 @@ try {
       ])
     }
     if (method === 'GET' && path === '/api/notify/deliveries') {
-      return ok({
-        total: deliveries.length,
-        summary: { delivered: deliveries.length, retrying: 0, rate_limited: 0, exhausted: 0, pending_verification: 0, rejected: 0 },
-        list: deliveries,
-      })
+      const query = Object.fromEntries(url.searchParams)
+      deliveryQueries.push(query)
+      if (failDeliveries) return route.fulfill({ json: { code: 500, msg: '投递记录加载失败' } })
+      if (query.testId === 'TEST-SLOW') await new Promise(done => { releaseDeliveries = done })
+      const list = deliveries.filter(d => (!query.testId || d.alert_no === query.testId) &&
+        (!query.channelId || String(d.channel_id) === query.channelId) && (!query.status || d.delivery_status === query.status))
+      const summary = {}
+      for (const d of deliveries) summary[d.delivery_status] = (summary[d.delivery_status] || 0) + 1
+      return ok({ total: list.length, summary, list })
     }
     if (method === 'POST' && path === '/api/notify/channels/1/test') {
       posts.push({ path })
+      assert.equal(req.postDataJSON().recipientConfirmed, true)
+      if (notifyMode === 'audit') return route.fulfill({ status: 500, json: { code: 500, msg: '关键操作审计写入失败，操作已拒绝' } })
+      const testId = 'TEST-E2E-00' + deliveries.length
+      const pending = notifyMode === 'pending'
+      const deliveryStatus = pending ? 'pending_verification' : 'delivered'
       deliveries.unshift({
-        id: 102,
-        alert_no: 'TEST-E2E-001',
-        delivery_kind: 'test',
-        channel_id: 1,
-        channel_name: 'Ops DingTalk',
-        provider: 'dingtalk',
-        operator: 'admin',
-        delivery_status: 'delivered',
-        http_status: 200,
-        provider_code: '0',
-        provider_msg: 'ok',
-        attempt_count: 1,
-        max_attempts: 1,
-        updated_at: '2026-12-19 10:01:00',
+        id: 101 + deliveries.length, alert_no: testId, test_id: testId, delivery_kind: 'test',
+        channel_id: 1, channel_name: 'Ops DingTalk', provider: 'dingtalk', operator: 'admin',
+        delivery_status: deliveryStatus, http_status: pending ? null : 200,
+        receipt_code: pending ? 'WEBHOOK_UNAVAILABLE' : '0', attempts: 1, attempted_at: '2026-12-19T10:01:00',
       })
-      return ok({ accepted: true, httpStatus: 200, receiptCode: '0', testId: 'TEST-E2E-001', deliveryStatus: 'delivered' })
+      if (notifyMode === 'lost') return route.abort('failed')
+      return ok({ accepted: !pending, verificationRequired: pending, httpStatus: pending ? 0 : 200,
+        receiptCode: pending ? 'WEBHOOK_UNAVAILABLE' : '0', testId, deliveryStatus })
     }
     if (method === 'GET' && path === '/api/evidence') return ok([])
     if (method === 'GET' && path === '/api/evidence/targets') {
@@ -1296,10 +1299,58 @@ try {
 
   await page.getByRole('tab', { name: '告警通道', exact: true }).click()
   await expect(page.locator('.el-tabs__content')).toContainText('AL-20261219-01')
-  await page.getByRole('button', { name: '测试发送', exact: true }).click()
-  await page.getByRole('button', { name: '确认发送', exact: true }).click()
-  await expect(page.locator('.el-tabs__content')).toContainText('TEST-E2E-001')
+  const deliveryTable = page.getByTestId('delivery-table')
+  const feedback = page.getByTestId('test-feedback')
+  const testFilter = page.getByPlaceholder('按测试编号查询 (TEST-...)')
+  const sendTest = async mode => {
+    notifyMode = mode
+    await page.getByRole('button', { name: '测试发送', exact: true }).click()
+    await page.getByRole('button', { name: '确认发送', exact: true }).click()
+  }
+  await sendTest('ok')
+  await expect(deliveryTable).toContainText('TEST-E2E-001')
+  await expect(deliveryTable).not.toContainText('AL-20261219-01')
+  await expect(feedback).toContainText('已送达')
+  await expect(testFilter).toHaveValue('TEST-E2E-001')
+  assert.equal(deliveryQueries.at(-1).channelId, '1')
   checks.push('rev-016-bkl-037-notify-test-send-and-delivery-receipt-table')
+
+  await testFilter.fill('TEST-SLOW')
+  await testFilter.press('Enter')
+  await expect.poll(() => typeof releaseDeliveries).toBe('function')
+  await sendTest('pending')
+  await expect(deliveryTable).toContainText('TEST-E2E-002')
+  const delayed = page.waitForResponse(res => res.url().includes('testId=TEST-SLOW'))
+  releaseDeliveries()
+  await (await delayed).finished()
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+  for (const text of ['TEST-E2E-002', '待核对', 'admin', '2026-12-19 10:01:00', 'WEBHOOK_UNAVAILABLE']) {
+    await expect(deliveryTable).toContainText(text)
+  }
+  await expect(feedback).toContainText('避免重复发送')
+  await expect(deliveryTable.getByText('重新投递')).toHaveCount(0)
+  await sendTest('audit')
+  await expect(feedback).toContainText('关键操作审计写入失败，操作已拒绝')
+  await expect(testFilter).toHaveValue('')
+  assert.equal(deliveries.length, 3)
+  await sendTest('lost')
+  await expect(feedback).toContainText('按时间和操作人核对本通道的记录')
+  await expect(deliveryTable).toContainText('TEST-E2E-003')
+  assert.equal(deliveryQueries.at(-1).channelId, '1')
+  assert.equal(deliveryQueries.at(-1).testId, undefined)
+  failDeliveries = true
+  await testFilter.fill('TEST-E2E-002')
+  await testFilter.press('Enter')
+  await expect(page.getByText('投递记录加载失败', { exact: true })).toBeVisible()
+  await expect(deliveryTable).toHaveCount(0)
+  failDeliveries = false
+  await testFilter.press('Enter')
+  await expect(deliveryTable).toContainText('TEST-E2E-002')
+  await expect(deliveryTable).not.toContainText('TEST-E2E-003')
+  await page.getByRole('button', { name: '全部记录', exact: true }).click()
+  await expect(deliveryTable).toContainText('AL-20261219-01')
+  assert.equal(posts.filter(p => p.path === '/api/notify/channels/1/test').length, 4)
+  checks.push('rev-016-pending-audit-failure-lost-response-and-filter-recovery')
 
   await page.getByRole('tab', { name: '集中取证', exact: true }).click()
   const evPanel = page.locator('.evidence-panel')

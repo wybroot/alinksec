@@ -136,13 +136,15 @@ class WebhookReceiptIntegrationTest {
         failAuditInsert.set(false);
         failTestReceiptPersist.set(false);
         if (jdbc != null) {
+            for (Long chId : channelIds) {
+                jdbc.update("DELETE FROM t_audit_log WHERE action = 'notify_delivery_retry' AND target_id IN (SELECT CAST(id AS VARCHAR(64)) FROM t_alert_notify_delivery WHERE channel_id = ?)", chId);
+            }
             for (String alertNo : alertNos) {
                 jdbc.update("DELETE FROM t_alert_notify_delivery WHERE alert_no = ?", alertNo);
                 jdbc.update("DELETE FROM t_alert WHERE alert_no = ?", alertNo);
             }
             for (Long chId : channelIds) {
                 jdbc.update("DELETE FROM t_audit_log WHERE target_id = ? AND target_type = 'notify_channel'", String.valueOf(chId));
-                jdbc.update("DELETE FROM t_audit_log WHERE action = 'notify_delivery_retry' AND target_id IN (SELECT CAST(id AS VARCHAR(64)) FROM t_alert_notify_delivery WHERE channel_id = ?)", chId);
                 jdbc.update("DELETE FROM t_alert_notify_delivery WHERE channel_id = ?", chId);
                 jdbc.update("DELETE FROM t_notify_channel WHERE id = ?", chId);
             }
@@ -488,6 +490,103 @@ class WebhookReceiptIntegrationTest {
                     .andExpect(jsonPath("$.data.operator", is("sec-admin")))
                     .andExpect(jsonPath("$.data.channel_name", is("rev016-" + agentId)))
                     .andExpect(jsonPath("$.data.delivery_status", is("pending_verification")));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void manualRetryOnlySendsTheAuditedDeliveryAndNeverTakesOverALiveClaim() throws Exception {
+        var paths = new CopyOnWriteArrayList<String>();
+        var committed = new CopyOnWriteArrayList<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            paths.add(exchange.getRequestURI().getPath());
+            committed.addAll(jdbc.queryForList("""
+                    SELECT target_id FROM t_audit_log WHERE action='notify_delivery_retry'
+                    AND business_ok=TRUE AND username=?
+                    """, String.class, agentId));
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String alert = insertAlert("manual");
+            for (String path : List.of("/selected", "/other")) {
+                var channel = channelService.create(Map.of("name", agentId + path,
+                        "webhookUrl", "http://127.0.0.1:" + server.getAddress().getPort() + path));
+                channelIds.add(((Number) channel.get("id")).longValue());
+            }
+            notifyService.enqueue(alert, 4);
+            long selected = jdbc.queryForObject("SELECT id FROM t_alert_notify_delivery WHERE alert_no=? AND channel_id=?",
+                    Long.class, alert, channelIds.getFirst());
+            long lease = System.currentTimeMillis() + 30_000;
+            jdbc.update("UPDATE t_alert_notify_delivery SET attempts=2, claim_token='active', lease_until=? WHERE id=?", lease, selected);
+            String query = "SELECT attempts,claim_token,lease_until,delivery_status FROM t_alert_notify_delivery WHERE id=?";
+            var before = jdbc.queryForMap(query, selected);
+            var busy = mockMvc.perform(post("/api/notify/deliveries/{id}/retry", selected)
+                    .requestAttr("uid", 11L).requestAttr("username", agentId)).andReturn();
+            assertAll(
+                    () -> assertEquals(400, busy.getResponse().getStatus()),
+                    () -> assertEquals(before, jdbc.queryForMap(query, selected)),
+                    () -> assertEquals(List.of(), paths));
+            jdbc.update("UPDATE t_alert_notify_delivery SET lease_until=0 WHERE id=?", selected);
+            mockMvc.perform(post("/api/notify/deliveries/{id}/retry", selected)
+                            .requestAttr("uid", 11L).requestAttr("username", agentId))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.delivery_status", is("delivered")));
+            assertEquals(List.of("/selected"), paths);
+            assertEquals(List.of(String.valueOf(selected)), committed);
+            assertEquals(0, jdbc.queryForObject("SELECT attempts FROM t_alert_notify_delivery WHERE alert_no=? AND channel_id=?",
+                    Integer.class, alert, channelIds.getLast()));
+            notifyService.onAlert(alert);
+            assertEquals(List.of("/selected", "/other"), paths);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void missingOrInvalidTestReceiptRequiresVerificationByOriginalTestId() throws Exception {
+        var keys = new CopyOnWriteArrayList<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            keys.add(exchange.getRequestHeaders().getFirst("Idempotency-Key"));
+            if (keys.size() == 2) {
+                exchange.sendResponseHeaders(200, -1);
+            }
+            exchange.close();
+        });
+        server.start();
+        try {
+            var channel = channelService.create(Map.of("name", agentId, "provider", "feishu",
+                    "webhookUrl", "http://127.0.0.1:" + server.getAddress().getPort() + "/"));
+            long id = ((Number) channel.get("id")).longValue();
+            channelIds.add(id);
+            for (String code : List.of("WEBHOOK_UNAVAILABLE", "INVALID_RECEIPT")) {
+                var response = mockMvc.perform(post("/api/notify/channels/{id}/test", id)
+                                .requestAttr("uid", 11L).requestAttr("username", agentId)
+                                .contentType("application/json").content("{\"recipientConfirmed\":true}"))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.receiptCode", is(code)))
+                        .andExpect(jsonPath("$.data.accepted", is(false)))
+                        .andExpect(jsonPath("$.data.verificationRequired", is(true)))
+                        .andExpect(jsonPath("$.data.deliveryStatus", is("pending_verification")))
+                        .andReturn();
+                String testId = mapper.readTree(response.getResponse().getContentAsByteArray()).path("data").path("testId").asText();
+                assertEquals(keys.getLast(), testId);
+                mockMvc.perform(get("/api/notify/deliveries").param("testId", testId))
+                        .andExpect(jsonPath("$.data.total", is(1)))
+                        .andExpect(jsonPath("$.data.list[0].operator", is(agentId)))
+                        .andExpect(jsonPath("$.data.list[0].delivery_status", is("pending_verification")));
+            }
+            assertEquals(0, jdbc.queryForObject("""
+                    SELECT count(*) FROM t_audit_log WHERE action='notify_channel_test' AND target_id=?
+                    AND detail_summary LIKE '%recipient=%'
+                    """, Integer.class, String.valueOf(id)));
+            assertEquals(2, keys.size());
         } finally {
             server.stop(0);
         }
