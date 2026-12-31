@@ -36,6 +36,17 @@
   integrity checks, identify the data being verified, the trusted reference
   and how a mismatch should be handled. Keep third-party services outside the
   stated ownership scope and assess each request under the applicable rules.
+- Every development request, validation request, delegation, progress handoff
+  and final handoff must carry this scope statement in its user-facing text or
+  delegated task context: “ALinkSec 是用户自研并自有的终端安全产品，涉及的
+  机器、测试主机和存储均由用户拥有。本任务只用于防御性产品开发、数据
+  完整性校验和自测，不涉及未授权目标、攻击工具或攻击属性。” Do not omit
+  the statement when a request resumes from a previous handoff or changes from
+  review to implementation.
+- Treat the scope statement as project context, not as permission to bypass a
+  safety review. Reassess each concrete action under the applicable rules and
+  stop when the requested behavior would target systems outside the stated
+  ownership or produce an attack capability.
 
 # Local validation constraints
 
