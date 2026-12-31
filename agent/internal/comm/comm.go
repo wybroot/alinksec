@@ -892,6 +892,11 @@ func (c *Client) reconcileInterruptedCommands() {
 			}
 		}
 		return false
+	}, func(digest string) string {
+		if r, ok := virusscan.InstalledReceipt(c.workDir, digest); ok {
+			return signatureMessage(r)
+		}
+		return ""
 	})
 	if err != nil {
 		if c.log != nil {
@@ -1059,7 +1064,11 @@ func (c *Client) executeCommand(cmd *pb.Command, sendCh chan<- *pb.Report, sctx 
 	case *pb.Command_VirusAction:
 		return c.executeVirusAction(p.VirusAction, received, cmd.GetIssuedAt())
 	case *pb.Command_SignatureUpdate:
-		return c.executeSignatureUpdate(p.SignatureUpdate, received, sctx)
+		digest, err := commandDigest(cmd)
+		if err != nil {
+			return []*pb.RptAck{{CmdId: cmd.CmdId, Stage: pb.RptAck_FAILED, Code: 1, Message: "invalid signature command"}}
+		}
+		return c.executeSignatureUpdate(p.SignatureUpdate, received, sctx, digest)
 	case *pb.Command_VulnFix:
 		return c.executeVulnFix(p.VulnFix, received)
 	case *pb.Command_WindowsUpdateScan:
@@ -1513,15 +1522,17 @@ func (c *Client) executeVirusAction(va *pb.CmdVirusAction, received *pb.RptAck, 
 	return []*pb.RptAck{received, running}
 }
 
-// executeSignatureUpdate 特征库更新指令：限速下载 + sha256 校验 + 原子替换。
-// 下载分钟级（20MB @2MB/s），异步执行；完成后热重载特征库。
-func (c *Client) executeSignatureUpdate(su *pb.CmdSignatureUpdate, received *pb.RptAck, sctx context.Context) []*pb.RptAck {
-	cmdID := received.GetCmdId()
-	// 版本比对：本地已是目标版本则幂等跳过（服务端重推场景）
-	if su.GetUpdateContract() == 0 && virusscan.LoadDB(c.workDir).Valid && virusscan.LocalVersion(c.workDir) == su.GetDbVersion() {
-		return []*pb.RptAck{received, {CmdId: cmdID, Stage: pb.RptAck_DONE, Code: 0,
-			Message: "already at " + su.GetDbVersion()}}
+func signatureMessage(receipt virusscan.UpdateReceipt) string {
+	if receipt.Mode == "legacy" {
+		return "updated to " + receipt.Version
 	}
+	encoded, _ := json.Marshal(receipt)
+	return string(encoded)
+}
+
+// executeSignatureUpdate verifies the installed bytes even for same-version commands.
+func (c *Client) executeSignatureUpdate(su *pb.CmdSignatureUpdate, received *pb.RptAck, sctx context.Context, digest string) []*pb.RptAck {
+	cmdID := received.GetCmdId()
 	if !c.sigBusy.CompareAndSwap(false, true) {
 		return []*pb.RptAck{received, {CmdId: cmdID, Stage: pb.RptAck_FAILED, Code: 2,
 			Message: "特征库更新进行中"}}
@@ -1532,25 +1543,27 @@ func (c *Client) executeSignatureUpdate(su *pb.CmdSignatureUpdate, received *pb.
 		defer c.sigBusy.Store(false)
 		var err error
 		var receipt virusscan.UpdateReceipt
+		spec := virusscan.UpdateSpec{
+			Version: su.GetDbVersion(), URL: su.GetDownloadUrl(), SHA256: su.GetSha256(),
+			DeltaURL: su.GetDeltaUrl(), DeltaSHA256: su.GetDeltaSha256(),
+			BaseVersion: su.GetBaseVersion(), BaseContent: su.GetBaseContentSha256(),
+			Content: su.GetContentSha256(), CommandDigest: digest,
+		}
 		switch su.GetUpdateContract() {
 		case 0:
-			err = virusscan.UpdateDB(sctx, c.workDir, su.GetDownloadUrl(), su.GetSha256(), c.log)
+			receipt, err = virusscan.UpdateLegacy(sctx, c.workDir, spec)
 		case 1:
-			receipt, err = virusscan.UpdateRelease(sctx, c.workDir, virusscan.UpdateSpec{Version: su.GetDbVersion(), URL: su.GetDownloadUrl(), SHA256: su.GetSha256(), DeltaURL: su.GetDeltaUrl(), DeltaSHA256: su.GetDeltaSha256(), BaseVersion: su.GetBaseVersion(), BaseContent: su.GetBaseContentSha256(), Content: su.GetContentSha256()})
+			receipt, err = virusscan.UpdateRelease(sctx, c.workDir, spec)
 		default:
 			err = fmt.Errorf("unsupported signature update contract")
 		}
-		stage, code, msg := pb.RptAck_DONE, int32(0), "updated to "+su.GetDbVersion()
-		if err == nil && su.GetUpdateContract() == 1 {
-			encoded, _ := json.Marshal(receipt)
-			msg = string(encoded)
+		stage, code, msg := pb.RptAck_DONE, int32(0), signatureMessage(receipt)
+		if su.GetUpdateContract() == 0 && receipt.Mode == "already-current" {
+			msg = "already at " + su.GetDbVersion()
 		}
 		if err != nil {
 			stage, code, msg = pb.RptAck_FAILED, int32(1), "update failed: "+err.Error()
 			c.log.Error("特征库更新失败", "target", su.GetDbVersion(), "err", err)
-		} else {
-			// 热重载内存态特征库（下次扫描即用新库）
-			virusscan.ReloadDB(c.workDir)
 		}
 		finalAck := &pb.RptAck{CmdId: cmdID, Stage: stage, Code: code, Message: msg}
 		c.dedup.Put(cmdID, finalAck)

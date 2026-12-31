@@ -42,6 +42,7 @@ type HashEntry struct {
 
 // SigDB 内存态特征库
 type SigDB struct {
+	release   *installedRelease
 	Valid     bool
 	Version   string
 	HashCount int
@@ -99,9 +100,7 @@ func LoadDB(workDir string) *SigDB {
 	dbMu.Lock()
 	defer dbMu.Unlock()
 	if dbCached == nil || !dbCached.Valid || dbPath != DBDir(workDir) {
-		dbPath = DBDir(workDir)
-		dbCached = parseDB(dbPath)
-		dbGeneration++
+		publishDB(DBDir(workDir), parseDB(DBDir(workDir)))
 	}
 	return dbCached
 }
@@ -115,10 +114,14 @@ func ReloadDB(workDir string) *SigDB {
 	}
 	dbMu.Lock()
 	defer dbMu.Unlock()
-	dbPath = DBDir(workDir)
-	dbCached = parseDB(dbPath)
-	dbGeneration++
+	publishDB(DBDir(workDir), parseDB(DBDir(workDir)))
 	return dbCached
+}
+
+// Caller holds installMu and dbMu. Existing scans retain their own immutable snapshot.
+func publishDB(path string, db *SigDB) {
+	dbPath, dbCached = path, db
+	dbGeneration++
 }
 
 // Observe the already loaded immutable cache, without loading or reloading
@@ -164,6 +167,11 @@ func parseDB(dir string) *SigDB {
 		return db
 	}
 	db.Version = manifest.DbVersion
+	release, err := readInstalledRelease(dir, db.Version)
+	if err != nil {
+		return db
+	}
+	db.release = release
 	rules, err := readRuleFile(dir)
 	if err != nil {
 		return db
@@ -240,10 +248,11 @@ var installMu sync.Mutex
 // InstallDB 安装特征库包：sha256 校验 → 解压到临时目录 → 原子替换 db 目录。
 // 失败保留旧库（断网沿用本地库）。
 func InstallDB(workDir, pkgPath, expectSha256 string) error {
-	return installDB(workDir, pkgPath, expectSha256, nil, false)
+	return installDB(workDir, pkgPath, expectSha256, nil, nil)
 }
 
-func installDB(workDir, pkgPath, expectSha256 string, spec *UpdateSpec, delta bool) error {
+func installDB(workDir, pkgPath, expectSha256 string, spec *UpdateSpec, receipt *UpdateReceipt) error {
+	delta := receipt != nil && receipt.Mode == "delta"
 	installMu.Lock()
 	defer installMu.Unlock()
 	if err := recoverDB(workDir); err != nil {
@@ -334,15 +343,27 @@ func installDB(workDir, pkgPath, expectSha256 string, spec *UpdateSpec, delta bo
 		os.RemoveAll(tmp)
 		return fmt.Errorf("特征包缺少 manifest.json")
 	}
-	if err := validateInstalledDB(tmp); err != nil {
-		return err
+	db := parseDB(tmp)
+	if !db.Valid {
+		return fmt.Errorf("invalid signature manifest, counts, hashes or rules")
 	}
 	if spec != nil {
-		db := parseDB(tmp)
+		if db.Version != spec.Version {
+			return fmt.Errorf("signature manifest version mismatch: expected %s, got %s", spec.Version, db.Version)
+		}
 		digest, err := contentDigest(tmp)
-		if db.Version != spec.Version || err != nil || digest != spec.Content {
+		if err != nil || (receipt.Mode != "legacy" && digest != spec.Content) {
 			return fmt.Errorf("target content mismatch")
 		}
+		receipt.Content = digest
+		record := installedRelease{Receipt: *receipt, CommandDigest: spec.CommandDigest}
+		if !delta {
+			record.PackageSHA256 = got
+		}
+		if err := writeInstalledRelease(tmp, record); err != nil {
+			return err
+		}
+		db.release = &record
 	}
 	var expanded int64
 	for _, name := range []string{"manifest.json", "hashes.txt", "rules.json"} {
@@ -370,7 +391,9 @@ func installDB(workDir, pkgPath, expectSha256 string, spec *UpdateSpec, delta bo
 		return fmt.Errorf("启用新库: %w", err)
 	}
 	os.RemoveAll(old)
-	dbCached = nil
+	// Publish the validated candidate in the same critical section as the
+	// directory switch. A later reload cannot silently fail after DONE.
+	publishDB(dbDir, db)
 	return nil
 }
 

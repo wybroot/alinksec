@@ -519,10 +519,9 @@ func (d *cmdDedup) CheckOrBeginWithLegacy(cmdID string, cls commandClass, digest
 	return nil, nil
 }
 
-// ReconcileInterrupted transitions any non-terminal destructive records from a
-// previous Agent process (that are not owned by a dedicated ledger) to FAILED
-// and returns their ACKs so the Agent proactively notifies the server on reconnect.
-func (d *cmdDedup) ReconcileInterrupted(skip func(cmdID, kind string) bool) ([]*pb.RptAck, error) {
+// ReconcileInterrupted fails closed for unfinished destructive commands unless
+// a dedicated ledger owns recovery or the installed release proves completion.
+func (d *cmdDedup) ReconcileInterrupted(skip func(cmdID, kind string) bool, signatureReceipt func(digest string) string) ([]*pb.RptAck, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -547,6 +546,13 @@ func (d *cmdDedup) ReconcileInterrupted(skip func(cmdID, kind string) bool) ([]*
 		entry.record.Stage = pb.RptAck_FAILED
 		entry.record.Code = 1
 		entry.record.Message = interruptedDestructiveReason
+		if entry.record.Kind == "signature_update" && entry.record.DigestVersion == currentDigestVersion && signatureReceipt != nil {
+			if message := signatureReceipt(entry.record.Digest); message != "" {
+				entry.record.Stage = pb.RptAck_DONE
+				entry.record.Code = 0
+				entry.record.Message = message
+			}
+		}
 		entry.record.UpdatedAt = nowMs
 		acks = append(acks, recordToAck(entry.record))
 	}

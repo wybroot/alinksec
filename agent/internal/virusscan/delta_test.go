@@ -228,7 +228,7 @@ func TestMalformedDeltaNeverChangesLiveDatabase(t *testing.T) {
 			data := signatureZip(t, patch)
 			file := filepath.Join(t.TempDir(), "delta.zip")
 			os.WriteFile(file, data, 0600)
-			if err := installDB(work, file, digestBytes(data), &spec, true); err == nil {
+			if err := installDB(work, file, digestBytes(data), &spec, &UpdateReceipt{Mode: "delta", Version: spec.Version}); err == nil {
 				t.Fatal("malformed delta accepted")
 			}
 			if !reflect.DeepEqual(before, parseDB(DBDir(work))) || LocalVersion(work) != "base" {
