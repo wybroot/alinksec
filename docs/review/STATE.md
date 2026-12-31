@@ -8,7 +8,13 @@
 - PR #114 已将实现提交 153da4756595ab25f9ea85f967a3427e51f31e11 和文档提交 d662b3f4acaeb2727d4a072f4c2e61dbf355dd02 合入 main，合并提交为 63785cd4c8c90f4e7dd7397ae2058cecd6e8abb4。恢复时核对该合并提交与 main 的祖先关系。只做本地验证，不触发 CI。
 - REV-025 与 REV-027 已按原条件关闭。基线来源、基线模板和 SCAP 审核页共享失效判定，服务端按版本自身凭据阻止无效重试。窄屏来源页直接显示版本状态和历史记录。
 - 本轮没有更换开发服 PKI、发布内容或 Agent，没有向真实主机派发任务。开发服 Docker 预览恢复运行，局域网 HTTPS 和 h2 通过，在线主机保持同步。
-- 28 项 REV 中 19 项 CLOSED，9 项 VERIFY。[未解决事项](OPEN-ISSUES.md)
+- 28 项 REV 中 20 项 CLOSED，8 项 VERIFY。[未解决事项](OPEN-ISSUES.md)
+
+## 2026-12-31 REV-024 关闭复核
+
+- REV-024 已按三个关闭条件改为 `CLOSED`。本轮只在用户自有 ALinkSec 开发服、测试主机和存储上做防御性本地自测，未向真实主机派发取证任务，未更换 PKI、Agent 或发布内容，也未触发 CI。
+- `web/test/console-boundaries.test.js` 通过 8/8。临时 Vite 构建后，`web/test/review-acceptance-browser.mjs` 在 Chromium 中完整回放 29 个场景并通过，REV-024 场景、错误和意外请求均通过，产物位于 `.tmp/rev024-20261231-085739/artifacts/result.json`。
+- 回放覆盖首次加载禁用过期目标及原因、页面停留期间过期后保留用途并禁止提交、恢复在线后刷新继续操作，以及提交在途失联时服务端拒绝并刷新提示。独立 `evidence-browser.mjs` 因缺少 `.tmp/evidence-collection-fixtures` 未运行，未伪造 fixture。开发服后端已恢复，HTTPS 健康检查正常，Web 容器恢复 healthy，在线测试主机和现有数据未变更。
 
 ## 历史记录
 
@@ -25,7 +31,7 @@
 
 ## 下一步
 
-1. REV-028 仍待 Windows、ARM64、真实 systemd 安装及存量证书轮换的现场验证。其他 10 项按 [未解决事项](OPEN-ISSUES.md) 的单项条件继续复核，保留各项现场边界。
+1. REV-028 仍待 Windows、ARM64、真实 systemd 安装及存量证书轮换的现场验证。其他 7 项按 [未解决事项](OPEN-ISSUES.md) 的单项条件继续复核，保留各项现场边界。
 2. 第 25～27 项现场验收（真机系统适配、规模与长稳压测、真实外部通知机器人与现场安全源/补丁演练）按用户决定延期，第 28 项在当前全新部署范围不适用；后续版本发布与生产部署需等待用户独立指示。 [现场交付条件](../80-发版准备与现场交付.md#现场待验收记录)
 
 同步前按 [恢复顺序](README.md#恢复顺序) 核对工作区、当前分支及本地未合并提交。
