@@ -9,13 +9,19 @@ import com.alinksec.service.library.LibraryProperties;
 import com.alinksec.service.baseline.BaselineUpstreamProperties;
 import com.alinksec.service.report.ReportDispatcher;
 import com.alinksec.service.log.LogBatchService;
+import com.alinksec.gateway.channel.ClusterCommandDelivery;
+import com.alinksec.gateway.channel.ConnectionRegistry;
+import com.alinksec.service.command.CommandRepository;
 import com.alinksec.service.command.CommandService;
+import com.alinksec.service.download.AgentDownloadTokenService;
+import com.alinksec.service.upgrade.UpgradeCommandLifecycle;
+import io.grpc.stub.StreamObserver;
 import com.alinksec.service.asset.AssetService;
 import com.alinksec.service.alert.SecurityEventService;
 import com.alinksec.service.scan.VulnMatchService;
 import com.alinksec.service.notify.NotifyService;
 import com.zaxxer.hikari.*;
-import com.rabbitmq.client.*;
+import com.rabbitmq.client.ConnectionFactory;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
@@ -111,6 +117,85 @@ class ClusterCoordinationIntegrationTest {
         a.sessions.release(agent,token);assertTrue(b.redis.current(agent,replacement));
         assertEquals(1,b.sessions.current(agent,replacement,()->{return applied.incrementAndGet();}));assertEquals(1,applied.get());
     }
+    @Test void retryAfterSessionTransferOnlyIssuesCredentialsOnTheReadyOwner() {
+        var previous = new ConnectionRegistry(a.sessions);
+        var current = new ConnectionRegistry(b.sessions);
+        var repo = new CommandRepository(jdbc, dialect);
+        var tokens = new AgentDownloadTokenService(jdbc, dialect);
+        var first = new CommandService(repo, previous, tokens, app, List.of(new UpgradeCommandLifecycle(jdbc)), manager);
+        var second = new CommandService(repo, current, tokens, app, List.of(new UpgradeCommandLifecycle(jdbc)), manager);
+        var oldStream = new RecordingStream();
+        var newStream = new RecordingStream();
+        try {
+            jdbc.update("UPDATE t_agent SET upgrade_contract=1 WHERE agent_id=?", agent);
+            previous.register(agent, oldStream);
+            readyForUpgrade(previous, oldStream);
+            String id = second.dispatch(agent, Command.newBuilder().setAgentUpgrade(CmdAgentUpgrade.newBuilder()
+                    .setVersion("fixture").setExecutionContract(1).setSha256("a".repeat(64))
+                    .setDownloadUrl("https://127.0.0.1:8443/api/upgrade/download?packageKey=fixture.bin")), actor);
+            new ClusterCommandDelivery(previous, first, app).deliver();
+            assertEquals(1, oldStream.commands.size());
+            Command original = oldStream.commands.getFirst();
+            assertEquals(id, original.getCmdId());
+            assertTrue(original.getRetryReference().isEmpty());
+            assertEquals(1, issuedTokens());
+
+            // Lose the initial ACK. B owns the new generation but has not sent its heartbeat.
+            jdbc.update("UPDATE t_command SET sent_at=? WHERE cmd_id=?", dialect.timestampBefore(Duration.ofSeconds(45)), id);
+            current.register(agent, newStream);
+            first.sweepTimeout();
+            second.sweepTimeout();
+            assertEquals(1, issuedTokens(), "stale and unready sessions must not mint download credentials");
+            assertEquals(1, oldStream.commands.size());
+            assertTrue(newStream.commands.isEmpty());
+            assertEquals(0, previous.onlineCount());
+            assertEquals(0, jdbc.queryForObject("SELECT retry_count FROM t_command WHERE cmd_id=?", Integer.class, id));
+
+            readyForUpgrade(current, newStream);
+            second.sweepTimeout();
+            assertEquals(1, newStream.commands.size());
+            Command retry = newStream.commands.getFirst();
+            assertEquals(id, retry.getCmdId());
+            assertTrue(original.toByteString().equals(retry.getRetryReference()));
+            assertFalse(original.getAgentUpgrade().getDownloadUrl().equals(retry.getAgentUpgrade().getDownloadUrl()));
+            assertEquals(2, issuedTokens());
+            previous.withCurrent(agent, oldStream, () -> fail("old session accepted a stale ACK"));
+            current.withCurrent(agent, newStream, () -> second.onAck(agent, RptAck.newBuilder()
+                    .setCmdId(id).setStage(RptAck.Stage.DONE).setMessage("replayed").build()));
+            first.sweepTimeout();
+            second.sweepTimeout();
+            var row = repo.findByCmdId(id).orElseThrow();
+            assertEquals(CommandRepository.ST_DONE, ((Number) row.get("status")).shortValue());
+            assertEquals(1, ((Number) row.get("retry_count")).intValue());
+            assertFalse(JsonUtils.read(row.get("payload").toString()).has("first_delivery_b64"));
+            assertEquals(2, issuedTokens());
+        } finally {
+            first.close();
+            second.close();
+            previous.unregister(agent, oldStream);
+            current.unregister(agent, newStream);
+            jdbc.update("DELETE FROM t_agent_download_token WHERE agent_id=?", agent);
+            jdbc.update("DELETE FROM t_command WHERE agent_id=?", agent);
+        }
+    }
+
+    private int issuedTokens() {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM t_agent_download_token WHERE agent_id=?", Integer.class, agent);
+    }
+
+    private void readyForUpgrade(ConnectionRegistry registry, StreamObserver<Command> stream) {
+        registry.upgradeContract(agent, stream, 1);
+        registry.retryReferenceContract(agent, stream, 1);
+        registry.heartbeatReady(agent, stream);
+    }
+
+    private static final class RecordingStream implements StreamObserver<Command> {
+        final List<Command> commands = new CopyOnWriteArrayList<>();
+        @Override public void onNext(Command cmd) { commands.add(cmd); }
+        @Override public void onCompleted() {}
+        @Override public void onError(Throwable error) {}
+    }
+
     @Test void simultaneousFencesLeaveBusinessConnectionsAvailable() throws Exception {
         var entered=new CountDownLatch(4);var finish=new CountDownLatch(1);
         var executor=Executors.newFixedThreadPool(8);

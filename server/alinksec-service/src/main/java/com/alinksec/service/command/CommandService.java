@@ -302,7 +302,7 @@ public class CommandService {
                     if (priority > CommandRepository.PRIORITY_CRITICAL && !rateLimiter.tryAcquire()) {
                         return;
                     }
-                    deliverInIdentity(agentId, () -> deliveryTransaction.execute(status -> send(agentId, command)));
+                    deliverInIdentity(agentId, () -> deliverQueued(agentId, command, null, false));
                 } catch (RuntimeException failure) {
                     log.warn("已提交指令保留待重推: cmd_id={} agent={}", command.getCmdId(), agentId);
                 }
@@ -344,12 +344,33 @@ public class CommandService {
         };
     }
 
-    private boolean send(String agentId, Command cmd) { return send(agentId,cmd,null); }
+    private enum Delivery { SENT, RESOLVED, STALE, UNAVAILABLE }
 
-    private boolean send(String agentId,Command cmd,Integer retry) {
+    // Only the separate delivery transaction may be rolled back. A failed write
+    // must never undo the original enqueue or retain unused download tokens.
+    private boolean deliverQueued(String agentId, Command cmd, Integer retry, boolean refresh) {
+        return Boolean.TRUE.equals(deliveryTransaction.execute(status -> {
+            Delivery outcome = send(agentId, cmd, retry, refresh);
+            if (outcome == Delivery.STALE || outcome == Delivery.UNAVAILABLE) status.setRollbackOnly();
+            return outcome != Delivery.UNAVAILABLE;
+        }));
+    }
+
+    private void send(String agentId, Command cmd) { send(agentId, cmd, null, false); }
+
+    private Delivery send(String agentId, Command original, Integer retry, boolean refresh) {
+        Command cmd = original;
         String cmdId = cmd.getCmdId();
         try {
             for (var listener:lifecycleListeners) cmd=listener.prepareDelivery(agentId,cmd);
+            // Keep domain locks before the command row, as in ACK processing.
+            int expected = retry == null ? CommandRepository.ST_PENDING : CommandRepository.ST_SENT;
+            if (repository.lockForDelivery(cmdId, expected, retry) != 1) return Delivery.STALE;
+            // SignatureCommandGuard already signs the selected full and delta URLs.
+            if (refresh && (!cmd.hasSignatureUpdate() || cmd.getSignatureUpdate().getDownloadUrl()
+                    .equals(original.getSignatureUpdate().getDownloadUrl()))) {
+                cmd = refreshDownloadCredentials(agentId, cmd);
+            }
         } catch (CommandLifecycleListener.CommandAlreadySatisfiedException satisfied) {
             if (satisfied.succeeded()) {
                 if (repository.markDone(cmdId, satisfied.getMessage()) > 0) {
@@ -362,13 +383,12 @@ public class CommandService {
             }
             log.info("指令业务结果已落库，收敛终态并停止重推: cmd={} succeeded={} reason={}",
                     cmdId, satisfied.succeeded(), satisfied.getMessage());
-            return true;
+            return Delivery.RESOLVED;
         } catch (IllegalArgumentException | IllegalStateException e) {
             if (repository.markFailed(cmdId,e.getMessage())>0) notifyTerminal(agentId,cmdId,CommandLifecycleListener.TerminalState.FAILED,e.getMessage());
             log.warn("指令执行条件失效，停止派发: cmd={} reason={}",cmdId,e.getMessage());
-            return true;
+            return Delivery.RESOLVED;
         }
-        if (repository.lockForDelivery(cmdId,retry==null ? CommandRepository.ST_PENDING : CommandRepository.ST_SENT,retry)!=1) return true;
         if (sender.send(agentId, cmd)) {
             if (retry==null) {
                 if (needsRetryReference(cmd)) {
@@ -385,10 +405,10 @@ public class CommandService {
                 repository.bumpRetry(cmdId);
             }
             log.debug("指令已下发: cmd_id={} agent={} type={}", cmdId, agentId, commandType(cmd));
-            return true;
+            return Delivery.SENT;
         } else {
             log.info("指令挂起待推: cmd_id={} agent={} type={}", cmdId, agentId, commandType(cmd));
-            return false;
+            return Delivery.UNAVAILABLE;
         }
     }
 
@@ -505,24 +525,25 @@ public class CommandService {
         int bound = Math.max(1, Math.min(maxCommands, 1000));
         var pending = repository.findPendingByAgent(agentId, bound, clock.millis());
         for (Map<String, Object> row : pending) {
-            Command command;
-            try {
-                command = refreshDownloadCredentials(agentId, rebuild(row));
-            } catch (IllegalStateException e) {
-                String cmdId = (String) row.get("cmd_id");
-                failDelivery(agentId, cmdId, e.getMessage());
-                log.error("Cannot deliver pending command: cmd_id={}", cmdId, e);
-                continue;
-            }
-            int priority = row.get("priority") instanceof Number n ? n.intValue() : priorityOf(command);
-            if (priority > CommandRepository.PRIORITY_CRITICAL && !rateLimiter.tryAcquire()) {
-                return;
-            }
-            Command ready = command;
-            if (!Boolean.TRUE.equals(deliverInIdentity(agentId, () -> deliveryTransaction.execute(status -> send(agentId, ready))))) {
-                return;
-            }
+            if (!Boolean.TRUE.equals(deliverInIdentity(agentId, () -> deliverStored(agentId, row, null)))) return;
         }
+    }
+
+    private boolean deliverStored(String agentId, Map<String, Object> row, Integer retry) {
+        Command command;
+        try {
+            command = retry == null ? rebuild(row) : rebuildRetry(row);
+        } catch (IllegalStateException e) {
+            String cmdId = (String) row.get("cmd_id");
+            failDelivery(agentId, cmdId, e.getMessage());
+            log.error("Cannot rebuild command: cmd_id={}", cmdId, e);
+            return true;
+        }
+        if (retry == null) {
+            int priority = row.get("priority") instanceof Number n ? n.intValue() : priorityOf(command);
+            if (priority > CommandRepository.PRIORITY_CRITICAL && !rateLimiter.tryAcquire()) return false;
+        }
+        return deliverQueued(agentId, command, retry, true);
     }
 
     /** SENT 超时扫描：10s 一次；重推或置 TIMEOUT */
@@ -540,19 +561,10 @@ public class CommandService {
                 });
                 continue;
             }
-            repository.findByCmdId(cmdId).ifPresent(cmdRow -> {
-                // 仅在 Agent 在线时重推；离线则等心跳触发（M2 待推队列）
-                Command command;
-                try {
-                    command = rebuildRetry(agentId, cmdRow);
-                } catch (IllegalStateException e) {
-                    failDelivery(agentId,cmdId,e.getMessage());
-                    log.error("Cannot rebuild command for retry: cmd_id={}", cmdId, e);
-                    return;
-                }
-                Command ready=command;
-                deliverInIdentity(agentId,()->deliveryTransaction.execute(status -> send(agentId,ready,retry)));
-            });
+            // A sweep runs on every node. Only the current, heartbeat-ready
+            // session owner may rebuild a replay or handle an invalid payload.
+            deliverInIdentity(agentId, () -> repository.findByCmdId(cmdId)
+                    .map(cmdRow -> deliverStored(agentId, cmdRow, retry)).orElse(false));
         }
     }
 
@@ -588,10 +600,9 @@ public class CommandService {
         };
     }
 
-    private Command rebuildRetry(String agentId, Map<String, Object> row) {
+    private Command rebuildRetry(Map<String, Object> row) {
         Command original = rebuild(row);
-        Command replay = refreshDownloadCredentials(agentId, original);
-        if (!needsRetryReference(original)) return replay;
+        if (!needsRetryReference(original)) return original;
         // Older rows have only the queued command. The Agent must match its
         // journal digest before accepting that best available reference.
         var saved = com.alinksec.common.util.JsonUtils.read(String.valueOf(row.get("payload"))).get("first_delivery_b64");
@@ -608,7 +619,7 @@ public class CommandService {
                 throw new IllegalStateException("first delivery identity mismatch");
             }
         }
-        return replay.toBuilder().setRetryReference(reference.toByteString()).build();
+        return original.toBuilder().setRetryReference(reference.toByteString()).build();
     }
 
     /** Reissue short-lived package credentials when a command is replayed. */

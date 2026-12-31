@@ -848,7 +848,9 @@ func (c *Client) wrapAck(a *pb.RptAck) *pb.Report {
 }
 
 func (c *Client) noteReportReceipt(reportID string) {
-	if reportID == "" {
+	// Ordinary queue receipts are handled by queue.Receipt. They must not
+	// evict confirmations for persistent upgrade outcomes on a busy host.
+	if !strings.HasSuffix(reportID, upgradeAckSuffix) && !strings.HasSuffix(reportID, upgradeEventSuffix) {
 		return
 	}
 	c.receiptAckMu.Lock()

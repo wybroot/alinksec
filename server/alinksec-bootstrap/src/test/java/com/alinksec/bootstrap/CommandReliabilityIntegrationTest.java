@@ -328,6 +328,10 @@ class CommandReliabilityIntegrationTest {
         // Case B: sweepTimeout() cancels pending config command + marks task partially failed; reconnect afterwards sends nothing.
         sender.online.set(false);
         long sweptTask = createConfigTask(fixTasks);
+        var taskNumbers = jdbc.queryForList("SELECT task_no FROM t_fix_task WHERE id IN (?, ?)",
+                String.class, expiredTaskBeforeSweep, sweptTask);
+        assertEquals(2, taskNumbers.stream().distinct().count());
+        assertTrue(taskNumbers.stream().allMatch(no -> no.matches("FX[0-9]{14}[0-9a-f]{32}")));
         String cmdSwept = jdbc.queryForObject("SELECT command_id FROM t_fix_record WHERE task_id = ?", String.class, sweptTask);
         jdbc.update("UPDATE t_fix_task SET started_at = ? WHERE id = ?", dialect.timestampBefore(java.time.Duration.ofMinutes(31)), sweptTask);
 
@@ -513,6 +517,40 @@ class CommandReliabilityIntegrationTest {
         });
     }
 
+    @Test void unavailableTransportDoesNotCommitUnusedCredentialsOrConsumeRetries() {
+        var sender = new RecordingSender(false);
+        var commands = commandService(sender);
+        sender.online.set(false);
+        String id = commands.dispatch(agentId, Command.newBuilder().setAgentUpgrade(CmdAgentUpgrade.newBuilder()
+                .setVersion("fixture").setExecutionContract(1).setSha256("c".repeat(64))
+                .setDownloadUrl("https://127.0.0.1:8443/api/upgrade/download?packageKey=fixture.bin")), actorId);
+        createdCmdIds.add(id);
+        String issued = "SELECT count(*) FROM t_agent_download_token WHERE agent_id=?";
+        String row = "SELECT status, retry_count, payload FROM t_command WHERE cmd_id=?";
+        var pending = jdbc.queryForMap(row, id);
+        commands.deliverPending(agentId);
+        assertEquals(0, jdbc.queryForObject(issued, Integer.class, agentId));
+        assertTrue(pending.equals(jdbc.queryForMap(row, id)));
+
+        sender.online.set(true);
+        commands.deliverPending(agentId);
+        assertEquals(1, sender.sent.size());
+        assertEquals(1, jdbc.queryForObject(issued, Integer.class, agentId));
+        jdbc.update("UPDATE t_command SET sent_at=? WHERE cmd_id=?", dialect.timestampBefore(java.time.Duration.ofSeconds(45)), id);
+        var sent = jdbc.queryForMap(row, id);
+        sender.online.set(false);
+        commands.sweepTimeout();
+        assertEquals(1, jdbc.queryForObject(issued, Integer.class, agentId));
+        assertTrue(sent.equals(jdbc.queryForMap(row, id)));
+
+        sender.online.set(true);
+        commands.sweepTimeout();
+        assertEquals(2, sender.sent.size());
+        assertEquals(2, jdbc.queryForObject(issued, Integer.class, agentId));
+        assertTrue(sender.sent.getFirst().toByteString().equals(sender.sent.getLast().getRetryReference()));
+        assertEquals(1, jdbc.queryForObject("SELECT retry_count FROM t_command WHERE cmd_id=?", Integer.class, id));
+    }
+
     @Test void serverRetriesRefreshVolatileDeliveryFieldsWhileKeepingCommandIdentityStable() throws Exception {
         var sender = new RecordingSender(false);
         var commands = commandService(sender);
@@ -560,6 +598,9 @@ class CommandReliabilityIntegrationTest {
                 "SELECT count(*) FROM t_command WHERE agent_id = ? AND status = 1", Integer.class, agentId)),
                 "initial 3 commands did not reach ST_SENT");
 
+        String tokenCount = "SELECT count(*) FROM t_agent_download_token WHERE agent_id=? AND resource_type='virus-db'";
+        assertEquals(2, jdbc.queryForObject(tokenCount, Integer.class, agentId), "full and delta");
+
         // Simulate heartbeat updating virus_db_version after signature DONE ACK loss, and age sent_at > 30s to trigger retry.
         jdbc.update("UPDATE t_agent SET virus_db_version = ? WHERE agent_id = ?", targetVer, agentId);
         jdbc.update("UPDATE t_virus_scan_task SET started_at = ? WHERE id = ?", dialect.timestampBefore(java.time.Duration.ofSeconds(45)), vTaskId);
@@ -570,6 +611,7 @@ class CommandReliabilityIntegrationTest {
         commands.sweepTimeout();
         awaitCondition(() -> sender.sent.size() >= beforeRetry + 3, "retried commands not sent");
 
+        assertEquals(3, jdbc.queryForObject(tokenCount, Integer.class, agentId), "only one additional full URL");
         List<Command> sigs = sender.sent.stream().filter(c -> c.getCmdId().equals(sigCmdId)).toList();
         assertEquals(2, sigs.size());
         assertFalse(sigs.get(0).getSignatureUpdate().getDeltaUrl().isBlank());

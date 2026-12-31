@@ -194,9 +194,10 @@ try:
     command(['mvn', '-B', '-ntp', '-T1', '-pl', 'alinksec-bootstrap', '-am', '-Dtest=ClusterCoordinationIntegrationTest',
              '-Dsurefire.failIfNoSpecifiedTests=false', '-DforkCount=0', 'test'], env=integration_environment, timeout=600, log='coordination-tests.log', cwd=REPO / 'server')
     junit = ET.parse(REPO / 'server/alinksec-bootstrap/target/surefire-reports/TEST-com.alinksec.bootstrap.ClusterCoordinationIntegrationTest.xml').getroot()
-    assert int(junit.attrib['tests']) == 15 and all(int(junit.attrib[key]) == 0 for key in ['failures', 'errors', 'skipped'])
+    assert int(junit.attrib['tests']) == 16 and all(int(junit.attrib[key]) == 0 for key in ['failures', 'errors', 'skipped'])
+    assert any(case.attrib['name'] == 'retryAfterSessionTransferOnlyIssuesCredentialsOnTheReadyOwner' for case in junit.findall('testcase'))
     assert any(case.attrib['name'] == 'reorderedSoftwareAcrossClusterReplicasKeepsInventoryAndVulnerabilityJudgment' for case in junit.findall('testcase'))
-    checks.append('fifteen_real_postgres_redis_rabbit_fencing_pool_isolation_software_finding_order_ack_loss_worker_slot_notification_cases')
+    checks.append('real_postgres_redis_rabbit_fencing_pool_isolation_software_finding_order_ack_loss_retry_owner_worker_slot_notification_cases')
 
     app_environment = {'SPRING_PROFILES_ACTIVE': 'postgres', 'PG_HOST': '127.0.0.1', 'PG_PORT': str(pg_port), 'PG_USER': 'alinksec_app', 'PG_PASSWORD': app_password,
             'ALINKSEC_METRICS_ENABLED': 'false', 'ALINKSEC_CLUSTER_DEPLOYMENT_ID': deployment, 'ALINKSEC_CLUSTER_SHARED_DIR': str(SHARED),
@@ -444,4 +445,4 @@ finally:
     if PRIVATE.exists():
         PRIVATE.rmdir()
 assert passed and result['remainingOwnedContainers'] == 0 and result['remainingJavaProcesses'] == 0
-print(json.dumps({'passed': True, 'checks': len(checks), 'junitTests': 15, 'cleanup': True}))
+print(json.dumps({'passed': True, 'checks': len(checks), 'junitTests': int(junit.attrib['tests']), 'cleanup': True}))

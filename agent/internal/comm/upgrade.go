@@ -12,6 +12,11 @@ import (
 	"github.com/alinksec/alinksec-agent/internal/upgrade"
 )
 
+const (
+	upgradeAckSuffix   = "-upgrade-ack"
+	upgradeEventSuffix = "-upgrade-event"
+)
+
 var upgradeReceiptRetryInterval = 3 * time.Second
 
 func upgradeAck(result upgrade.Outcome) *pb.RptAck {
@@ -43,10 +48,10 @@ func (c *Client) sendUpgradeResults(stream pb.AgentChannel_ChannelClient, genera
 		data, _ := json.Marshal(result)
 		digest := sha256.Sum256(data)
 		key := hex.EncodeToString(digest[:16])
-		ackReportID := key + "-upgrade-ack"
+		ackReportID := key + upgradeAckSuffix
 		eventReportID := ""
 		if !result.Success {
-			eventReportID = key + "-upgrade-event"
+			eventReportID = key + upgradeEventSuffix
 		}
 		if prev, ok := seen[result.ID]; ok {
 			prevDigest, prevMsStr, _ := strings.Cut(prev, "@")
@@ -66,6 +71,9 @@ func (c *Client) sendUpgradeResults(stream pb.AgentChannel_ChannelClient, genera
 		if !c.hasReportReceipt(ackReportID) {
 			r := c.wrapAck(ack)
 			r.ReportId = ackReportID
+			// This path reads the durable upgrade ledger directly, bypassing
+			// the normal offline queue that sets Reliable for queued reports.
+			r.Reliable = true
 			if err := c.sendReport(stream, r, generation); err != nil {
 				return err
 			}
@@ -76,7 +84,7 @@ func (c *Client) sendUpgradeResults(stream pb.AgentChannel_ChannelClient, genera
 				action = "restored"
 			}
 			event := &pb.RptSecurityEvent{Type: "self_defense", RuleId: "agent-upgrade", RuleName: "Agent upgrade startup failure", Severity: pb.Severity_SEV_HIGH, Detail: string(data), ActionTaken: action, EventTs: result.Time.UnixMilli()}
-			if err := c.sendReport(stream, &pb.Report{AgentId: c.state.AgentID, ReportId: eventReportID, Ts: result.Time.UnixMilli(), Payload: &pb.Report_SecurityEvent{SecurityEvent: event}}, generation); err != nil {
+			if err := c.sendReport(stream, &pb.Report{AgentId: c.state.AgentID, ReportId: eventReportID, Reliable: true, Ts: result.Time.UnixMilli(), Payload: &pb.Report_SecurityEvent{SecurityEvent: event}}, generation); err != nil {
 				return err
 			}
 		}

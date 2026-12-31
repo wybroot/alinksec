@@ -22,7 +22,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.UUID;
 
 /**
  * 配置类一键修复任务编排（docs/05 §3）：
@@ -150,7 +150,7 @@ public class FixTaskService {
         }
 
         String taskNo = "FX" + LocalDateTime.now().format(NO_FMT)
-                + ThreadLocalRandom.current().nextInt(100, 1000);
+                + UUID.randomUUID().toString().replace("-", "");
         long taskId = jdbc.queryForObject(
                 "INSERT INTO t_fix_task (task_no, name, type, scope, targets, status, created_by) "
                         + "VALUES (?, ?, 1, ?, ?, 1, ?) RETURNING id",
@@ -338,7 +338,7 @@ public class FixTaskService {
         }
 
         String taskNo = "FP" + LocalDateTime.now().format(NO_FMT)
-                + java.util.UUID.randomUUID().toString().replace("-","").substring(0,12);
+                + UUID.randomUUID().toString().replace("-","").substring(0,12);
         long taskId = jdbc.queryForObject(
                 "INSERT INTO t_fix_task (task_no, name, type, scope, targets, status, created_by, approver, "
                         + "approver_id,approved, window_start, window_end) "
