@@ -384,9 +384,7 @@ public class ProtectionStatusService {
         psRow.put("coverage", psCoverageRaw);
         psRow.put("observed_at", psObservedAt);
 
-        var activeRuleIdsByEngine = new HashMap<String, Set<String>>();
-        var ruleActionsByEngine = new HashMap<String, Map<String, String>>();
-        var ruleStatesByEngine = new HashMap<String, Map<String, String>>();
+        var ruleReports = new HashMap<String, RuleReport>();
         var engines = new ArrayList<Map<String, Object>>(9);
 
         for (var def : List.of(
@@ -406,9 +404,8 @@ public class ProtectionStatusService {
                     activeIds.add(idNode.asText());
                 }
             }
-            activeRuleIdsByEngine.put(key, activeIds);
-            ruleActionsByEngine.put(key, readStringMap(engNode.path("rule_actions")));
-            ruleStatesByEngine.put(key, readStringMap(engNode.path("rule_states")));
+            ruleReports.put(key, new RuleReport(engNode.path("enabled_rules").asInt(), activeIds,
+                    readStringMap(engNode.path("rule_actions")), readStringMap(engNode.path("rule_states"))));
 
             boolean applicable = switch (key) {
                 case "login" -> osType == 1;
@@ -456,12 +453,10 @@ public class ProtectionStatusService {
             }
         }
 
-        JsonNode wlCov = JsonUtils.read(row.get("wl_coverage") == null ? "{}" : String.valueOf(row.get("wl_coverage")));
         var evaluatedRules = new ArrayList<Map<String, Object>>(rules.size());
         for (var rule : rules) {
             evaluatedRules.add(evaluateRule(rule, osType, status, policyApplyState, policyInSync,
-                    expectedVersion, reportedVersion, engineByKey, activeRuleIdsByEngine,
-                    ruleActionsByEngine, ruleStatesByEngine, wlCov));
+                    expectedVersion, reportedVersion, engineByKey, ruleReports));
         }
 
         String overallState = computeOverallHostState(status, policyApplyState, psContract, engines);
@@ -538,7 +533,7 @@ public class ProtectionStatusService {
         };
         String action = switch (key) {
             case "windows_login" -> "ready".equals(state) || "degraded".equals(state)
-                    ? (detail.path("active_blocks").asLong(0) > 0 ? "block_ip" : "alert_only")
+                    ? "unknown" // Active block counts describe past events, not applied policy actions.
                     : "none";
             case "file_watch" -> "ready".equals(state) || "degraded".equals(state) ? "watch" : "none";
             default -> "ready".equals(state) ? "scan_ready" : "none";
@@ -582,14 +577,26 @@ public class ProtectionStatusService {
         return out;
     }
 
+    private record RuleReport(int enabledCount, Set<String> activeIds,
+                              Map<String, String> actions, Map<String, String> states) {
+        private static final RuleReport EMPTY = new RuleReport(0, Set.of(), Map.of(), Map.of());
+
+        String actionFor(String id, String engineAction) {
+            if (actions.containsKey(id)) return actions.get(id);
+            // A bounded heartbeat can omit IDs. Only a confirmed single rule owns the engine's strongest action.
+            if ((enabledCount == 1 && activeIds.size() == 1) || "none".equals(engineAction)
+                    || "alert_only".equals(engineAction)) {
+                return engineAction;
+            }
+            return "unknown";
+        }
+    }
+
     private static Map<String, Object> evaluateRule(
             Map<String, Object> rule, int osType, int hostStatus, String policyApplyState,
             boolean policyInSync, String expectedVersion, String reportedVersion,
             Map<String, Map<String, Object>> engineByKey,
-            Map<String, Set<String>> activeRuleIdsByEngine,
-            Map<String, Map<String, String>> ruleActionsByEngine,
-            Map<String, Map<String, String>> ruleStatesByEngine,
-            JsonNode wlCov) {
+            Map<String, RuleReport> ruleReports) {
         String ruleId = String.valueOf(rule.get("rule_id"));
         String type = String.valueOf(rule.get("type"));
         boolean expectedEnabled = rule.get("enabled") instanceof Boolean b ? b : ((Number) rule.get("enabled")).intValue() == 1;
@@ -607,16 +614,8 @@ public class ProtectionStatusService {
         Map<String, Object> eng = engineByKey.get(engineKey);
         String engState = eng == null ? "unknown" : String.valueOf(eng.get("state"));
 
-        boolean activeOnHost = false;
-        if (applicable && expectedEnabled) {
-            if ("windows_login".equals(engineKey)) {
-                activeOnHost = ("ready".equals(engState) || "degraded".equals(engState))
-                        && wlCov.path("rules").asLong(0) > 0;
-            } else {
-                activeOnHost = activeRuleIdsByEngine.getOrDefault(engineKey, Set.of()).contains(ruleId);
-            }
-        }
-
+        var report = ruleReports.getOrDefault(engineKey, RuleReport.EMPTY);
+        boolean activeOnHost = applicable && expectedEnabled && report.activeIds().contains(ruleId);
         String state;
         String effectiveAction = "none";
         if (!applicable) {
@@ -633,23 +632,15 @@ public class ProtectionStatusService {
             state = "outdated";
         } else if ("unsupported".equals(engState) || "stale".equals(engState) || "unknown".equals(engState)) {
             state = engState;
+        } else if ("windows_login".equals(engineKey) && ("ready".equals(engState) || "degraded".equals(engState))
+                && ((Number) eng.get("coverage_count")).longValue() > 0) {
+            // Windows login contract v1 has counters only. It cannot identify any particular rule.
+            state = "unknown";
+            effectiveAction = "unknown";
         } else if (activeOnHost && ("ready".equals(engState) || "degraded".equals(engState)
-                || ("unavailable".equals(engState) && ruleStatesByEngine.getOrDefault(engineKey, Map.of()).containsKey(ruleId)))) {
-            String resolvedState = ruleStatesByEngine.getOrDefault(engineKey, Map.of()).getOrDefault(ruleId, engState);
-            Map<String, String> engineRuleActions = ruleActionsByEngine.getOrDefault(engineKey, Map.of());
-            String defaultAction = eng == null ? "none" : String.valueOf(eng.get("applied_action"));
-            String resolvedAction;
-            if (engineRuleActions.containsKey(ruleId)) {
-                resolvedAction = engineRuleActions.get(ruleId);
-            } else if ("windows_login".equals(engineKey)
-                    || activeRuleIdsByEngine.getOrDefault(engineKey, Set.of()).size() <= 1
-                    || "none".equals(defaultAction)
-                    || "alert_only".equals(defaultAction)) {
-                resolvedAction = defaultAction;
-            } else {
-                // Multi-rule engines without per-rule action telemetry cannot infer individual rule actions from the strongest engine summary.
-                resolvedAction = "unknown";
-            }
+                || ("unavailable".equals(engState) && report.states().containsKey(ruleId)))) {
+            String resolvedState = report.states().getOrDefault(ruleId, engState);
+            String resolvedAction = report.actionFor(ruleId, String.valueOf(eng.get("applied_action")));
             if ("ready".equals(resolvedState)) {
                 state = "effective";
                 effectiveAction = resolvedAction;
@@ -666,6 +657,10 @@ public class ProtectionStatusService {
         String issue = ("unavailable".equals(state) || "degraded".equals(state)) && eng != null
                 ? String.valueOf(eng.getOrDefault("issue", ""))
                 : "";
+
+        if ("unknown".equals(effectiveAction) && issue.isEmpty()) {
+            issue = activeOnHost ? "rule_action_unreported" : "rule_status_unreported";
+        }
 
         var map = new LinkedHashMap<String, Object>();
         map.put("rule_id", ruleId);
