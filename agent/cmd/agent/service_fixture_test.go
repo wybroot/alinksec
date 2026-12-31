@@ -276,6 +276,10 @@ func newSCMFixture(t *testing.T, root string) (*scmFixture, string, string) {
 			http.NotFound(w, r)
 			return
 		}
+		if handler, ok := value.(http.Handler); ok {
+			handler.ServeHTTP(w, r)
+			return
+		}
 		w.Write(value.([]byte))
 	}))
 	downloads.TLS = &tls.Config{Certificates: []tls.Certificate{serverCert}, MinVersion: tls.VersionTLS12}

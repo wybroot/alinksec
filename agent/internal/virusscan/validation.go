@@ -111,13 +111,6 @@ func compileRuleBytes(data []byte) ([]*Rule, error) {
 	}
 	return rules, nil
 }
-func validateInstalledDB(dir string) error {
-	db := parseDB(dir)
-	if !db.Valid {
-		return fmt.Errorf("invalid signature manifest, counts, hashes or rules")
-	}
-	return nil
-}
 func readRuleFile(dir string) ([]*Rule, error) {
 	path := filepath.Join(dir, "rules.json")
 	data, err := boundedFile(path, maxRuleBytes)

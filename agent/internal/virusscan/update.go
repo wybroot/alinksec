@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -20,6 +19,7 @@ type UpdateSpec struct {
 	Version, URL, SHA256              string
 	DeltaURL, DeltaSHA256             string
 	BaseVersion, BaseContent, Content string
+	CommandDigest                     string // canonical command identity, never a URL or token
 }
 
 // Receipts contain no URLs or credentials. Only a verified final target is
@@ -33,9 +33,19 @@ type UpdateReceipt struct {
 }
 
 func UpdateRelease(ctx context.Context, workDir string, spec UpdateSpec) (UpdateReceipt, error) {
+	return updateRelease(ctx, workDir, spec, false)
+}
+
+// UpdateLegacy verifies the requested manifest version as well as the archive.
+// Older commands do not carry an independent content digest or delta hints.
+func UpdateLegacy(ctx context.Context, workDir string, spec UpdateSpec) (UpdateReceipt, error) {
+	return updateRelease(ctx, workDir, UpdateSpec{Version: spec.Version, URL: spec.URL, SHA256: spec.SHA256, CommandDigest: spec.CommandDigest}, true)
+}
+
+func updateRelease(ctx context.Context, workDir string, spec UpdateSpec, legacy bool) (UpdateReceipt, error) {
 	r := UpdateReceipt{Version: spec.Version, Content: spec.Content}
 	_, urlErr := securehttp.ValidateURL(spec.URL)
-	if urlErr != nil || !signatureVersion.MatchString(spec.Version) || !validDigest(spec.SHA256) || !validDigest(spec.Content) {
+	if urlErr != nil || !signatureVersion.MatchString(spec.Version) || !validDigest(spec.SHA256) || (!legacy && !validDigest(spec.Content)) || (spec.CommandDigest != "" && !validDigest(spec.CommandDigest)) {
 		return r, fmt.Errorf("invalid release identity")
 	}
 	if spec.DeltaURL != "" && (!validDigest(spec.DeltaSHA256) || !validDigest(spec.BaseContent) || !signatureVersion.MatchString(spec.BaseVersion) || spec.BaseVersion == spec.Version) {
@@ -49,31 +59,49 @@ func UpdateRelease(ctx context.Context, workDir string, spec UpdateSpec) (Update
 	dctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
 	installMu.Lock()
-	err := recoverDB(workDir)
-	current := parseDB(DBDir(workDir))
-	digest, digestErr := contentDigest(DBDir(workDir))
-	installMu.Unlock()
-	if err != nil {
+	if err := recoverDB(workDir); err != nil {
+		installMu.Unlock()
 		return r, err
 	}
-	if current.Valid && digestErr == nil && current.Version == spec.Version && digest == spec.Content {
+	current := parseDB(DBDir(workDir))
+	var digest string
+	if current.Valid {
+		if current.release != nil {
+			digest = current.release.Receipt.Content
+		} else if !legacy {
+			digest, _ = contentDigest(DBDir(workDir))
+		}
+	}
+	matches := digest == spec.Content
+	if legacy {
+		matches = current.release != nil && current.release.PackageSHA256 == spec.SHA256
+	}
+	if current.Valid && current.Version == spec.Version && matches {
+		// Use the disk snapshot just verified, even if a previous scan cached
+		// different bytes under the same version.
+		dbMu.Lock()
+		publishDB(DBDir(workDir), current)
+		dbMu.Unlock()
+		installMu.Unlock()
+		r.Content = digest
 		r.Mode = "already-current"
 		return r, nil
 	}
+	installMu.Unlock()
 	if spec.DeltaURL != "" {
-		if !current.Valid || digestErr != nil || current.Version != spec.BaseVersion || digest != spec.BaseContent {
+		if !current.Valid || current.Version != spec.BaseVersion || digest != spec.BaseContent {
 			r.Fallback = "base-mismatch"
 		} else {
 			pkg, n, downloadErr := downloadPackage(dctx, workDir, spec.DeltaURL)
 			r.Downloaded += n
 			if downloadErr == nil {
-				downloadErr = installDB(workDir, pkg, spec.DeltaSHA256, &spec, true)
+				r.Mode = "delta"
+				downloadErr = installDB(workDir, pkg, spec.DeltaSHA256, &spec, &r)
 			}
 			if pkg != "" {
 				os.Remove(pkg)
 			}
 			if downloadErr == nil {
-				r.Mode = "delta"
 				return r, nil
 			}
 			r.Fallback = "delta-failed"
@@ -90,32 +118,14 @@ func UpdateRelease(ctx context.Context, workDir string, spec UpdateSpec) (Update
 	if err != nil {
 		return r, err
 	}
-	if err = installDB(workDir, pkg, spec.SHA256, &spec, false); err != nil {
+	r.Mode = "full"
+	if legacy {
+		r.Mode = "legacy"
+	}
+	if err = installDB(workDir, pkg, spec.SHA256, &spec, &r); err != nil {
 		return r, err
 	}
-	r.Mode = "full"
 	return r, nil
-}
-
-// Legacy commands retain the complete-package path. New commands also pin the
-// version and exact installed content rather than trusting a version label.
-func UpdateDB(ctx context.Context, workDir, url, digest string, log *slog.Logger) error {
-	if !validDigest(digest) {
-		return fmt.Errorf("invalid package digest")
-	}
-	dctx, cancel := context.WithTimeout(ctx, downloadTimeout)
-	defer cancel()
-	pkg, _, err := downloadPackage(dctx, workDir, url)
-	if pkg != "" {
-		defer os.Remove(pkg)
-	}
-	if err == nil {
-		err = InstallDB(workDir, pkg, digest)
-	}
-	if err == nil && log != nil {
-		log.Info("特征库已更新", "version", LocalVersion(workDir))
-	}
-	return err
 }
 
 func downloadPackage(ctx context.Context, workDir, url string) (string, int64, error) {
