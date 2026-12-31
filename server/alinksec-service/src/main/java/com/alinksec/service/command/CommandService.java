@@ -6,6 +6,7 @@ import com.alinksec.proto.CmdSignatureUpdate;
 import com.alinksec.proto.CmdVulnFix;
 import com.alinksec.proto.FixItem;
 import com.alinksec.proto.RptAck;
+import com.google.protobuf.ByteString;
 import com.alinksec.service.download.AgentDownloadTokenService;
 import com.alinksec.service.config.AlinkSecProperties;
 import org.slf4j.Logger;
@@ -577,17 +578,26 @@ public class CommandService {
 
     /** Reissue short-lived package credentials when a command is replayed. */
     private Command refreshDownloadCredentials(String agentId, Command command) {
-        return switch (command.getPayloadCase()) {
-            case AGENT_UPGRADE -> command.toBuilder().setAgentUpgrade(command.getAgentUpgrade().toBuilder()
+        // Preserve the durable pre-refresh command so an Agent carrying a
+        // pre-v2 dedup journal can prove that only volatile delivery fields
+        // changed. The reference is metadata and is excluded from the Agent's
+        // command digest and execution payload.
+        Command reference = command.toBuilder().clearRetryReference().build();
+        Command replay = command.toBuilder()
+                .clearRetryReference()
+                .setRetryReference(ByteString.copyFrom(reference.toByteArray()))
+                .build();
+        return switch (replay.getPayloadCase()) {
+            case AGENT_UPGRADE -> replay.toBuilder().setAgentUpgrade(replay.getAgentUpgrade().toBuilder()
                     .setDownloadUrl(refreshDownloadUrl(agentId, command.getAgentUpgrade().getDownloadUrl(),
                             "agent-upgrade", "packageKey"))).build();
-            case SIGNATURE_UPDATE -> command.toBuilder().setSignatureUpdate(command.getSignatureUpdate().toBuilder()
-                    .setDownloadUrl(refreshDownloadUrl(agentId, command.getSignatureUpdate().getDownloadUrl(),
+            case SIGNATURE_UPDATE -> replay.toBuilder().setSignatureUpdate(replay.getSignatureUpdate().toBuilder()
+                    .setDownloadUrl(refreshDownloadUrl(agentId, replay.getSignatureUpdate().getDownloadUrl(),
                             "virus-db", "packageKey"))).build();
             // PACKAGE URLs are reissued by the task-bound guard after validating
             // current approval, window, inventory, rule and immutable review.
-            case VULN_FIX -> command;
-            default -> command;
+            case VULN_FIX -> replay;
+            default -> replay;
         };
     }
 

@@ -1057,9 +1057,10 @@ func (x *RenewCertResponse) GetExpiresAtMs() int64 {
 }
 
 type Command struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	CmdId    string                 `protobuf:"bytes,1,opt,name=cmd_id,json=cmdId,proto3" json:"cmd_id,omitempty"`           // 指令唯一 ID（UUID），ACK/幂等依据
-	IssuedAt int64                  `protobuf:"varint,2,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"` // 服务端下发时间戳（ms）
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	CmdId          string                 `protobuf:"bytes,1,opt,name=cmd_id,json=cmdId,proto3" json:"cmd_id,omitempty"`                            // 指令唯一 ID（UUID），ACK/幂等依据
+	IssuedAt       int64                  `protobuf:"varint,2,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"`                  // 服务端下发时间戳（ms）
+	RetryReference []byte                 `protobuf:"bytes,3,opt,name=retry_reference,json=retryReference,proto3" json:"retry_reference,omitempty"` // 重试时携带原始命令，仅用于旧账本身份校验，不参与业务执行
 	// Types that are valid to be assigned to Payload:
 	//
 	//	*Command_BaselineCheck
@@ -1128,6 +1129,13 @@ func (x *Command) GetIssuedAt() int64 {
 		return x.IssuedAt
 	}
 	return 0
+}
+
+func (x *Command) GetRetryReference() []byte {
+	if x != nil {
+		return x.RetryReference
+	}
+	return nil
 }
 
 func (x *Command) GetPayload() isCommand_Payload {
@@ -6582,10 +6590,11 @@ const file_agent_proto_rawDesc = "" +
 	"\aca_cert\x18\x03 \x01(\tR\x06caCert\x12\x1f\n" +
 	"\vcert_serial\x18\x04 \x01(\tR\n" +
 	"certSerial\x12\"\n" +
-	"\rexpires_at_ms\x18\x05 \x01(\x03R\vexpiresAtMs\"\x97\v\n" +
+	"\rexpires_at_ms\x18\x05 \x01(\x03R\vexpiresAtMs\"\xc0\v\n" +
 	"\aCommand\x12\x15\n" +
 	"\x06cmd_id\x18\x01 \x01(\tR\x05cmdId\x12\x1b\n" +
-	"\tissued_at\x18\x02 \x01(\x03R\bissuedAt\x12F\n" +
+	"\tissued_at\x18\x02 \x01(\x03R\bissuedAt\x12'\n" +
+	"\x0fretry_reference\x18\x03 \x01(\fR\x0eretryReference\x12F\n" +
 	"\x0ebaseline_check\x18\n" +
 	" \x01(\v2\x1d.alinksec.v1.CmdBaselineCheckH\x00R\rbaselineCheck\x127\n" +
 	"\tvuln_scan\x18\v \x01(\v2\x18.alinksec.v1.CmdVulnScanH\x00R\bvulnScan\x12=\n" +

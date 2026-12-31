@@ -85,6 +85,7 @@ service AgentChannel {
 message Command {
   string cmd_id    = 1;       // 指令唯一 ID（UUID），ACK/幂等依据
   int64  issued_at = 2;       // 服务端下发时间戳（ms）
+  bytes  retry_reference = 3; // 重试时携带原始命令，仅用于旧账本身份校验，不参与业务执行
   oneof payload {
     CmdBaselineCheck baseline_check = 10;
     CmdVulnScan      vuln_scan      = 11;
