@@ -44,7 +44,7 @@ func RunWatchdog(workDir string) error {
 	if err := regularHash(exe, expected); err != nil {
 		return err
 	}
-	err = runWatchdogService(func(ctx context.Context) error { return watch(ctx, workDir, nativeManager{}) })
+	err = runWatchdogService(func(ctx context.Context) error { return watch(ctx, workDir, tx.ID, nativeManager{}) })
 	// Local transactions have no remote result archive to drive helper cleanup.
 	if err == nil && tx.local() {
 		if current, e := loadTransaction(workDir); e == nil && current.ID == tx.ID && current.Phase == "finished" {

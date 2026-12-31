@@ -16,7 +16,7 @@ func TestLocalOutcomeNotReplayedAsRemoteCommand(t *testing.T) {
 			tx.Deadline = time.Now().Add(-time.Second)
 		}
 		saveTransaction(t, work, tx)
-		ok, err := watchStep(work, m, time.Now())
+		ok, err := watchStep(work, tx.ID, m, time.Now())
 		if err != nil || !ok {
 			t.Fatalf("local watchdog: %v", err)
 		}
@@ -83,6 +83,7 @@ func TestLocalUpdateRejectsLinksAndOtherCA(t *testing.T) {
 func TestActivationRequiresHelperBeforeReplacement(t *testing.T) {
 	work, tx, m := seedTransaction(t)
 	tx.Phase = "prepared"
+	tx.OldHash = tx.NewHash
 	tx.CommandID = "local-" + tx.ID
 	saveTransaction(t, work, tx)
 	before, _ := fileSHA256(tx.Executable)
