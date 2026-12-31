@@ -4,7 +4,7 @@
 
 | ID | 优先级 | 状态 | 问题与实际影响 |
 | --- | --- | --- | --- |
-| [REV-020](issues/REV-020.md) | P1 | VERIFY | [集群重推和升级回执](issues/REV-020.md#2026-12-31-集群重推和升级回执)通过双库、双网关切换和丢失回执补传验证。真实安装中断、重启、回退及执行次数待验。 |
+| [REV-020](issues/REV-020.md) | P1 | VERIFY | [升级准备中断和回退重试](issues/REV-020.md#2026-12-31-升级准备中断和回退重试)已通过隔离 Linux 进程验证。当前构建的原生 systemd、Windows SCM、整机断电和其他动态任务实际执行次数仍待验。 |
 | [REV-022](issues/REV-022.md) | P1 | VERIFY | 已随 PR #82（`e6013e1f`，`main` CI `50386884645` 27/27）补齐主机详情手动终止进程入口、命令回执追踪及 Linux `pidfd_open` `ENOSYS` 失败闭合，待审阅复核关闭。 |
 | [REV-023](issues/REV-023.md) | P1 | VERIFY | 已随 PR #79（`2b63d700`，`main` CI `50359173912` 27/27）补齐修复结果先入库收敛为 `ST_DONE` 及 `CommandReliabilityIntegrationTest` 正式加入 PostgreSQL CI，待审阅复核关闭。 |
 | [REV-028](issues/REV-028.md) | P2 | VERIFY | 旧向导每次打开发码，已有注册码无法在页面管理。PR #101 已合入临时单机安装、可复用命令、脱敏管理与审计，SQLite 与 PostgreSQL 注册及审计回归均通过，新证书链已通过本地严格校验，存量证书轮换、Windows、ARM64 及真实 systemd 安装仍待验。 |

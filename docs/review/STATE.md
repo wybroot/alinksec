@@ -5,8 +5,8 @@
 ## 当前工作与同步范围
 
 - [项目范围](../../AGENTS.md#scope-of-development-and-self-testing)　ALinkSec 是用户自研并自有的终端安全产品，涉及的机器、测试主机和存储均由用户拥有。本任务只用于防御性产品开发、数据完整性校验和自测，不涉及未授权目标、攻击工具或攻击属性。
-- 复核起点为 [PR #125](https://github.com/wybroot/alinksec/pull/125) 合并提交 `1229bb1033e603bd64401df1a7dd8e4867441b6d`。已核对首发引用和旧账本校验合入主线。用户授权把控 Agent 兼任实现，仅在本机验证，不触发 CI。
-- [REV-020](issues/REV-020.md#2026-12-31-集群重推和升级回执) 在 `fix/cluster-retry-ownership` 提交 `eb5d88d`。修复集群重复签发、升级结果一直补传和同秒配置修复任务编号冲突。双库、集群协调、Go 与双网关 mTLS 回放通过。仍需实测升级中断、重启、回退和实际执行次数。恢复时用 `git merge-base --is-ancestor eb5d88d origin/main` 核对合入状态。
+- 起点为 [PR #126](https://github.com/wybroot/alinksec/pull/126) 合并提交 `63e71c7cf94014eedcecb003a0e64369197215ad`。已核对集群重推、升级回执和配置修复编号改动合入。用户授权把控 Agent 兼任实现，仅在本机验证，不触发 CI。
+- [REV-020](issues/REV-020.md#2026-12-31-升级准备中断和回退重试) 在 `fix/upgrade-preparation-recovery` 提交 `a15ec50`。恢复超时的升级准备，回退重试期间不提前终结命令。隔离 Linux 进程验证了下载与准备中断、成功升级、崩溃回退及重放。服务管理器使用替身，原生服务和整机断电待验。恢复时用 `git merge-base --is-ancestor a15ec50 origin/main` 核对合入状态。
 - [未解决事项](OPEN-ISSUES.md) 仍为 24 项 CLOSED 和 4 项 VERIFY。开发预览保留 REV-016 的服务端、Web、现有安装包和在管 Agent。本轮未发布或部署。
 
 ## 历史记录

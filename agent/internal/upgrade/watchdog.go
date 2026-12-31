@@ -51,14 +51,10 @@ func Pending(workDir string) bool {
 	return err == nil && tx.Phase != "finished"
 }
 
-func watch(ctx context.Context, workDir string, m serviceManager) error {
+func watch(ctx context.Context, workDir, id string, m serviceManager) error {
 	// The ready handshake precedes Apply's replacement; starting a native service
 	// successfully does not by itself prove its recovery loop is running.
-	tx, err := loadTransaction(workDir)
-	if err != nil {
-		return err
-	}
-	if err := writeJSON(readyPath(workDir, tx.ID), tx.ID); err != nil {
+	if err := writeJSON(readyPath(workDir, id), id); err != nil {
 		return err
 	}
 	ticker := time.NewTicker(250 * time.Millisecond)
@@ -67,12 +63,15 @@ func watch(ctx context.Context, workDir string, m serviceManager) error {
 		if ctx.Err() != nil {
 			return nil
 		} // Keep journal/service installed for reboot.
-		finished, err := watchStep(workDir, m, time.Now())
+		finished, err := watchStep(workDir, id, m, time.Now())
+		if errors.Is(err, errWatchdogReplaced) {
+			return nil // Never remove or manage a newer transaction's service.
+		}
 		if err != nil {
 			return err
 		} // Native service recovery retries durable rollback.
 		if finished {
-			return m.remove(helperPath(workDir, tx.ID), workDir)
+			return m.remove(helperPath(workDir, id), workDir)
 		}
 		select {
 		case <-ctx.Done():
@@ -82,7 +81,9 @@ func watch(ctx context.Context, workDir string, m serviceManager) error {
 	}
 }
 
-func watchStep(workDir string, m serviceManager, now time.Time) (bool, error) {
+var errWatchdogReplaced = errors.New("upgrade watchdog transaction changed")
+
+func watchStep(workDir, id string, m serviceManager, now time.Time) (bool, error) {
 	unlock, err := lockUpgrade(workDir)
 	if err != nil {
 		return false, err
@@ -91,6 +92,16 @@ func watchStep(workDir string, m serviceManager, now time.Time) (bool, error) {
 	tx, err := loadTransaction(workDir)
 	if err != nil {
 		return false, err
+	}
+	if tx.ID != id {
+		return false, errWatchdogReplaced
+	}
+	if tx.Phase == "prepared" {
+		if now.Before(tx.Deadline) {
+			return false, nil
+		}
+		err := closePreparation(workDir, tx, "preparation deadline expired", now)
+		return err == nil, err
 	}
 	if tx.Phase == "finished" {
 		return true, nil
@@ -139,6 +150,31 @@ func watchStep(workDir string, m serviceManager, now time.Time) (bool, error) {
 		return false, err
 	}
 	return finish(workDir, tx, Outcome{RolledBack: true, Message: "upgrade startup deadline expired; previous Agent restored and service restart requested"}, now)
+}
+
+// Caller holds the upgrade lock. Replacement is only permitted after the
+// pending journal is durable, so prepared never requires a service restart.
+func closePreparation(workDir string, tx *transaction, reason string, now time.Time) error {
+	if tx.Phase != "prepared" {
+		return fmt.Errorf("upgrade is no longer in preparation")
+	}
+	if err := regularHash(tx.Executable, tx.OldHash); err != nil {
+		return fmt.Errorf("original Agent validation: %w", err)
+	}
+	var result Outcome
+	if err := readJSON(tx.outcomePath(workDir), &result); err == nil {
+		if result.ID == tx.ID && result.CommandID == tx.CommandID && result.Complete {
+			tx.Phase = "finished"
+			return writeJSON(statePath(workDir), tx)
+		}
+		if !tx.local() || result.ID == tx.ID {
+			return fmt.Errorf("unexpected outcome for prepared upgrade")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	_, err := finish(workDir, tx, Outcome{Message: "upgrade preparation failed; original Agent unchanged: " + reason}, now)
+	return err
 }
 
 func finish(workDir string, tx *transaction, r Outcome, now time.Time) (bool, error) {

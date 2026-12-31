@@ -181,11 +181,12 @@ func MarkReady(workDir, version string, session uint64) error {
 	if err != nil {
 		return err
 	}
-	if tx.Phase != "pending" {
+	// A process can die after persisting prepared but before installing the
+	// watchdog. A heartbeat from the unchanged Agent can close that gap.
+	now := time.Now()
+	expiredPreparation := tx.Phase == "prepared" && !now.Before(tx.Deadline)
+	if tx.Phase != "pending" && !expiredPreparation {
 		return nil
-	}
-	if tx.Version != version {
-		return fmt.Errorf("upgraded Agent version does not match requested version")
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -196,7 +197,13 @@ func MarkReady(workDir, version string, session uint64) error {
 		return err
 	}
 	if exe != tx.Executable {
-		return fmt.Errorf("upgraded Agent executable path changed")
+		return fmt.Errorf("Agent executable path changed")
+	}
+	if expiredPreparation {
+		return closePreparation(workDir, tx, "preparation deadline expired", now)
+	}
+	if tx.Version != version {
+		return fmt.Errorf("upgraded Agent version does not match requested version")
 	}
 	started, err := processStarted(os.Getpid())
 	if err != nil {

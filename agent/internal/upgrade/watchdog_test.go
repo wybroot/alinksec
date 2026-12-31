@@ -92,7 +92,7 @@ func TestWatchdogRequiresStableCurrentServiceIdentity(t *testing.T) {
 				tx.Deadline = now.Add(-time.Second)
 			}
 			saveTransaction(t, work, tx)
-			finished, err := watchStep(work, m, now)
+			finished, err := watchStep(work, tx.ID, m, now)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -143,7 +143,7 @@ func TestRollbackResumesEveryReplacementBoundary(t *testing.T) {
 				tx.Phase = "rollback"
 			}
 			saveTransaction(t, work, tx)
-			finished, err := watchStep(work, m, time.Now())
+			finished, err := watchStep(work, tx.ID, m, time.Now())
 			if err != nil || !finished {
 				t.Fatalf("finished=%v error=%v", finished, err)
 			}
@@ -151,7 +151,11 @@ func TestRollbackResumesEveryReplacementBoundary(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := outcome(t, work)
-			if r.Success || !r.RolledBack || m.starts != 1 {
+			if boundary == "before-backup" {
+				if r.Success || r.RolledBack || !r.Complete || m.starts != 0 || m.stops != 0 {
+					t.Fatal("preparation restarted an unchanged service", r)
+				}
+			} else if r.Success || !r.RolledBack || m.starts != 1 {
 				t.Fatalf("false rollback outcome %+v", r)
 			}
 			state, err := loadTransaction(work)
@@ -176,7 +180,7 @@ func TestRollbackRejectsUnexpectedFilesBeforeStoppingService(t *testing.T) {
 				os.Remove(tx.Executable + ".old")
 			}
 			saveTransaction(t, work, tx)
-			finished, err := watchStep(work, m, time.Now())
+			finished, err := watchStep(work, tx.ID, m, time.Now())
 			if err == nil || finished || m.stops != 0 || m.starts != 0 {
 				t.Fatalf("unsafe mutation: finished=%v stops=%d starts=%d error=%v", finished, m.stops, m.starts, err)
 			}
@@ -203,14 +207,14 @@ func TestRollbackRetriesNativeServiceFailure(t *testing.T) {
 			} else {
 				m.startErr = errors.New("cannot start")
 			}
-			if finished, err := watchStep(work, m, time.Now()); err == nil || finished {
+			if finished, err := watchStep(work, tx.ID, m, time.Now()); err == nil || finished {
 				t.Fatal("native failure was hidden")
 			}
 			if r := outcome(t, work); r.Success || r.RolledBack {
 				t.Fatal("failed restart reported success")
 			}
 			m.stopErr, m.startErr = nil, nil
-			finished, err := watchStep(work, m, time.Now())
+			finished, err := watchStep(work, tx.ID, m, time.Now())
 			if err != nil || !finished || !outcome(t, work).RolledBack {
 				t.Fatalf("retry failed: %v", err)
 			}
@@ -274,7 +278,7 @@ func TestUpgradeCommandSurvivesProcessRestart(t *testing.T) {
 	if r, pending, err := CommandState(work, tx.CommandID); err != nil || r != nil || !pending {
 		t.Fatalf("pending replay: %v %v %v", r, pending, err)
 	}
-	if _, err := watchStep(work, m, time.Now()); err != nil {
+	if _, err := watchStep(work, tx.ID, m, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
@@ -320,10 +324,10 @@ func TestUpgradeLockExcludesOtherProcessesAndBadRecordsFailClosed(t *testing.T) 
 }
 
 func TestWatchdogCancellationKeepsRecoveryForNextBoot(t *testing.T) {
-	work, _, m := seedTransaction(t)
+	work, tx, m := seedTransaction(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := watch(ctx, work, m); err != nil {
+	if err := watch(ctx, work, tx.ID, m); err != nil {
 		t.Fatal(err)
 	}
 	state, err := loadTransaction(work)
@@ -348,7 +352,7 @@ func TestCommittedSuccessCannotRollBackAfterJournalWriteInterruption(t *testing.
 	}
 	tx.Deadline = time.Now().Add(-time.Hour)
 	saveTransaction(t, work, tx)
-	finished, err := watchStep(work, m, time.Now())
+	finished, err := watchStep(work, tx.ID, m, time.Now())
 	if err != nil || !finished || m.stops != 0 || !outcome(t, work).Success {
 		t.Fatal("committed healthy outcome was reversed")
 	}
@@ -359,8 +363,8 @@ func TestCommittedSuccessCannotRollBackAfterJournalWriteInterruption(t *testing.
 }
 
 func TestInterruptedResultTemporaryFileDoesNotHideCommittedResults(t *testing.T) {
-	work, _, m := seedTransaction(t)
-	if _, err := watchStep(work, m, time.Now()); err != nil {
+	work, tx, m := seedTransaction(t)
+	if _, err := watchStep(work, tx.ID, m, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(upgradeDir(work), "results", ".record-interrupted"), []byte("partial"), 0600); err != nil {
@@ -368,5 +372,112 @@ func TestInterruptedResultTemporaryFileDoesNotHideCommittedResults(t *testing.T)
 	}
 	if !outcome(t, work).Success {
 		t.Fatal("uncommitted temporary file hid final result")
+	}
+}
+
+func TestInterruptedPreparationRecoversWithoutWatchdog(t *testing.T) {
+	work, tx, _ := seedTransaction(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.Executable, err = filepath.EvalSymlinks(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.OldHash, err = fileSHA256(tx.Executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.Phase = "prepared"
+	saveTransaction(t, work, tx)
+	if err := MarkReady(work, "old-version", 1); err != nil || !Pending(work) {
+		t.Fatal("active preparation was interrupted", err)
+	}
+	tx.Deadline = time.Now().Add(-time.Second)
+	original := tx.OldHash
+	tx.OldHash = tx.NewHash
+	saveTransaction(t, work, tx)
+	if err := MarkReady(work, "old-version", 1); err == nil || !Pending(work) {
+		t.Error("unexpected installed bytes were not flagged")
+	}
+	tx.OldHash = original
+	saveTransaction(t, work, tx)
+	if err := MarkReady(work, "old-version", 1); err != nil || Pending(work) {
+		t.Fatal("expired preparation remained pending after restart", err)
+	}
+	r := outcome(t, work)
+	if !r.Complete || r.Success || r.RolledBack {
+		t.Fatal("wrong preparation result", r)
+	}
+	if err := MarkReady(work, "old-version", 2); err != nil || !outcome(t, work).Time.Equal(r.Time) {
+		t.Fatal("recovery was not idempotent", err)
+	}
+}
+
+func TestReplacedWatchdogCannotFinishNewTransaction(t *testing.T) {
+	work, tx, m := seedTransaction(t)
+	previousID := tx.ID
+	tx.ID = strings.Repeat("b", 32)
+	tx.Deadline = time.Now().Add(-time.Second)
+	saveTransaction(t, work, tx)
+	if err := watch(context.Background(), work, previousID, m); err != nil {
+		t.Fatal(err)
+	}
+	if m.stops != 0 || m.starts != 0 || m.removes != 0 || !Pending(work) {
+		t.Fatal("old watchdog interfered with its successor")
+	}
+	if err := regularHash(tx.Executable, tx.NewHash); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPreparationResultSurvivesInterruptedJournalWrite(t *testing.T) {
+	work, tx, m := seedTransaction(t)
+	tx.Phase = "prepared"
+	tx.OldHash = tx.NewHash
+	tx.Deadline = time.Now().Add(-time.Second)
+	saveTransaction(t, work, tx)
+	result := Outcome{ID: tx.ID, CommandID: tx.CommandID, Version: tx.Version, Complete: true, Message: "installation cancelled", Time: time.Now()}
+	if err := writeJSON(tx.outcomePath(work), result); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := watchStep(work, tx.ID, m, time.Now()); err != nil || !done {
+		t.Fatal("preparation was not finalized", err)
+	}
+	if got := outcome(t, work); !got.Time.Equal(result.Time) || got.Message != result.Message || Pending(work) {
+		t.Fatal("committed preparation failure was overwritten")
+	}
+}
+
+type replacedDuringInstall struct {
+	*fakeManager
+	successor *transaction
+}
+
+func (m replacedDuringInstall) install(_, work string) error {
+	if err := writeJSON(statePath(work), m.successor); err != nil {
+		return err
+	}
+	return os.ErrPermission
+}
+
+func TestDelayedInstallationFailureCannotReplaceSuccessor(t *testing.T) {
+	work, tx, m := seedTransaction(t)
+	tx.Phase = "prepared"
+	tx.OldHash = tx.NewHash
+	saveTransaction(t, work, tx)
+	next := *tx
+	next.ID, next.CommandID = strings.Repeat("c", 32), "next-upgrade"
+	err := activate(work, tx, replacedDuringInstall{m, &next})
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("expected installation failure, got %v", err)
+	}
+	current, err := loadTransaction(work)
+	if err != nil || current.ID != next.ID || current.Phase != "prepared" || m.removes != 0 {
+		t.Fatal("delayed installation failure affected the next transaction", err)
+	}
+	if results, err := Outcomes(work); err != nil || len(results) != 0 {
+		t.Fatal("stale failure created an outcome", err)
 	}
 }

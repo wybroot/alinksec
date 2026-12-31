@@ -20,6 +20,11 @@ const (
 var upgradeReceiptRetryInterval = 3 * time.Second
 
 func upgradeAck(result upgrade.Outcome) *pb.RptAck {
+	// A failed stop/start is retryable. Keep the alert visible without
+	// committing a terminal ACK before the watchdog finishes recovery.
+	if !result.Complete {
+		return &pb.RptAck{CmdId: result.CommandID, Stage: pb.RptAck_RECEIVED, Message: result.Message}
+	}
 	ack := &pb.RptAck{CmdId: result.CommandID, Stage: pb.RptAck_FAILED, Code: 1, Message: result.Message}
 	if result.Success {
 		ack.Stage = pb.RptAck_DONE

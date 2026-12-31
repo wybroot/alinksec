@@ -158,10 +158,18 @@ func activate(workDir string, tx *transaction, m serviceManager) error {
 		if e != nil {
 			return errors.Join(cause, e)
 		}
-		_, e = finish(workDir, tx, Outcome{Message: "upgrade preparation failed; original Agent unchanged: " + cause.Error()}, time.Now())
-		release()
-		cleanup := m.remove(helperPath(workDir, id), workDir)
-		return errors.Join(cause, e, cleanup)
+		defer release()
+		current, e := loadTransaction(workDir)
+		if e != nil {
+			return errors.Join(cause, e)
+		}
+		if current.ID != id || current.Phase != "prepared" {
+			return cause
+		}
+		if e = closePreparation(workDir, current, cause.Error(), time.Now()); e != nil {
+			return errors.Join(cause, e)
+		}
+		return errors.Join(cause, m.remove(helperPath(workDir, id), workDir))
 	}
 	if err := m.install(helperPath(workDir, id), workDir); err != nil {
 		return abort(err)

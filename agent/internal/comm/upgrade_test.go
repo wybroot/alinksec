@@ -52,7 +52,7 @@ func upgradeResultClient(t *testing.T, success bool) *Client {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	r := upgrade.Outcome{ID: strings.Repeat("b", 32), CommandID: "upgrade-command", Version: "test", Success: success, RolledBack: !success, Message: "durable result", Time: time.Now()}
+	r := upgrade.Outcome{ID: strings.Repeat("b", 32), CommandID: "upgrade-command", Version: "test", Complete: true, Success: success, RolledBack: !success, Message: "durable result", Time: time.Now()}
 	b, err := json.Marshal(r)
 	if err != nil {
 		t.Fatal(err)
@@ -208,5 +208,50 @@ func TestReconnectAdvertisesUpgradeCapabilityBeforeBacklog(t *testing.T) {
 				t.Fatalf("heartbeat ordering lost failed backlog: %v, %v", remaining, err)
 			}
 		})
+	}
+}
+
+func TestUpgradeRollbackRetryIsNotATerminalFailure(t *testing.T) {
+	c := upgradeResultClient(t, false)
+	results, err := upgrade.Outcomes(c.workDir)
+	if err != nil || len(results) != 1 {
+		t.Fatal("missing result fixture", err)
+	}
+	r := results[0]
+	save := func() {
+		t.Helper()
+		data, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(c.workDir, "upgrade", "results", r.ID+".json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.Complete, r.RolledBack, r.Message = false, false, "restart requires attention"
+	save()
+	stream := &upgradeStream{}
+	seen := map[string]string{}
+	if err := c.sendUpgradeResults(stream, 0, seen); err != nil || len(stream.reports) != 2 {
+		t.Fatal("missing intermediate reports", err)
+	}
+	if stream.reports[0].GetAck().GetStage() != pb.RptAck_RECEIVED || stream.reports[1].GetSecurityEvent().GetActionTaken() != "alert_only" {
+		t.Fatal("retryable rollback failure must alert without closing the command")
+	}
+	retry := &pb.Command{CmdId: r.CommandID, Payload: &pb.Command_AgentUpgrade{AgentUpgrade: &pb.CmdAgentUpgrade{}}}
+	if a := c.handleCommand(retry, nil, context.Background()); len(a) != 1 || a[0].Stage != pb.RptAck_RECEIVED {
+		t.Fatal("pending rollback replay became terminal")
+	}
+	for _, report := range stream.reports {
+		c.noteReportReceipt(report.ReportId)
+	}
+	r.Complete, r.RolledBack, r.Message = true, true, "previous Agent restored"
+	save()
+	if err := c.sendUpgradeResults(stream, 0, seen); err != nil || len(stream.reports) != 4 {
+		t.Fatal("final reports suppressed by intermediate receipts", err)
+	}
+	if stream.reports[2].GetAck().GetStage() != pb.RptAck_FAILED || stream.reports[3].GetSecurityEvent().GetActionTaken() != "restored" ||
+		c.dedup.Get(r.CommandID).GetMessage() != r.Message {
+		t.Fatal("final rollback outcome lost")
 	}
 }
