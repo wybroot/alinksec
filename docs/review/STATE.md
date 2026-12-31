@@ -6,7 +6,7 @@
 
 - [项目范围](../../AGENTS.md#scope-of-development-and-self-testing)　ALinkSec 是用户自研并自有的终端安全产品，涉及的机器、测试主机和存储均由用户拥有。本任务只用于防御性产品开发、数据完整性校验和自测，不涉及未授权目标、攻击工具或攻击属性。
 - 复核起点为 [PR #121](https://github.com/wybroot/alinksec/pull/121) 的 `0c5cc9b128d9da7809a828ecfad21dfeb5e0d0af`。用户授权把控 Agent 兼任实现。`fix/notification-audit-retry` 的 `b3c9593` 已本地提交，恢复时用 `git merge-base --is-ancestor b3c9593 origin/main` 核对合入状态。按用户要求仅本地验证，不触发 CI。
-- [REV-016](issues/REV-016.md#2026-12-31-关闭复核) 已按原条件关闭。双库验证通知重试、回执与清理引用，双副本验证命令及清理。审计拒绝前后的记录、临时文件与 Agent 授权状态须一致，发现差异即停止验收。受理后的实际结果仍须查回执和分域记录。28 项 REV 中 24 项 CLOSED，4 项 VERIFY。[未解决事项](OPEN-ISSUES.md)
+- [REV-016](issues/REV-016.md#2026-12-31-关闭复核) 已按原条件关闭。REV-022/023 已完成双库、浏览器和隔离原生 Agent 补证，现场竞态与离线重连条件仍待验。双库验证通知重试、回执与清理引用，双副本验证命令及清理。审计拒绝前后的记录、临时文件与 Agent 授权状态须一致，发现差异即停止验收。受理后的实际结果仍须查回执和分域记录。28 项 REV 中 24 项 CLOSED，4 项 VERIFY。[未解决事项](OPEN-ISSUES.md)
 - 开发预览已更新服务端和 Web。核对 V050 备份、原证书和包清单、本机构建、局域网 HTTPS 与 h2，不符时回退。未升级在管 Agent、发送真实外部通知、发版或部署生产环境。
 
 ## 历史记录
