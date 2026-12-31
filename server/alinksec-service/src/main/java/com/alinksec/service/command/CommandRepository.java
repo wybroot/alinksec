@@ -80,6 +80,22 @@ public class CommandRepository {
                 ST_SENT, cmdId, ST_PENDING);
     }
 
+    int markSentWithReference(String cmdId, String encoded) {
+        String payload = database.isSqlite()
+                ? "json_set(payload, '$.first_delivery_b64', ?)"
+                : "jsonb_set(payload, '{first_delivery_b64}', to_jsonb(CAST(? AS text)))";
+        return jdbc.update("UPDATE t_command SET payload=" + payload + ", status=?, sent_at=CURRENT_TIMESTAMP WHERE cmd_id=? AND status=?",
+                encoded, ST_SENT, cmdId, ST_PENDING);
+    }
+
+    // The temporary snapshot can contain short-lived credentials. Drop it as
+    // soon as the command leaves SENT, keeping the original queued payload.
+    public static String withoutRetryReference(DatabaseDialect database) {
+        return database.isSqlite()
+                ? "CASE WHEN json_valid(payload) THEN json_remove(payload, '$.first_delivery_b64') ELSE payload END"
+                : "CASE WHEN jsonb_typeof(payload)='object' THEN payload - 'first_delivery_b64' ELSE payload END";
+    }
+
     public int bumpRetry(String cmdId) {
         return jdbc.update("""
                 UPDATE t_command SET retry_count = retry_count + 1, status = ?,sent_at=CURRENT_TIMESTAMP
@@ -95,9 +111,9 @@ public class CommandRepository {
 
     public int markTimeout(String cmdId) {
         return jdbc.update("""
-                UPDATE t_command SET status = ?, finished_at = CURRENT_TIMESTAMP, result = ?
+                UPDATE t_command SET payload = %s, status = ?, finished_at = CURRENT_TIMESTAMP, result = ?
                 WHERE cmd_id = ? AND status = ?
-                """, ST_TIMEOUT, JsonUtils.write(Map.of("reason", "ack-timeout")), cmdId, ST_SENT);
+                """.formatted(withoutRetryReference(database)), ST_TIMEOUT, JsonUtils.write(Map.of("reason", "ack-timeout")), cmdId, ST_SENT);
     }
 
     /** Agent ACK 推进状态机；终态附带结果 JSON */
@@ -135,16 +151,16 @@ public class CommandRepository {
         if (terminal) {
             return jdbc.update("""
                     UPDATE t_command
-                    SET status = ?, acked_at = COALESCE(acked_at, CURRENT_TIMESTAMP), finished_at = CURRENT_TIMESTAMP,
+                    SET payload = %s, status = ?, acked_at = COALESCE(acked_at, CURRENT_TIMESTAMP), finished_at = CURRENT_TIMESTAMP,
                         result = ?
                     WHERE cmd_id = ? AND agent_id = ? AND status IN (1,2,3)
-                    """, target, result, ack.getCmdId(), agentId);
+                    """.formatted(withoutRetryReference(database)), target, result, ack.getCmdId(), agentId);
         }
         return jdbc.update("""
                 UPDATE t_command
-                SET status = ?, acked_at = COALESCE(acked_at, CURRENT_TIMESTAMP)
+                SET payload = %s, status = ?, acked_at = COALESCE(acked_at, CURRENT_TIMESTAMP)
                 WHERE cmd_id = ? AND agent_id = ? AND status>=1 AND status<?
-                """, target, ack.getCmdId(), agentId,target);
+                """.formatted(withoutRetryReference(database)), target, ack.getCmdId(), agentId,target);
     }
 
     private void recordLateAckAfterTimeout(String agentId, RptAck ack) {
@@ -200,18 +216,18 @@ public class CommandRepository {
 
     public int markDone(String cmdId, String summary) {
         return jdbc.update("""
-                UPDATE t_command SET status = ?, acked_at = COALESCE(acked_at, CURRENT_TIMESTAMP),
+                UPDATE t_command SET payload = %s, status = ?, acked_at = COALESCE(acked_at, CURRENT_TIMESTAMP),
                   finished_at = CURRENT_TIMESTAMP, result = ?
                 WHERE cmd_id = ? AND status NOT IN (?, ?, ?)
-                """, ST_DONE, JsonUtils.write(Map.of("code", 0, "message", summary == null ? "" : summary)), cmdId,
+                """.formatted(withoutRetryReference(database)), ST_DONE, JsonUtils.write(Map.of("code", 0, "message", summary == null ? "" : summary)), cmdId,
                 ST_DONE, ST_FAILED, ST_TIMEOUT);
     }
 
     public int markFailed(String cmdId, String reason) {
         return jdbc.update("""
-                UPDATE t_command SET status = ?, finished_at = CURRENT_TIMESTAMP, result = ?
+                UPDATE t_command SET payload = %s, status = ?, finished_at = CURRENT_TIMESTAMP, result = ?
                 WHERE cmd_id = ? AND status NOT IN (?, ?, ?)
-                """, ST_FAILED, JsonUtils.write(Map.of("reason", reason)), cmdId,
+                """.formatted(withoutRetryReference(database)), ST_FAILED, JsonUtils.write(Map.of("reason", reason)), cmdId,
                 ST_DONE, ST_FAILED, ST_TIMEOUT);
     }
 

@@ -3200,6 +3200,7 @@ type RptHeartbeat struct {
 	ProtectionStatus         string                 `protobuf:"bytes,28,opt,name=protection_status,json=protectionStatus,proto3" json:"protection_status,omitempty"`                            // bounded JSON (<= 8192 bytes); policy save or protect_enabled never substitutes for runtime status
 	ProcessActionContract    uint32                 `protobuf:"varint,29,opt,name=process_action_contract,json=processActionContract,proto3" json:"process_action_contract,omitempty"`          // 1: Agent verifies process instance identity and deadline before KILL_PROCESS
 	IdentityContract         uint32                 `protobuf:"varint,30,opt,name=identity_contract,json=identityContract,proto3" json:"identity_contract,omitempty"`                           // 1: Agent supports online CSR cert rotation, serial binding & non-replay nonce
+	RetryReferenceContract   uint32                 `protobuf:"varint,31,opt,name=retry_reference_contract,json=retryReferenceContract,proto3" json:"retry_reference_contract,omitempty"`       // 1: retry_reference is verified separately from the command digest
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -3440,6 +3441,13 @@ func (x *RptHeartbeat) GetProcessActionContract() uint32 {
 func (x *RptHeartbeat) GetIdentityContract() uint32 {
 	if x != nil {
 		return x.IdentityContract
+	}
+	return 0
+}
+
+func (x *RptHeartbeat) GetRetryReferenceContract() uint32 {
+	if x != nil {
+		return x.RetryReferenceContract
 	}
 	return 0
 }
@@ -6797,7 +6805,7 @@ const file_agent_proto_rawDesc = "" +
 	"\vscap_result\x18\x16 \x01(\v2\x1a.alinksec.v1.RptScapResultH\x00R\n" +
 	"scapResult\x126\n" +
 	"\bevidence\x18\x17 \x01(\v2\x18.alinksec.v1.RptEvidenceH\x00R\bevidenceB\t\n" +
-	"\apayload\"\xab\n" +
+	"\apayload\"\xe5\n" +
 	"\n" +
 	"\fRptHeartbeat\x12#\n" +
 	"\ragent_version\x18\x01 \x01(\tR\fagentVersion\x12\x1b\n" +
@@ -6834,7 +6842,8 @@ const file_agent_proto_rawDesc = "" +
 	"\x1aprotection_status_contract\x18\x1b \x01(\rR\x18protectionStatusContract\x12+\n" +
 	"\x11protection_status\x18\x1c \x01(\tR\x10protectionStatus\x126\n" +
 	"\x17process_action_contract\x18\x1d \x01(\rR\x15processActionContract\x12+\n" +
-	"\x11identity_contract\x18\x1e \x01(\rR\x10identityContract\"\xd5\x02\n" +
+	"\x11identity_contract\x18\x1e \x01(\rR\x10identityContract\x128\n" +
+	"\x18retry_reference_contract\x18\x1f \x01(\rR\x16retryReferenceContract\"\xd5\x02\n" +
 	"\x11RptIsolationState\x12\x19\n" +
 	"\blease_id\x18\x01 \x01(\tR\aleaseId\x12\x1e\n" +
 	"\n" +

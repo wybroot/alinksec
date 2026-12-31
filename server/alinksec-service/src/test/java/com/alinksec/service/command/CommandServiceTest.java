@@ -70,7 +70,7 @@ class CommandServiceTest {
 
     @ParameterizedTest
     @CsvSource({"agent-v1.bin, agent-v1.bin", "1.2.3+build-linux-amd64.bin, 1.2.3%2Bbuild-linux-amd64.bin"})
-    void deliverPendingRefreshesLegacyHttpUpgradeUrlUsingConfiguredHttpsBase(String key, String encodedKey) throws Exception {
+    void deliverPendingRefreshesLegacyHttpUpgradeUrlUsingConfiguredHttpsBase(String key, String encodedKey) {
         AlinkSecProperties props = new AlinkSecProperties();
         props.getUpgrade().setDownloadBaseUrl("https://console.example.test:8443");
         Command saved = Command.newBuilder().setAgentUpgrade(CmdAgentUpgrade.newBuilder()
@@ -93,12 +93,8 @@ class CommandServiceTest {
         Command replay = sent.getValue();
         assertEquals("https://console.example.test:8443/api/upgrade/download?packageKey=" + encodedKey + "&token=fresh-token",
                 replay.getAgentUpgrade().getDownloadUrl());
-        assertTrue(replay.getRetryReference().size() > 0);
-        Command reference = Command.parseFrom(replay.getRetryReference());
-        assertEquals(replay.getCmdId(), reference.getCmdId());
-        assertTrue(reference.getRetryReference().isEmpty());
-        assertEquals(saved.getAgentUpgrade().getDownloadUrl(), reference.getAgentUpgrade().getDownloadUrl());
-        verify(repository).markSent("cmd-1");
+        assertTrue(replay.getRetryReference().isEmpty());
+        verify(repository).markSentWithReference("cmd-1", Base64.getEncoder().encodeToString(replay.toByteArray()));
     }
 
     @Test

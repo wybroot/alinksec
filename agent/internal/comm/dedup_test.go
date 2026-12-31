@@ -1108,7 +1108,11 @@ func TestLegacyJournalCompatibilityAndInterruptedReconciliation(t *testing.T) {
 	}
 	withRetryReference := func(retry, reference *pb.Command) *pb.Command {
 		out := proto.Clone(retry).(*pb.Command)
-		out.RetryReference, _ = proto.Marshal(reference)
+		raw, err := proto.Marshal(reference)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.RetryReference = raw
 		return out
 	}
 
@@ -1157,14 +1161,44 @@ func TestLegacyJournalCompatibilityAndInterruptedReconciliation(t *testing.T) {
 			},
 		},
 	}
-	sigRetry = withRetryReference(sigRetry, sigOrig)
-	if acks := c.handleCommand(sigRetry, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_DONE || acks[0].Message != "sig-ok" {
+	// Reject before any valid replay migrates the old record to v2.
+	bound := withRetryReference(sigRetry, sigOrig)
+	tampered := proto.Clone(bound).(*pb.Command)
+	tampered.GetSignatureUpdate().DbVersion = "2026120402"
+	wrongID := proto.Clone(sigOrig).(*pb.Command)
+	wrongID.CmdId = "another-id"
+	unreadable := proto.Clone(bound).(*pb.Command)
+	unreadable.RetryReference = []byte{0xff}
+	for _, tc := range []struct {
+		name string
+		cmd  *pb.Command
+		want string
+	}{
+		{"no reference", sigRetry, "command_id_payload_conflict"},
+		{"wrong original token", withRetryReference(sigRetry, sigRetry), "command_id_payload_conflict"},
+		{"changed version", tampered, "command_id_payload_conflict"},
+		{"different command id", withRetryReference(sigRetry, wrongID), "invalid retry reference"},
+		{"nested reference", withRetryReference(sigRetry, bound), "invalid retry reference"},
+		{"unreadable", unreadable, "invalid retry reference"},
+	} {
+		acks := c.handleCommand(tc.cmd, nil, context.Background())
+		if len(acks) != 1 || acks[0].Stage != pb.RptAck_FAILED || acks[0].Message != tc.want {
+			t.Fatalf("%s: unexpected ACK: %+v", tc.name, acks)
+		}
+	}
+	plainDigest, err := commandDigest(sigRetry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if boundDigest, err := commandDigest(bound); err != nil || plainDigest != boundDigest || mustLegacyDigest(bound) != mustLegacyDigest(sigRetry) {
+		t.Fatal("retry metadata changed the digest")
+	}
+	if acks := c.handleCommand(bound, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_DONE || acks[0].Message != "sig-ok" {
 		t.Fatalf("legacy signature_update retry failed: %+v", acks)
 	}
-	tamperedLegacy := proto.Clone(sigRetry).(*pb.Command)
-	tamperedLegacy.GetSignatureUpdate().DbVersion = "2026120402"
-	if acks := c.handleCommand(tamperedLegacy, nil, context.Background()); len(acks) != 1 || acks[0].Message != "command_id_payload_conflict" {
-		t.Fatalf("legacy immutable field mutation was accepted: %+v", acks)
+	c = persistentTestClient(t, workDir)
+	if acks := c.handleCommand(sigRetry, nil, context.Background()); len(acks) != 1 || acks[0].Stage != pb.RptAck_DONE || acks[0].Message != "sig-ok" {
+		t.Fatalf("reopened v2 journal should replay without reference: %+v", acks)
 	}
 
 	scanRetry := &pb.Command{

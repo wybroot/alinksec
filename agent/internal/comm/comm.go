@@ -803,6 +803,7 @@ func (c *Client) buildHeartbeat() *pb.Report {
 		Ts:       time.Now().UnixMilli(),
 		Payload: &pb.Report_Heartbeat{Heartbeat: &pb.RptHeartbeat{
 			ReportReceiptContract:    1,
+			RetryReferenceContract:   1,
 			AgentVersion:             identity.AgentVersion,
 			CpuUsage:                 s.CpuUsage,
 			MemUsage:                 s.MemUsage,
@@ -952,11 +953,15 @@ func (c *Client) handleCommand(cmd *pb.Command, sendCh chan<- *pb.Report, sctx c
 	if rawReference := cmd.GetRetryReference(); len(rawReference) > 0 {
 		reference := &pb.Command{}
 		referenceErr := gproto.Unmarshal(rawReference, reference)
-		if referenceErr != nil || reference.GetCmdId() != cmd.GetCmdId() || len(reference.GetRetryReference()) > 0 {
+		if referenceErr != nil || reference.GetCmdId() != cmd.GetCmdId() ||
+			!isVolatileLegacyKind(cls.kind) || classifyCommand(reference).kind != cls.kind || len(reference.GetRetryReference()) > 0 {
 			return []*pb.RptAck{{CmdId: cmd.GetCmdId(), Stage: pb.RptAck_FAILED, Code: 1, Message: "invalid retry reference"}}
 		}
 		referenceDigest, _ = legacyCommandDigest(reference)
 		referenceCanonicalDigest, _ = commandDigest(reference)
+		// Keep the original credentials out of the execution path.
+		cmd = gproto.Clone(cmd).(*pb.Command)
+		cmd.RetryReference = nil
 	}
 	if prev, err := c.dedup.CheckOrBeginWithLegacy(cmd.GetCmdId(), cls, digest, legacyDigest, referenceDigest, referenceCanonicalDigest); err != nil {
 		msg := "command_dedup_persistence_failed"

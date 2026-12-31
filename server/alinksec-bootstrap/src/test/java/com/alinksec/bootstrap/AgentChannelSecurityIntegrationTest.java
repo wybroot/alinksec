@@ -359,6 +359,28 @@ class AgentChannelSecurityIntegrationTest {
         assertEquals(2, JsonUtils.read(firstCommand.getVulnFix().getFixes(0).getPayload()).path("inventory").path("contract").asInt());
         assertFalse(firstCommand.getVulnFix().getFixes(0).getPayload().equals(
                 secondCommand.getVulnFix().getFixes(0).getPayload()));
+
+        // Drop both first ACKs. Only the first stream opts in to retry references.
+        firstStream.requests.onNext(report(first.getAgentId()).setHeartbeat(RptHeartbeat.newBuilder()
+                .setReportReceiptContract(1).setRetryReferenceContract(1).setPolicyVersion(policy.currentVersion())).build());
+        nextReceipt(firstStream, "");
+        assertTrue(firstCommand.getRetryReference().isEmpty() && secondCommand.getRetryReference().isEmpty());
+        await(() -> commandStatus(firstCommand.getCmdId()) == CommandRepository.ST_SENT
+                && commandStatus(secondCommand.getCmdId()) == CommandRepository.ST_SENT);
+        jdbc.update("UPDATE t_command SET sent_at=? WHERE cmd_id IN (?,?)",
+                database.timestampBefore(java.time.Duration.ofSeconds(45)), firstCommand.getCmdId(), secondCommand.getCmdId());
+        commands.sweepTimeout();
+        Command retry = firstStream.nextCommand();
+        Command legacyRetry = secondStream.nextCommand();
+        assertEquals(firstCommand.getCmdId(), retry.getCmdId());
+        assertEquals(secondCommand.getCmdId(), legacyRetry.getCmdId());
+        assertTrue(firstCommand.toByteString().equals(retry.getRetryReference()));
+        assertTrue(legacyRetry.getRetryReference().isEmpty());
+        var before = JsonUtils.read(firstCommand.getVulnFix().getFixes(0).getPayload());
+        var after = JsonUtils.read(retry.getVulnFix().getFixes(0).getPayload());
+        assertFalse(before.path("download_url").equals(after.path("download_url")));
+        assertEquals(before.path("dispatch_deadline_unix_ms"), after.path("dispatch_deadline_unix_ms"));
+
         asset(secondStream, second.getAgentId(), pkg);
         assertEquals(0, findingStatus(secondFinding));
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM t_vuln_finding WHERE agent_id=? AND cve_id=?",

@@ -7,6 +7,25 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ConnectionRegistryTest {
+    @Test void retryReferenceRequiresTheCurrentStreamsHeartbeat() {
+        var registry = new ConnectionRegistry();
+        @SuppressWarnings("unchecked") StreamObserver<Command> first = mock(StreamObserver.class), second = mock(StreamObserver.class);
+        var original = Command.newBuilder().setCmdId("scan").setVirusScan(CmdVirusScan.getDefaultInstance()).build();
+        var retry = original.toBuilder().setRetryReference(original.toByteString()).build();
+        registry.register("agent", first);
+        assertFalse(registry.send("agent", retry));
+        registry.retryReferenceContract("agent", first, 1);
+        assertTrue(registry.send("agent", retry));
+        verify(first).onNext(retry);
+
+        registry.register("agent", second);
+        registry.retryReferenceContract("agent", first, 1);
+        assertFalse(registry.send("agent", retry));
+        registry.retryReferenceContract("agent", second, 0);
+        assertTrue(registry.send("agent", retry));
+        verify(second).onNext(original);
+    }
+
     @Test void weakPasswordCapabilityCannotCarryAcrossReplacementOrOldHeartbeats() {
         var registry=new ConnectionRegistry();
         @SuppressWarnings("unchecked") StreamObserver<Command> first=mock(StreamObserver.class),second=mock(StreamObserver.class);

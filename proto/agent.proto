@@ -340,6 +340,7 @@ message RptHeartbeat {
   string protection_status = 28; // bounded JSON (<= 8192 bytes); policy save or protect_enabled never substitutes for runtime status
   uint32 process_action_contract = 29;  // 1: Agent verifies process instance identity and deadline before KILL_PROCESS
   uint32 identity_contract = 30;        // 1: Agent supports online CSR cert rotation, serial binding & non-replay nonce
+  uint32 retry_reference_contract = 31; // 1: retry_reference is verified separately from the command digest
 }
 
 message RptIsolationState {

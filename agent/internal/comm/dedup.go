@@ -410,6 +410,9 @@ func (d *cmdDedup) CheckOrBeginWithLegacy(cmdID string, cls commandClass, digest
 
 	nowMs := d.now().UnixMilli()
 	if entry, exists := d.entries[cmdID]; exists {
+		if entry.record.Digest == "" && digest != "" && isVolatileLegacyKind(cls.kind) {
+			return nil, errCommandPayloadConflict
+		}
 		if entry.record.Digest != "" && digest != "" {
 			if entry.record.DigestVersion >= currentDigestVersion {
 				if entry.record.Digest != digest {
