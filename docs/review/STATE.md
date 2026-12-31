@@ -5,8 +5,8 @@
 ## 当前工作与同步范围
 
 - [项目范围](../../AGENTS.md#scope-of-development-and-self-testing)　ALinkSec 是用户自研并自有的终端安全产品，涉及的机器、测试主机和存储均由用户拥有。本任务只用于防御性产品开发、数据完整性校验和自测，不涉及未授权目标、攻击工具或攻击属性。
-- 起点为 [PR #126](https://github.com/wybroot/alinksec/pull/126) 合并提交 `63e71c7cf94014eedcecb003a0e64369197215ad`。已核对集群重推、升级回执和配置修复编号改动合入。用户授权把控 Agent 兼任实现，仅在本机验证，不触发 CI。
-- [REV-020](issues/REV-020.md#2026-12-31-升级准备中断和回退重试) 在 `fix/upgrade-preparation-recovery` 提交 `a15ec50`。恢复超时的升级准备，回退重试期间不提前终结命令。隔离 Linux 进程验证了下载与准备中断、成功升级、崩溃回退及重放。服务管理器使用替身，原生服务和整机断电待验。恢复时用 `git merge-base --is-ancestor a15ec50 origin/main` 核对合入状态。
+- 本次起点为 [PR #127](https://github.com/wybroot/alinksec/pull/127) 合并提交 `5b2dcc312f723fd823ef19b6a77f94b72295fc09`，已核对升级准备中断和回退重试修复合入。用户授权兼任实现，只做本地验证，不触发 CI。
+- [旧协议特征库全量校验](issues/REV-020.md#2026-12-31-旧协议特征库全量校验) 在 `fix/signature-release-integrity` 提交 `5e24f13`。已复现并修复同版本误报成功和包内版本未绑定。双库发布与三套无害样本的隔离 Agent 回归通过。REV-020 保持 VERIFY，BKL-020 保持 WAIT_VALIDATION。恢复时用 `git merge-base --is-ancestor 5e24f13 origin/main` 核实合入状态。
 - [未解决事项](OPEN-ISSUES.md) 仍为 24 项 CLOSED 和 4 项 VERIFY。开发预览保留 REV-016 的服务端、Web、现有安装包和在管 Agent。本轮未发布或部署。
 
 ## 历史记录
