@@ -505,74 +505,55 @@ class ProtectionCoverageIntegrationTest {
         assertEquals("unknown", findRule(hNoMap, procAlertId).get("effective_action"));
         assertEquals("unknown", findRule(hNoMap, procKillId).get("effective_action"));
 
-        // 3. Linux host with missing auth log sources -> login engine unavailable (NOT effective), overall degraded, issue disclosed.
-        String noAuthHost = addAgent("rev018-missing", 1, 1, true);
-        var missingPayload = healthyPayload(expected, "applied", expected, "", now);
-        @SuppressWarnings("unchecked")
-        var missingLogin = (Map<String, Object>) ((Map<String, Object>) missingPayload.get("engines")).get("login");
-        missingLogin.put("state", "unavailable");
-        missingLogin.put("action", "none");
-        missingLogin.put("issue", "auth_log_missing");
-        missingLogin.put("coverage_count", 0);
-        missingLogin.put("active_rule_ids", List.of(loginAlertId, loginBlockId));
-
-        service.heartbeat(noAuthHost, RptHeartbeat.newBuilder()
-                .setProtectionStatusContract(1)
-                .setProtectionStatus(JsonUtils.write(missingPayload))
-                .build());
-        var hMissing = findHost(noAuthHost, "degraded");
-        assertNotNull(hMissing);
-        assertEquals("degraded", hMissing.get("overall_state"));
-        var engLogin = findEngine(hMissing, "login");
-        assertEquals("unavailable", engLogin.get("state"));
-        assertEquals(false, engLogin.get("effective"));
-        assertEquals("auth_log_missing", engLogin.get("issue"));
-        var rLogin = findRule(hMissing, loginBlockId);
-        assertEquals("unavailable", rLogin.get("state"));
-        assertEquals("none", rLogin.get("effective_action"));
-        assertEquals("auth_log_missing", rLogin.get("issue"));
-
-        // 4. REV-018: batch admission refusal -> unavailable + auth_log_delivery_blocked;
-        //    partial blockage -> degraded + auth_log_partial_delivery_blocked; recovery -> ready/effective.
-        missingLogin.put("state", "unavailable");
-        missingLogin.put("action", "none");
-        missingLogin.put("issue", "auth_log_delivery_blocked");
-        service.heartbeat(noAuthHost, RptHeartbeat.newBuilder()
-                .setProtectionStatusContract(1)
-                .setProtectionStatus(JsonUtils.write(missingPayload))
-                .build());
-        var hBlocked = findHost(noAuthHost, "degraded");
-        assertNotNull(hBlocked);
-        assertEquals("unavailable", findEngine(hBlocked, "login").get("state"));
-        assertEquals(false, findEngine(hBlocked, "login").get("effective"));
-        assertEquals("auth_log_delivery_blocked", findEngine(hBlocked, "login").get("issue"));
-        assertEquals("auth_log_delivery_blocked", findRule(hBlocked, loginBlockId).get("issue"));
-
-        missingLogin.put("state", "degraded");
-        missingLogin.put("action", "block_ip");
-        missingLogin.put("issue", "auth_log_partial_delivery_blocked");
-        missingLogin.put("coverage_count", 2);
-        missingLogin.put("rule_actions", Map.of(loginAlertId, "alert_only", loginBlockId, "block_ip"));
-        service.heartbeat(noAuthHost, RptHeartbeat.newBuilder()
-                .setProtectionStatusContract(1)
-                .setProtectionStatus(JsonUtils.write(missingPayload))
-                .build());
-        var hPartial = findHost(noAuthHost, "degraded");
-        assertNotNull(hPartial);
-        assertEquals("degraded", findEngine(hPartial, "login").get("state"));
-        assertEquals(false, findEngine(hPartial, "login").get("effective"));
-        assertEquals("auth_log_partial_delivery_blocked", findEngine(hPartial, "login").get("issue"));
-
-        missingLogin.put("state", "ready");
-        missingLogin.put("issue", "");
-        service.heartbeat(noAuthHost, RptHeartbeat.newBuilder()
-                .setProtectionStatusContract(1)
-                .setProtectionStatus(JsonUtils.write(missingPayload))
-                .build());
-        var hRecovered = findHost(noAuthHost, "effective");
-        assertNotNull(hRecovered);
-        assertEquals("ready", findEngine(hRecovered, "login").get("state"));
-        assertEquals(true, findEngine(hRecovered, "login").get("effective"));
-        assertEquals("", findEngine(hRecovered, "login").get("issue"));
+        // Keep the same online host and policy throughout every source transition.
+        String host = addAgent("rev018-sources", 1, 1, true);
+        login.put("enabled_rules", 2);
+        login.put("total_rules", 2);
+        record Transition(String state, String issue) {}
+        for (var step : List.of(
+                new Transition("unavailable", "auth_log_missing"),
+                new Transition("ready", ""),
+                new Transition("unavailable", "auth_log_delivery_blocked"),
+                new Transition("degraded", "auth_log_partial_delivery_blocked"),
+                new Transition("unavailable", "auth_log_stalled"),
+                new Transition("degraded", "auth_log_partial_stalled"),
+                new Transition("unavailable", "auth_log_unreadable"),
+                new Transition("degraded", "auth_log_unreadable"),
+                new Transition("degraded", "auth_log_not_regular"),
+                new Transition("unavailable", "auth_log_cursor_invalid"),
+                new Transition("degraded", "auth_log_cursor_invalid"),
+                new Transition("ready", ""))) {
+            boolean available = !"unavailable".equals(step.state());
+            boolean ready = "ready".equals(step.state());
+            login.put("state", step.state());
+            login.put("issue", step.issue());
+            login.put("action", available ? "block_ip" : "none");
+            login.put("coverage_count", available ? 2 : 0);
+            if (available) {
+                login.put("rule_actions", Map.of(loginAlertId, "alert_only", loginBlockId, "block_ip"));
+            } else {
+                login.remove("rule_actions");
+            }
+            service.heartbeat(host, RptHeartbeat.newBuilder()
+                    .setProtectionStatusContract(1)
+                    .setProtectionStatus(JsonUtils.write(mixedPayload))
+                    .build());
+            String overall = ready ? "effective" : "degraded";
+            var item = findHost(host, overall);
+            assertNotNull(item, step.toString());
+            assertEquals(1, item.get("status"));
+            assertEquals(overall, item.get("overall_state"));
+            var engine = findEngine(item, "login");
+            assertEquals(step.state(), engine.get("state"), step.toString());
+            assertEquals(ready, engine.get("effective"));
+            assertEquals(step.issue(), engine.get("issue"));
+            for (String ruleId : List.of(loginAlertId, loginBlockId)) {
+                var rule = findRule(item, ruleId);
+                assertEquals(ready ? "effective" : step.state(), rule.get("state"));
+                assertEquals(step.issue(), rule.get("issue"));
+                String action = ruleId.equals(loginBlockId) ? "block_ip" : "alert_only";
+                assertEquals(available ? action : "none", rule.get("effective_action"));
+            }
+        }
     }
 }
