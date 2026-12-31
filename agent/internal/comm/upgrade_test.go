@@ -117,6 +117,9 @@ func TestUpgradeResultRetriesOnOpenConnectionUntilReceiptConfirmed(t *testing.T)
 	if err := c.sendUpgradeResults(s, 0, seen); err != nil || len(s.reports) != 1 {
 		t.Fatalf("expected initial send: err=%v reports=%d", err, len(s.reports))
 	}
+	if !s.reports[0].GetReliable() {
+		t.Fatal("upgrade success ACK did not request a receipt")
+	}
 	reportID := s.reports[0].ReportId
 
 	// Without ReportReceipt, after retry interval passes, resend on the same open stream with same ReportId.
@@ -130,6 +133,30 @@ func TestUpgradeResultRetriesOnOpenConnectionUntilReceiptConfirmed(t *testing.T)
 	time.Sleep(30 * time.Millisecond)
 	if err := c.sendUpgradeResults(s, 0, seen); err != nil || len(s.reports) != 2 {
 		t.Fatalf("unexpected resend after durable receipt: err=%v reports=%d", err, len(s.reports))
+	}
+}
+
+func TestUpgradeReportsRequestIndependentReceipts(t *testing.T) {
+	c := upgradeResultClient(t, false)
+	stream := &upgradeStream{}
+	if err := c.sendUpgradeResults(stream, 0, map[string]string{}); err != nil || len(stream.reports) != 2 {
+		t.Fatalf("expected rollback ACK and alert, err=%v", err)
+	}
+	ack, event := stream.reports[0], stream.reports[1]
+	if !ack.GetReliable() || !event.GetReliable() || ack.GetReportId() == event.GetReportId() {
+		t.Fatal("each upgrade report must request its own durable receipt")
+	}
+	c.noteReportReceipt(ack.GetReportId())
+	for i := 0; i < 4096; i++ {
+		c.noteReportReceipt(newUUID())
+	}
+	if err := c.sendUpgradeResults(stream, 0, map[string]string{}); err != nil || len(stream.reports) != 3 ||
+		stream.reports[2].GetReportId() != event.GetReportId() {
+		t.Fatalf("reconnect should replay only the unconfirmed alert, err=%v", err)
+	}
+	c.noteReportReceipt(event.GetReportId())
+	if err := c.sendUpgradeResults(stream, 0, map[string]string{}); err != nil || len(stream.reports) != 3 {
+		t.Fatalf("confirmed reports should not be replayed, err=%v", err)
 	}
 }
 
